@@ -8,7 +8,7 @@ import { notify } from "../lib/notifications.js";
 import { validateCameraSpec, validateVideoModes, sampleCoverage, sampleCoverageMany } from "../lib/cameraSpec.js";
 import { phoneSummaries, videoModesOf } from "../services/phones.js";
 import { deleteCamerasWithMedia } from "../services/cameraDeletion.js";
-import { approvedTwin } from "../services/cameraTwins.js";
+import { approvedTwin, approvedSameLens, bringsNewData, mergeSubmissionIntoLens } from "../services/cameraTwins.js";
 import { sensorFormatCandidates } from "../services/sensorApproxService.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
@@ -180,15 +180,18 @@ camerasRouter.post("/", requireAuth, async (c) => {
   // Jedno oczekujące zgłoszenie na (użytkownik, telefon, typ, kierunek): podwójne wysłanie
   // (np. dwa kliknięcia albo ponowienie po zerwanym połączeniu) nie tworzy duplikatu.
   // Sprawdzenie w tej samej transakcji co zapis, więc dwa równoległe żądania też nie przejdą.
-  // Aparat o tej samej specyfikacji, który jest już zatwierdzony, też nie jest zapisywany ponownie.
+  // Aparat o tej samej specyfikacji, który jest już zatwierdzony, też nie jest zapisywany ponownie,
+  // chyba że zgłoszenie zmienia coś poza ogniskową, przysłoną i rozdzielczością (np. tryby wideo).
   const conflict = db.transaction((tx) => {
     const dup = tx.select({ id: camera.id }).from(camera).where(and(
       eq(camera.submitterId, user.id), eq(camera.smartphoneId, smartphoneId),
       eq(camera.type, newCamera.type), eq(camera.facing, newCamera.facing), eq(camera.status, "pending"),
     )).limit(1).all()[0];
     if (dup) return { code: "DUPLICATE_SUBMISSION" as const, id: dup.id };
+    // Identyczny obiektyw jest już zatwierdzony. Zgłoszenie odrzucamy tylko wtedy, gdy nic nie wnosi;
+    // np. nowe tryby wideo albo inna lista rozdzielczości zdjęć trafiają do moderatora jako aktualizacja.
     const twin = approvedTwin(tx, newCamera);
-    if (twin) return { code: "CAMERA_EXISTS" as const, id: twin };
+    if (twin && !bringsNewData(tx, twin, newCamera, modes.data)) return { code: "CAMERA_EXISTS" as const, id: twin };
     tx.insert(camera).values(newCamera).run();
     if (modes.data.length) {
       tx.insert(cameraVideoMode).values(
@@ -288,31 +291,32 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), async (c) => {
   }
 
   // Zapis warunkowy (status nadal "pending") i sprawdzenie klona w jednej transakcji.
+  // Zgłoszenie tego samego obiektywu, który jest już zatwierdzony (ten sam typ, kierunek i ogniskowa),
+  // nie tworzy drugiego wpisu, tylko aktualizuje istniejący - także gdy różni się jedna wartość
+  // (np. rozdzielczość albo przysłona). Wtedy zgłoszenie znika, a jego zdjęcia przechodzą do obiektywu.
   const outcome = db.transaction((tx) => {
+    const now = tx.select({ status: camera.status }).from(camera).where(eq(camera.id, id)).all()[0];
+    if (now?.status !== "pending") return { error: "ALREADY_REVIEWED" as const, status: now?.status ?? null };
     if (status === "approved") {
-      const twin = approvedTwin(tx, { ...existing, ...updates } as Parameters<typeof approvedTwin>[1], id);
-      if (twin) return { error: "CAMERA_EXISTS" as const, id: twin };
+      const merged = { ...existing, ...updates } as Parameters<typeof approvedTwin>[1];
+      const lensId = approvedSameLens(tx, merged, id);
+      if (lensId) {
+        mergeSubmissionIntoLens(tx, id, lensId, { ...existing, ...updates }, newModes);
+        return { mergedInto: lensId };
+      }
     }
-    const changed = tx.update(camera).set(updates)
-      .where(and(eq(camera.id, id), eq(camera.status, "pending"))).run().changes;
-    if (changed === 0) {
-      const now = tx.select({ status: camera.status }).from(camera).where(eq(camera.id, id)).all()[0];
-      return { error: "ALREADY_REVIEWED" as const, status: now?.status ?? null };
-    }
+    tx.update(camera).set(updates).where(and(eq(camera.id, id), eq(camera.status, "pending"))).run();
     if (newModes) replaceVideoModes(tx, id, newModes);
     return null;
   });
-  if (outcome?.error === "CAMERA_EXISTS") {
-    return fail(c, 409, "CAMERA_EXISTS",
-      "An identical camera is already approved for this smartphone - reject this submission instead", { cameraId: outcome.id });
-  }
-  if (outcome?.error === "ALREADY_REVIEWED") {
+  if (outcome && "error" in outcome) {
     return fail(c, 409, "ALREADY_REVIEWED", "This submission has already been reviewed", { status: outcome.status });
   }
+  const resultId = outcome?.mergedInto ?? id;
   await notify(existing.submitterId, "camera_reviewed", {
-    cameraId: id, smartphoneId: existing.smartphoneId, status,
+    cameraId: resultId, smartphoneId: existing.smartphoneId, status,
   });
-  return c.json({ ok: true, camera: await cameraWithModes(id) });
+  return c.json({ ok: true, camera: await cameraWithModes(resultId), mergedInto: outcome?.mergedInto ?? null });
 });
 
 /**

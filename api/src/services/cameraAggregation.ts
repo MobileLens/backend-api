@@ -1,7 +1,7 @@
 import { db } from "../db/index.js";
 import { camera } from "../db/schema.js";
 import { and, eq } from "drizzle-orm";
-import { approvedTwin } from "./cameraTwins.js";
+import { approvedTwin, approvedSameLens } from "./cameraTwins.js";
 import { refreshSensorApprox } from "./sensorApproxService.js";
 import { activeResolutionOf } from "../lib/cameraSpec.js";
 
@@ -109,7 +109,11 @@ async function aggregateGroup(rows: CameraRow[]) {
     const activeResolutionMp = activeResolutionOf(photoResolutionsMp, res);
 
     // Taki aparat jest już zatwierdzony (np. moderator zrobił to ręcznie) - zgłoszenia są zbędne.
-    const twin = approvedTwin(tx, { ...winner, ...consensusNumeric } as Parameters<typeof approvedTwin>[1]);
+    const candidate = { ...winner, ...consensusNumeric } as Parameters<typeof approvedTwin>[1];
+    const twin = approvedTwin(tx, candidate);
+    // Ten sam obiektyw jest zatwierdzony, ale z inną wartością: to zmiana istniejących danych,
+    // więc decyduje moderator (zgłoszenia zostają w kolejce), a nie automatyczne zatwierdzanie.
+    if (!twin && approvedSameLens(tx, candidate)) return;
     const changed = twin ? 0 : tx.update(camera)
       .set({
         status: "approved", reviewedAt: new Date(), reviewedBy: null,
