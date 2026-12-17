@@ -24,6 +24,7 @@ export type CameraFilter = {
   eqApertureMin?: number;
   eqApertureMax?: number;
   resolutionMin?: number;
+  resolutionMax?: number;
   sensorDenominatorMin?: number;
   sensorDenominatorMax?: number;
   variableAperture?: boolean;
@@ -66,7 +67,7 @@ function isOneOf<T extends string>(v: unknown, allowed: readonly T[]): v is T {
 // ── walidacja pojedynczego filtra aparatu (wspólna dla GET i POST /search) ────────────────────────
 const NUM_KEYS = [
   "eqFocalMin", "eqFocalMax", "eqApertureMin", "eqApertureMax",
-  "resolutionMin", "sensorDenominatorMin", "sensorDenominatorMax",
+  "resolutionMin", "resolutionMax", "sensorDenominatorMin", "sensorDenominatorMax",
 ] as const;
 
 function parseCameraFilter(raw: Record<string, unknown>, fieldPrefix: string): Parsed<CameraFilter> {
@@ -174,6 +175,7 @@ export function parseCatalogueQuery(
     eqApertureMin: query("eq_aperture_min"),
     eqApertureMax: query("eq_aperture_max"),
     resolutionMin: query("resolution_min"),
+    resolutionMax: query("resolution_max"),
     sensorDenominatorMin: query("sensor_den_min"),
     sensorDenominatorMax: query("sensor_den_max"),
     variableAperture: query("variable_aperture") === "true" ? true : undefined,
@@ -185,7 +187,7 @@ export function parseCatalogueQuery(
     // w adresie pola mają nazwy z podkreśleniami
     const map: Record<string, string> = {
       type: "camera_type", eqFocalMin: "eq_focal_min", eqFocalMax: "eq_focal_max",
-      eqApertureMin: "eq_aperture_min", eqApertureMax: "eq_aperture_max", resolutionMin: "resolution_min",
+      eqApertureMin: "eq_aperture_min", eqApertureMax: "eq_aperture_max", resolutionMin: "resolution_min", resolutionMax: "resolution_max",
       sensorDenominatorMin: "sensor_den_min", sensorDenominatorMax: "sensor_den_max",
       videoMinWidth: "video_min_width", videoMinFps: "video_min_fps",
     };
@@ -283,6 +285,7 @@ function cameraConds(f: CameraFilter): SQL[] {
   if (f.eqApertureMax !== undefined) c.push(sql`${EQ_APERTURE} <= ${f.eqApertureMax}`);
   if (f.eqApertureMin !== undefined) c.push(sql`${EQ_APERTURE_N} >= ${f.eqApertureMin}`);
   if (f.resolutionMin !== undefined) c.push(gte(camera.resolutionMp, f.resolutionMin));
+  if (f.resolutionMax !== undefined) c.push(lte(camera.resolutionMp, f.resolutionMax));
   if (f.sensorDenominatorMin !== undefined) c.push(sql`${SENSOR_DEN} >= ${f.sensorDenominatorMin}`);
   if (f.sensorDenominatorMax !== undefined) c.push(sql`${SENSOR_DEN} <= ${f.sensorDenominatorMax}`);
   if (f.videoMinWidth !== undefined || f.videoMinFps !== undefined) {

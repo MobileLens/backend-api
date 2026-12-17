@@ -128,6 +128,7 @@ smartphonesRouter.get("/by-model", async (c) => {
  *   eq_aperture_min/max - ekwiwalentny numer przysłony (f * crop factor); zakres przysłony aparatu
  *                     (od najszerszej do najwęższej) musi przecinać się z podanym zakresem
  *   resolution_min  - minimalna rozdzielczość matrycy (Mpx)
+ *   resolution_max  - maksymalna rozdzielczość matrycy (Mpx)
  *   sensor_den_min/max - rozmiar matrycy jako mianownik formatu ("1/1.28" -> 1.28; mniejszy = większa matryca)
  *   variable_aperture / optical_zoom - "true": tylko aparaty ze zmienną przysłoną / zoomem optycznym
  *   video_min_width / video_min_fps - aparat ma tryb wideo z dłuższym bokiem >= i fps >= (ten sam tryb)
@@ -147,7 +148,7 @@ smartphonesRouter.get("/", etag({ weak: true }), async (c) => {
  * Wyszukiwanie z treścią JSON (ta sama odpowiedź co GET /):
  * { q?, brandIds?: string[], sort?, verified?: boolean, releaseFrom?, releaseTo?, page?, limit?,
  *   cameras?: [{ type?, facing?, ois?: string[], eqFocalMin?, eqFocalMax?, eqApertureMin?, eqApertureMax?,
- *                resolutionMin?, sensorDenominatorMin?, sensorDenominatorMax?, variableAperture?, opticalZoom?,
+ *                resolutionMin?, resolutionMax?, sensorDenominatorMin?, sensorDenominatorMax?, variableAperture?, opticalZoom?,
  *                videoMinWidth?, videoMinFps? }],
  *   allBackCamerasVideo?: { minWidth?, minFps? }, frontCameraCountMin?: 1-5 }
  * Każdy element `cameras` to osobny aparat: telefon musi mieć aparat spełniający każdy z nich.

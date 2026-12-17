@@ -500,7 +500,7 @@ Przykłady:
 - Pixel 8 main (50 MP, 1.2 µm, `[12.5]`): 50/12.5 = 4 → „2.4 µm binned (12.5 MP)”.
 - S24 Ultra main (200 MP, 0.6 µm, `[200, 50, 12]`): 200/50 = 4 → 1.2 µm; 200/12 = 16.7, od 16 o 4 % (> 3 %) → pomijane; wynik „1.2 µm binned (50 MP)”.
 
-**Filtry i facety:** `resolution_min` (`GET /api/smartphones`), `resolutionMin` w `POST /api/smartphones/search` oraz `resolutionMpMin/Max` w `/facets` dotyczą **`resolutionMp` (matrycy)**, nie rozdzielczości zdjęć. Pixel 8 (matryca 50 MP, zdjęcia 12.5 MP) przechodzi `resolution_min=50`.
+**Filtry i facety:** `resolution_min`/`resolution_max` (`GET /api/smartphones`), `resolutionMin`/`resolutionMax` w `POST /api/smartphones/search` oraz `resolutionMpMin/Max` w `/facets` dotyczą **`resolutionMp` (matrycy)**, nie rozdzielczości zdjęć. Pixel 8 (matryca 50 MP, zdjęcia 12.5 MP) przechodzi `resolution_min=50`.
 
 **Przybliżenie matrycy (sekcja 16):** bez zmian — liczone z `resolutionMp` i fizycznego `pixelPitchUm`; wymiary zdjęcia używane tylko, gdy ich iloczyn mieści się w 5 % od `resolutionMp`.
 
