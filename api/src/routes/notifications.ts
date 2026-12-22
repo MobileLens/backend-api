@@ -4,6 +4,7 @@ import { notification, review, smartphoneRedirect } from "../db/schema.js";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
+import { clampPage } from "../lib/requests.js";
 import { phoneSummaries } from "../services/phones.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -51,10 +52,7 @@ async function withSubjects(rows: (typeof notification.$inferSelect)[], userId: 
 // ?unread=1 - tylko nieprzeczytane; paginacja ?page=&limit=
 notificationsRouter.get("/", async (c) => {
   const u = c.get("user");
-  const pageRaw  = parseInt(c.req.query("page")  ?? "1",  10);
-  const limitRaw = parseInt(c.req.query("limit") ?? "30", 10);
-  const page  = Number.isFinite(pageRaw)  ? Math.max(1, pageRaw) : 1;
-  const limit = Number.isFinite(limitRaw) ? Math.min(100, Math.max(1, limitRaw)) : 30;
+  const { page, limit, offset } = clampPage(c, 30, 100);
   const onlyUnread = c.req.query("unread") === "1";
 
   const where = onlyUnread
@@ -63,7 +61,7 @@ notificationsRouter.get("/", async (c) => {
 
   const rows = await db.select().from(notification).where(where)
     .orderBy(desc(notification.createdAt), desc(notification.id))
-    .limit(limit).offset((page - 1) * limit);
+    .limit(limit).offset(offset);
 
   return c.json({ data: await withSubjects(rows, u.id), page, limit });
 });

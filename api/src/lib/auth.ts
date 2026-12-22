@@ -3,6 +3,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { bearer, jwt } from "better-auth/plugins";
 import { createAuthMiddleware, APIError, isAPIError } from "better-auth/api";
 import { createHash } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import * as schema from "../db/schema.js";
 import { sendMail, buildMail } from "./mailer.js";
@@ -80,6 +81,13 @@ function sendLimited(kind: "password reset" | "confirmation", to: string, mail: 
     console.error(`[mailer] ${kind}:`, err);
   });
 }
+
+/** Najdłuższe wartości pól konta; nazwa jest pokazywana przy każdej recenzji i komentarzu. */
+const PROFILE_LIMITS: Record<string, [field: string, max: number][]> = {
+  "/sign-up/email": [["name", 200], ["username", 200], ["image", 512], ["email", 320]],
+  "/update-user":   [["name", 200], ["username", 200], ["image", 512]],
+  "/change-email":  [["newEmail", 320]],
+};
 
 export const auth = betterAuth({
   disabledPaths: ["/verify-password"], // żaden klient tego nie używa
@@ -192,6 +200,18 @@ export const auth = betterAuth({
   },
 
   databaseHooks: {
+    user: {
+      update: {
+        before: async (data, ctx) => {
+          const username = (data as { username?: unknown }).username;
+          if (typeof username !== "string" || ctx?.path !== "/update-user") return;
+          const owner = db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.username, username)).all()[0];
+          if (owner && owner.id !== ctx.context.session?.user.id) {
+            throw new APIError("CONFLICT", { message: "This username is already taken", code: "USERNAME_TAKEN" });
+          }
+        },
+      },
+    },
     session: {
       create: {
         // Zablokowany użytkownik nie dostanie nowej sesji (obecne są kasowane przy blokadzie). Sesja powstaje dopiero po
@@ -221,14 +241,22 @@ export const auth = betterAuth({
         return;
       }
 
+      for (const [field, max] of PROFILE_LIMITS[ctx.path] ?? []) {
+        const value: unknown = ctx.body?.[field];
+        if (value === undefined || (value === null && field !== "name" && field !== "email")) continue;
+        if (typeof value !== "string" || value.length > max) {
+          throw new APIError("BAD_REQUEST", { message: `${field} must be a string of at most ${max} characters`, code: "INVALID_FIELD", field });
+        }
+      }
+
       const isSignUp = ctx.path === "/sign-up/email";
       const isReset  = ctx.path === "/reset-password";
       const isChange = ctx.path === "/change-password";
       if (!isSignUp && !isReset && !isChange) return;
 
-      const password = (isSignUp ? ctx.body?.password : ctx.body?.newPassword) as string | undefined;
+      const password = (isSignUp ? ctx.body?.password : ctx.body?.newPassword) as unknown;
 
-      if (!password) {
+      if (!password || typeof password !== "string") {
         throw new APIError("BAD_REQUEST", {
           message: "Password is required.",
           code: "PASSWORD_REQUIRED",

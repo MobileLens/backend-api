@@ -9,7 +9,7 @@ internal.addSubnet("172.16.0.0", 12, "ipv4");
 internal.addSubnet("192.168.0.0", 16, "ipv4");
 internal.addSubnet("127.0.0.0", 8, "ipv4");
 internal.addSubnet("169.254.0.0", 16, "ipv4");
-internal.addAddress("::1", "ipv6");
+internal.addAddress("::", "ipv6"); // ::1 po skróceniu do /64; cała podsieć ::/64 objęłaby też adresy IPv4
 internal.addSubnet("fc00::", 7, "ipv6");
 internal.addSubnet("fe80::", 10, "ipv6");
 

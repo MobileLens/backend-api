@@ -85,7 +85,7 @@ test("PNG, WebP, GIF and AVIF are accepted", async () => {
     const r = await api.request("POST", REVIEW, { token: owner.token, body: api.form(file) });
     assert.equal(r.status, 201, ext);
     assert.ok(r.body.objectKey.endsWith(`.${ext}`), ext);
-    assert.ok(r.body.thumbUrl, ext);
+    assert.equal(r.body.thumbUrl !== null, ext !== "avif", ext); // AVIF jak HEIC: bez miniatur
   }
 });
 
@@ -346,4 +346,58 @@ test("GET /photos/mine lists only the user's photos and never a moderator's reas
   const gallery = await api.request("GET", `/api/smartphones/${phone.id}/photos`);
   assert.equal(gallery.status, 200);
   assert.doesNotMatch(gallery.text, /reviewReason/);
+});
+
+test("images that need a lot of memory to decode get no thumbnails, similar ordinary ones do", async () => {
+  const user = await api.createUser();
+  const plain = (width: number, height: number) => sharp({ create: { width, height, channels: 3, background: "#246" } });
+  const frames = await Promise.all(["#246", "#642"].map((background) => sharp({ create: { width: 16, height: 16, channels: 3, background } }).png().toBuffer()));
+  const animated = await sharp(frames, { join: { animated: true } }).webp().toBuffer();
+  assert.equal(animated.toString("latin1", 12, 16), "VP8X");
+  const largeCanvas = Buffer.from(animated);
+  largeCanvas.writeUIntLE(16319, 24, 3);
+  largeCanvas.writeUIntLE(12239, 27, 3);
+  const cases: [string, Buffer, boolean][] = [
+    ["small animated WebP", animated, true],
+    ["animated WebP on a large canvas", largeCanvas, false],
+    ["large lossless WebP", await plain(9000, 7000).webp({ lossless: true, effort: 0 }).toBuffer(), false],
+    ["large ordinary WebP", await plain(9000, 7000).webp({ effort: 0 }).toBuffer(), true],
+    ["large progressive JPEG 4:4:4", await plain(7000, 5200).jpeg({ progressive: true, chromaSubsampling: "4:4:4" }).toBuffer(), false],
+    ["12 MP progressive JPEG", await plain(4000, 3000).jpeg({ progressive: true }).toBuffer(), true],
+    ["large baseline JPEG", await plain(9000, 7000).jpeg().toBuffer(), true],
+    ["AVIF", await plain(600, 400).avif({ effort: 0 }).toBuffer(), false],
+  ];
+  for (const [name, file, thumbs] of cases) {
+    const r = await api.request("POST", REVIEW, { token: user.token, body: api.form(file) });
+    assert.equal(r.status, 201, `${name}: ${r.text}`);
+    assert.equal(r.body.thumbUrl !== null, thumbs, name);
+  }
+});
+
+test("a photo's width and height must be positive integers", async () => {
+  const file = await api.jpeg();
+  for (const over of [{ widthPx: -5 }, { heightPx: "1e400" }, { widthPx: 1.5 }]) {
+    const r = await api.request("POST", PHOTO, { token: owner.token, body: api.form(file, { ...photoFields, ...over }) });
+    assert.equal(r.status, 400, JSON.stringify(over));
+  }
+});
+
+test("thumbnails follow an original that changes its folder while they are being made", async () => {
+  const { ensureVariants } = await import("../src/services/mediaVariants.js");
+  const { setVisibility, BUCKETS } = await import("../src/lib/storage.js");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const file = await api.jpeg(3000, 2000);
+  for (let i = 0; i < 6; i++) {
+    const key = `${randomUUID()}.jpg`;
+    mkdirSync(join(api.dir, "storage", "files", "review-media"), { recursive: true });
+    writeFileSync(join(api.dir, "storage", "files", "review-media", key), file);
+    const making = ensureVariants(BUCKETS.reviewMedia, key, "review");
+    await sleep(i * 15);
+    await setVisibility(BUCKETS.reviewMedia, key, "private").catch(() => {}); // Windows: plik bywa zajęty
+    await making;
+    const stem = key.slice(0, 36);
+    const mine = api.storedFiles().filter((f) => f.includes(stem));
+    const folder = mine.find((f) => f.endsWith(key))!.split("/")[0];
+    assert.ok(mine.every((f) => f.startsWith(`${folder}/`)), mine.join());
+  }
 });

@@ -1,7 +1,7 @@
 import { and, desc, eq, notInArray, type SQL } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { db } from "../db/index.js";
-import { user, userBlock } from "../db/schema.js";
+import { review, reviewComment, user, userBlock } from "../db/schema.js";
 
 /**
  * Warunek SQL: autor nie jest zablokowany przez oglądającego. Dla niezalogowanego undefined
@@ -17,6 +17,14 @@ const pair = (blockerId: string, blockedId: string) =>
 
 export function hasBlocked(blockerId: string, blockedId: string): boolean {
   return db.select({ id: userBlock.blockedId }).from(userBlock).where(pair(blockerId, blockedId)).all().length > 0;
+}
+
+/** Czy ktoś ma opublikowaną recenzję albo komentarz, czyli czy jego nazwa i tak jest publiczna. */
+export function isPublicAuthor(userId: string): boolean {
+  const published = eq(review.status, "published");
+  return db.select({ id: review.id }).from(review).where(and(eq(review.authorId, userId), published)).limit(1).all().length > 0
+    || db.select({ id: reviewComment.id }).from(reviewComment).innerJoin(review, eq(reviewComment.reviewId, review.id))
+      .where(and(eq(reviewComment.authorId, userId), published)).limit(1).all().length > 0;
 }
 
 /** Ponowna blokada tej samej osoby niczego nie zmienia. */

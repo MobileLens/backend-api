@@ -6,6 +6,7 @@ import { eq, and, ne, desc, asc, inArray, sql, type SQL } from "drizzle-orm";
 import { requireAuth, requireRole, hasRole, optionalUser } from "../middleware/requireAuth.js";
 import {
   storageUrl, objectExists, mediaUrl, deleteStoredObject, setVisibility, parseStorageUrl, BUCKETS, variantUrl, storedObjectExistsSync,
+  VARIANTS,
 } from "../lib/storage.js";
 import { phoneSummaries } from "../services/phones.js";
 import {
@@ -14,6 +15,7 @@ import {
 import { fail } from "../lib/errors.js";
 import { notify, notifyGrouped } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
+import { clampPage } from "../lib/requests.js";
 import { limitDaily } from "../services/dailyUsage.js";
 import { hasBlocked, notBlockedBy } from "../services/blocks.js";
 import { currentPhoneId } from "../services/phoneRedirects.js";
@@ -68,6 +70,7 @@ type Viewer = { id: string; role?: string } | null;
 /** Tekst recenzji bez znaczników Markdown, skrócony do ok. 200 znaków (podgląd na liście). */
 export function markdownExcerpt(md: string, max = 200): string {
   const text = md
+    .slice(0, max * 10)                            // dalszy tekst i tak się nie zmieści
     .replace(/```[\s\S]*?```/g, " ")              // bloki kodu
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")        // obrazy
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")      // linki -> sam tekst
@@ -173,13 +176,10 @@ type Ctx = Context<{ Variables: HonoVariables }>;
 async function reviewList(c: Ctx, where: SQL, order: SQL[], viewer: Viewer, opts: { withBlocked?: boolean } = {}) {
   const summary = c.req.query("summary") === "1" || c.req.query("summary") === "true";
   const paged = c.req.query("page") !== undefined || c.req.query("limit") !== undefined;
-  const pageRaw = parseInt(c.req.query("page") ?? "1", 10);
-  const limitRaw = parseInt(c.req.query("limit") ?? "20", 10);
-  const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1;
-  const limit = Number.isFinite(limitRaw) ? Math.min(50, Math.max(1, limitRaw)) : 20;
+  const { page, limit, offset } = clampPage(c, 20, 50);
 
   let q = db.select().from(review).where(where).orderBy(...order).$dynamic();
-  if (paged) q = q.limit(limit).offset((page - 1) * limit);
+  if (paged) q = q.limit(limit).offset(offset);
   const rows = await q;
   const data = await decorate(rows, viewer, { ...opts, summary });
   if (!paged) return c.json(data);
@@ -275,10 +275,7 @@ reviewsRouter.get("/:id/comments", async (c) => {
   const row = (await db.select({ status: review.status }).from(review).where(eq(review.id, id)))[0];
   if (!row || row.status !== "published") return fail(c, 404, "REVIEW_NOT_FOUND", "Review not found");
 
-  const pageRaw  = parseInt(c.req.query("page")  ?? "1",  10);
-  const limitRaw = parseInt(c.req.query("limit") ?? "50", 10);
-  const page  = Number.isFinite(pageRaw)  ? Math.max(1, pageRaw) : 1;
-  const limit = Number.isFinite(limitRaw) ? Math.min(100, Math.max(1, limitRaw)) : 50;
+  const { page, limit } = clampPage(c, 50, 100);
 
   const viewer = await optionalUser(c);
   return c.json(await commentPage(id, page, limit, viewer?.id ?? null));
@@ -365,6 +362,10 @@ const MAX_REVIEW_MEDIA = 30;
 const OBJECT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 // Film wysłany, zanim przestaliśmy je przyjmować, i nigdy niepodpięty - nie może wejść do recenzji jako zdjęcie.
 const VIDEO_KEY_RE = /\.(mp4|mov|webm)$/i;
+// Miniatura należy do swojego oryginału i nie może być osobnym medium.
+const VARIANT_KEY_RE = new RegExp(`\\.(${VARIANTS.join("|")})\\.webp$`, "i");
+/** Ten sam plik w obu zapisach adresu (dawne wiersze mają minio://). */
+const bothUrls = (url: string) => [url, url.replace(/^storage:/, "minio:")];
 
 type MediaPlanItem = { id: string; type: "photo" | "video"; storageUrl: string; displayOrder: number; isNew: boolean };
 type MediaPlan = { ok: true; items: MediaPlanItem[] } | { ok: false; status: 400 | 409; code: string; message: string };
@@ -385,7 +386,7 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
     ? await db.select().from(reviewMedia).where(eq(reviewMedia.reviewId, reviewId))
     : [];
   const byId = new Map(current.map((m) => [m.id, m]));
-  const byUrl = new Map(current.map((m) => [m.storageUrl, m]));
+  const byUrl = new Map(current.map((m) => [m.storageUrl.replace(/^minio:/, "storage:"), m]));
 
   const planned: (MediaPlanItem & { sortKey: number; index: number })[] = [];
   const seen = new Set<string>();
@@ -403,9 +404,10 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
     let url: string;
     if (existing) url = existing.storageUrl;
     else {
-      if (typeof o.objectKey !== "string" || !OBJECT_KEY_RE.test(o.objectKey)) return bad(`mediaItems[${index}] needs an id or a valid objectKey`);
+      if (typeof o.objectKey !== "string" || !OBJECT_KEY_RE.test(o.objectKey) || VARIANT_KEY_RE.test(o.objectKey)) return bad(`mediaItems[${index}] needs an id or a valid objectKey`);
       url = storageUrl(BUCKETS.reviewMedia, o.objectKey);
       existing = byUrl.get(url);
+      if (existing) url = existing.storageUrl;
     }
     if (seen.has(url)) return bad(`mediaItems[${index}] is a duplicate`);
     seen.add(url);
@@ -421,7 +423,7 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
       return { ok: false, status: 409, code: "UPLOAD_NOT_FOUND", message: `Uploaded object not found: ${key}` };
     }
     const taken = await db.select({ id: reviewMedia.id }).from(reviewMedia)
-      .where(reviewId ? and(eq(reviewMedia.storageUrl, url), ne(reviewMedia.reviewId, reviewId)) : eq(reviewMedia.storageUrl, url));
+      .where(and(inArray(reviewMedia.storageUrl, bothUrls(url)), reviewId ? ne(reviewMedia.reviewId, reviewId) : undefined));
     if (taken[0]) return { ok: false, status: 409, code: "INVALID_MEDIA", message: `Object already used by another review: ${key}` };
     planned.push({ id: randomUUID(), type: "photo", storageUrl: url, displayOrder: 0, isNew: true, sortKey, index });
   }
@@ -440,7 +442,7 @@ function mediaProblem(tx: Tx, items: MediaPlanItem[]): { code: string; message: 
       if (tx.select({ id: reviewMedia.id }).from(reviewMedia).where(eq(reviewMedia.id, m.id)).all()[0]) continue;
       return { code: "UPLOAD_NOT_FOUND", message: "This image has just been removed from the review" };
     }
-    if (tx.select({ id: reviewMedia.id }).from(reviewMedia).where(eq(reviewMedia.storageUrl, m.storageUrl)).limit(1).all()[0]) {
+    if (tx.select({ id: reviewMedia.id }).from(reviewMedia).where(inArray(reviewMedia.storageUrl, bothUrls(m.storageUrl))).limit(1).all()[0]) {
       return { code: "INVALID_MEDIA", message: "Object already used by another review" };
     }
     if (!storedObjectExistsSync(m.storageUrl)) return { code: "UPLOAD_NOT_FOUND", message: "Uploaded object not found" };
@@ -623,6 +625,8 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   if (contentEdit && !isOwner) {
     return fail(c, 403, "FORBIDDEN", "Only the author can edit the review content");
   }
+
+  if (!isOwner && body.status === undefined) return fail(c, 400, "NOTHING_TO_UPDATE", "Provide a status");
 
   // Telefony: pełna nowa lista (pierwszy = główny). Media: pełna nowa lista (dodanie, usunięcie, kolejność).
   let phoneIds: string[] | null = null;

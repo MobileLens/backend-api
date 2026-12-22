@@ -51,6 +51,7 @@ function insertPhoto(uploaderId: string, status: "pending" | "verified" | "delet
 
 test("blocking: idempotent, listed, not yourself, not an unknown user", async () => {
   const [a, b] = [await api.createUser(), await api.createUser({ name: "Bee" })];
+  insertReview(b.id);
   assert.equal((await request("POST", `/api/account/blocks/${b.id}`)).status, 401);
   for (let i = 0; i < 2; i++) assert.equal((await block(a, b.id)).status, 200);
   const list = (await get("/api/account/blocks", a.token)).body;
@@ -348,6 +349,7 @@ test("the export has the user's own reports and blocks, without who handled them
   const { id } = (await send(u, "phone", p.id, { details: "Wrong name" })).body;
   await send(stranger, "phone", p.id);
   await request("PATCH", `/api/admin/reports/${id}`, { token: moderator.token, body: { status: "resolved" } });
+  for (const x of [u, blocked]) await comment(x, insertReview(admin.id));
   await block(u, blocked.id);
   await block(stranger, u.id);
 

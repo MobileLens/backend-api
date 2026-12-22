@@ -19,6 +19,18 @@ export function parsePage(c: Context<any, any, any>): { page: number; limit: num
   return ok ? { page, limit, offset: (page - 1) * limit } : null;
 }
 
+const MAX_PAGE = 1_000_000; // OFFSET musi się zmieścić w liczbie całkowitej SQLite
+
+/** ?page= i ?limit= list, które błędne wartości poprawiają zamiast odrzucać (mniej niż 1 -> 1, za duży limit -> maxLimit). */
+export function clampPage(c: Context<any, any, any>, defaultLimit: number, maxLimit: number): { page: number; limit: number; offset: number } {
+  const read = (name: string, fallback: number, max: number) => {
+    const n = parseInt(c.req.query(name) ?? "", 10);
+    return Number.isNaN(n) ? fallback : Math.min(max, Math.max(1, n));
+  };
+  const page = read("page", 1, MAX_PAGE), limit = read("limit", defaultLimit, maxLimit);
+  return { page, limit, offset: (page - 1) * limit };
+}
+
 /** Listy bez stronicowania zostają w starym kształcie, dopóki klient nie poda któregoś z parametrów. */
 export const wantsPage = (c: Context<any, any, any>, params = ["page", "limit"]) =>
   params.some((p) => c.req.query(p) !== undefined);

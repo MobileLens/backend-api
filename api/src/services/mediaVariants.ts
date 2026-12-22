@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { unlink } from "node:fs/promises";
 import { ne, eq, isNotNull } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { photo, reviewMedia, smartphone } from "../db/schema.js";
@@ -28,19 +29,28 @@ function extOf(key: string): string {
  */
 export async function ensureVariants(bucket: BucketName, key: string, kind: keyof typeof VARIANT_SPECS): Promise<number> {
   if (!RASTER_EXTS.has(extOf(key))) return 0;
+  // AVIF jak HEIC: bez miniatur, klient pokazuje oryginał. Wyjątek to zdjęcia telefonów, które wysyła tylko moderator.
+  if (extOf(key) === "avif" && kind !== "device") return 0;
   return runImageJob(async () => {
-    const loc = await locateFile(bucket, key);
-    if (!loc) return 0;
     let made = 0;
-    for (const s of VARIANT_SPECS[kind]) {
-      const dest = filePath(bucket, variantKey(key, s.variant), loc.visibility);
-      if (existsSync(dest)) continue;
-      try {
-        await writeWebpVariant(loc.path, dest, s.width, s.quality);
-        made++;
-      } catch (err) {
-        console.error(`[variants] ${bucket}/${key} ${s.variant} failed:`, (err as Error).message);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const loc = await locateFile(bucket, key);
+      if (!loc) return made;
+      const dests: string[] = [];
+      for (const s of VARIANT_SPECS[kind]) {
+        const dest = filePath(bucket, variantKey(key, s.variant), loc.visibility);
+        if (existsSync(dest)) continue;
+        try {
+          await writeWebpVariant(loc.path, dest, s.width, s.quality);
+          dests.push(dest);
+        } catch (err) {
+          console.error(`[variants] ${bucket}/${key} ${s.variant} failed:`, (err as Error).message);
+        }
       }
+      // Oryginał mógł w tym czasie zmienić katalog (decyzja moderatora, ukrycie recenzji) albo zniknąć. Miniatury
+      // zapisane w starym katalogu kasujemy i robimy od nowa; po tym sprawdzeniu przeniesie je już setVisibility.
+      if ((await locateFile(bucket, key))?.visibility === loc.visibility) return made + dests.length;
+      for (const d of dests) await unlink(d).catch(() => {});
     }
     return made;
   });

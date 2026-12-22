@@ -43,7 +43,7 @@ authRouter.all("/*", async (c) => {
   try {
     const body = await res.clone().json() as { code?: string; message?: string };
     if (!body?.code) return res;
-    const message = localize(lang, body.code, body.message ?? "");
+    const message = localize(lang, body.code, body.message ?? "", body);
     if (message === (body.message ?? "")) return res;
     const headers = new Headers(res.headers);
     headers.delete("content-length");

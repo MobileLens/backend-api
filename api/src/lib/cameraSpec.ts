@@ -95,6 +95,7 @@ function parsePhotoResolutions(input: Record<string, unknown>, resolutionMp: num
   if (raw !== undefined && raw !== null) {
     const F = "photoResolutionsMp";
     if (!Array.isArray(raw)) return bad(F, "photoResolutionsMp must be an array of numbers (use [] for unknown)");
+    if (raw.length > 100) return bad(F, `photoResolutionsMp can have at most ${PHOTO_RES_MAX_COUNT} values`); // powtórzenia są dozwolone
     const vals: number[] = [];
     for (const v of raw) {
       const n = num(v);

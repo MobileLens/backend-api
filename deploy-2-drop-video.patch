@@ -1,0 +1,3133 @@
+diff --git a/api/MOBILENS_API_FOR_FRONTEND.md b/api/MOBILENS_API_FOR_FRONTEND.md
+index 675e6a7..b8fd83d 100644
+--- a/api/MOBILENS_API_FOR_FRONTEND.md
++++ b/api/MOBILENS_API_FOR_FRONTEND.md
+@@ -180,8 +180,7 @@ type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<
+ };   // odpowiedź: { data, page, limit, total }
+ 
+ // ── recenzje ──
+-// type: "video" tylko w dawnych recenzjach, nowych filmów nie można dodać (sekcja 19)
+-type ReviewMedia = { id: string; reviewId: string; type: "photo" | "video"; storageUrl: string; displayOrder: number; url: string | null;
++type ReviewMedia = { id: string; reviewId: string; type: "photo"; storageUrl: string; displayOrder: number; url: string | null;
+   thumbUrl: string | null;          // 480 px WebP (siatka); null -> url
+   mediumUrl: string | null };       // 1280 px WebP (w treści recenzji); url = oryginał w pełnej rozdzielczości z EXIF aparatu
+ type PhoneSummary = { id: string; modelName: string; brandName: string | null; imageUrl: string | null;
+@@ -243,7 +242,7 @@ type Stats = { visitsLast24h: number; visitsLastWeek: number; activeUsers: numbe
+   databaseSubmissions: number; pendingSubmissions: number; phonesInDatabase: number };
+ // GET /admin/stats -> Stats ; GET /admin/dashboard -> {reviewSubmissions: Review-like[]; recentBans: Ban[]; hiddenReviews: Review-like[]; stats: Stats}
+ // GET /admin/role-log -> {id,targetId,previousRole,newRole,changedAt,changedBy}[]
+-// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, videos, reports, blocks}
++// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, reports, blocks}
+ // proste potwierdzenia: {ok:true}   (DELETE-y, PATCH /smartphones/:id, PATCH /brands/:id)
+ // POST /brands -> 201 Brand ; POST /smartphones -> 201|200 {id,brandId,addedBy,verifiedBy,modelName,imageUrl,imageThumbUrl,imageMediumUrl,imageSourceUrl,imageAuthor,imageLicence,buildModels,releaseDate,viewCount,createdAt,verified:boolean,existing:boolean}
+ ```
+@@ -531,7 +530,7 @@ Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpoi
+ - Usunięte (→ `404`): `POST /api/upload/video/upload`, `GET /api/smartphones/:id/videos`, `PATCH /api/admin/media/videos/:id` i `…/metadata`.
+ - `POST /api/upload/review-media/upload` przyjmuje tylko obrazy (JPEG, PNG, WebP, GIF, HEIC, AVIF, maks. 60 MB); film → `400 UNSUPPORTED_MEDIA_TYPE`. `type` w odpowiedzi to zawsze `"photo"`.
+ - `mediaItems` z `type: "video"` albo kluczem filmu → `400 INVALID_MEDIA`.
+-- `GET /api/admin/media/pending` nadal ma `videos: []`, a `DELETE /api/cameras/:id` nadal `deletedVideos`, dopóki panel WWW je czyta.
++- `GET /api/admin/media/pending` nadal ma `videos: []`, a `DELETE /api/cameras/:id` nadal `deletedVideos` (zawsze 0), dopóki panel WWW je czyta.
+ 
+ **Obrazy**
+ - Plik maks. 60 MB (całe żądanie 61 MB) → `413 FILE_TOO_LARGE`.
+diff --git a/api/drizzle/0011_drop_video.sql b/api/drizzle/0011_drop_video.sql
+new file mode 100644
+index 0000000..4d742b9
+--- /dev/null
++++ b/api/drizzle/0011_drop_video.sql
+@@ -0,0 +1 @@
++DROP TABLE `video`;
+\ No newline at end of file
+diff --git a/api/drizzle/meta/0011_snapshot.json b/api/drizzle/meta/0011_snapshot.json
+new file mode 100644
+index 0000000..89d2fb7
+--- /dev/null
++++ b/api/drizzle/meta/0011_snapshot.json
+@@ -0,0 +1,2737 @@
++{
++  "version": "6",
++  "dialect": "sqlite",
++  "id": "56f4354a-a63f-4cbe-b9e9-17eac0e546a7",
++  "prevId": "7c2e1a90-4b6d-4f11-9c3a-2e8f0b7d1a55",
++  "tables": {
++    "account": {
++      "name": "account",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "account_id": {
++          "name": "account_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "provider_id": {
++          "name": "provider_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "issuer": {
++          "name": "issuer",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "access_token": {
++          "name": "access_token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "refresh_token": {
++          "name": "refresh_token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "id_token": {
++          "name": "id_token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "access_token_expires_at": {
++          "name": "access_token_expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "refresh_token_expires_at": {
++          "name": "refresh_token_expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "scope": {
++          "name": "scope",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "password": {
++          "name": "password",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_account_issuer_account_id": {
++          "name": "idx_account_issuer_account_id",
++          "columns": [
++            "issuer",
++            "account_id"
++          ],
++          "isUnique": true
++        },
++        "idx_account_user": {
++          "name": "idx_account_user",
++          "columns": [
++            "user_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "account_user_id_user_id_fk": {
++          "name": "account_user_id_user_id_fk",
++          "tableFrom": "account",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "brand": {
++      "name": "brand",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "name": {
++          "name": "name",
++          "type": "text(128)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "logo_url": {
++          "name": "logo_url",
++          "type": "text(512)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "name_key": {
++          "name": "name_key",
++          "type": "text(128)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "added_by": {
++          "name": "added_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "brand_name_unique": {
++          "name": "brand_name_unique",
++          "columns": [
++            "name"
++          ],
++          "isUnique": true
++        },
++        "idx_brand_name_key": {
++          "name": "idx_brand_name_key",
++          "columns": [
++            "name_key"
++          ],
++          "isUnique": true
++        }
++      },
++      "foreignKeys": {
++        "brand_added_by_user_id_fk": {
++          "name": "brand_added_by_user_id_fk",
++          "tableFrom": "brand",
++          "tableTo": "user",
++          "columnsFrom": [
++            "added_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "camera": {
++      "name": "camera",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "smartphone_id": {
++          "name": "smartphone_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "submitter_id": {
++          "name": "submitter_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "reviewed_by": {
++          "name": "reviewed_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "status": {
++          "name": "status",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'pending'"
++        },
++        "submitted_at": {
++          "name": "submitted_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "reviewed_at": {
++          "name": "reviewed_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "type": {
++          "name": "type",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "facing": {
++          "name": "facing",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'back'"
++        },
++        "focal_length_mm": {
++          "name": "focal_length_mm",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "aperture": {
++          "name": "aperture",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "crop_factor": {
++          "name": "crop_factor",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "pixel_pitch_um": {
++          "name": "pixel_pitch_um",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "resolution_mp": {
++          "name": "resolution_mp",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "active_resolution_mp": {
++          "name": "active_resolution_mp",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "photo_resolutions_mp": {
++          "name": "photo_resolutions_mp",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'[]'"
++        },
++        "af_zones": {
++          "name": "af_zones",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "ois": {
++          "name": "ois",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "variable_aperture": {
++          "name": "variable_aperture",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": false
++        },
++        "aperture_narrow": {
++          "name": "aperture_narrow",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "optical_zoom": {
++          "name": "optical_zoom",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": false
++        },
++        "focal_length_max_mm": {
++          "name": "focal_length_max_mm",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "sensor_format": {
++          "name": "sensor_format",
++          "type": "text(16)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "photo_width_px": {
++          "name": "photo_width_px",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "photo_height_px": {
++          "name": "photo_height_px",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "aspect_ratio": {
++          "name": "aspect_ratio",
++          "type": "text(16)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "sensor_model": {
++          "name": "sensor_model",
++          "type": "text(64)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "note": {
++          "name": "note",
++          "type": "text(500)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "sensor_denominator": {
++          "name": "sensor_denominator",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "sensor_denominator_approx": {
++          "name": "sensor_denominator_approx",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "sensor_format_approx": {
++          "name": "sensor_format_approx",
++          "type": "text(16)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "sensor_format_reviewed_at": {
++          "name": "sensor_format_reviewed_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "review_reason": {
++          "name": "review_reason",
++          "type": "text(500)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_camera_smartphone": {
++          "name": "idx_camera_smartphone",
++          "columns": [
++            "smartphone_id"
++          ],
++          "isUnique": false
++        },
++        "idx_camera_submitter": {
++          "name": "idx_camera_submitter",
++          "columns": [
++            "submitter_id"
++          ],
++          "isUnique": false
++        },
++        "idx_camera_status": {
++          "name": "idx_camera_status",
++          "columns": [
++            "status"
++          ],
++          "isUnique": false
++        },
++        "idx_camera_phone_status": {
++          "name": "idx_camera_phone_status",
++          "columns": [
++            "smartphone_id",
++            "status"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "camera_smartphone_id_smartphone_id_fk": {
++          "name": "camera_smartphone_id_smartphone_id_fk",
++          "tableFrom": "camera",
++          "tableTo": "smartphone",
++          "columnsFrom": [
++            "smartphone_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "camera_submitter_id_user_id_fk": {
++          "name": "camera_submitter_id_user_id_fk",
++          "tableFrom": "camera",
++          "tableTo": "user",
++          "columnsFrom": [
++            "submitter_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "restrict",
++          "onUpdate": "no action"
++        },
++        "camera_reviewed_by_user_id_fk": {
++          "name": "camera_reviewed_by_user_id_fk",
++          "tableFrom": "camera",
++          "tableTo": "user",
++          "columnsFrom": [
++            "reviewed_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "camera_video_mode": {
++      "name": "camera_video_mode",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "camera_id": {
++          "name": "camera_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "width_px": {
++          "name": "width_px",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "height_px": {
++          "name": "height_px",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "fps_max": {
++          "name": "fps_max",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "note": {
++          "name": "note",
++          "type": "text(128)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_video_mode_camera": {
++          "name": "idx_video_mode_camera",
++          "columns": [
++            "camera_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "camera_video_mode_camera_id_camera_id_fk": {
++          "name": "camera_video_mode_camera_id_camera_id_fk",
++          "tableFrom": "camera_video_mode",
++          "tableTo": "camera",
++          "columnsFrom": [
++            "camera_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "daily_usage": {
++      "name": "daily_usage",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "day": {
++          "name": "day",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "action": {
++          "name": "action",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "count": {
++          "name": "count",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        },
++        "bytes": {
++          "name": "bytes",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        }
++      },
++      "indexes": {
++        "idx_daily_usage_day": {
++          "name": "idx_daily_usage_day",
++          "columns": [
++            "day",
++            "action"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "daily_usage_user_id_user_id_fk": {
++          "name": "daily_usage_user_id_user_id_fk",
++          "tableFrom": "daily_usage",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {
++        "daily_usage_user_id_day_action_pk": {
++          "columns": [
++            "user_id",
++            "day",
++            "action"
++          ],
++          "name": "daily_usage_user_id_day_action_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "favorite": {
++      "name": "favorite",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "smartphone_id": {
++          "name": "smartphone_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "added_at": {
++          "name": "added_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {
++        "favorite_user_id_user_id_fk": {
++          "name": "favorite_user_id_user_id_fk",
++          "tableFrom": "favorite",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "favorite_smartphone_id_smartphone_id_fk": {
++          "name": "favorite_smartphone_id_smartphone_id_fk",
++          "tableFrom": "favorite",
++          "tableTo": "smartphone",
++          "columnsFrom": [
++            "smartphone_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {
++        "favorite_user_id_smartphone_id_pk": {
++          "columns": [
++            "user_id",
++            "smartphone_id"
++          ],
++          "name": "favorite_user_id_smartphone_id_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "jwks": {
++      "name": "jwks",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "public_key": {
++          "name": "public_key",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "private_key": {
++          "name": "private_key",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "alg": {
++          "name": "alg",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "crv": {
++          "name": "crv",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {},
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "notification": {
++      "name": "notification",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "type": {
++          "name": "type",
++          "type": "text(64)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "payload": {
++          "name": "payload",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'{}'"
++        },
++        "read_at": {
++          "name": "read_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_notification_user": {
++          "name": "idx_notification_user",
++          "columns": [
++            "user_id",
++            "created_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "notification_user_id_user_id_fk": {
++          "name": "notification_user_id_user_id_fk",
++          "tableFrom": "notification",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "photo": {
++      "name": "photo",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "uploader_id": {
++          "name": "uploader_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "camera_id": {
++          "name": "camera_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "storage_url": {
++          "name": "storage_url",
++          "type": "text(512)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "exif_focal_length": {
++          "name": "exif_focal_length",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "exif_aperture": {
++          "name": "exif_aperture",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "exif_iso": {
++          "name": "exif_iso",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "exif_shutter_speed": {
++          "name": "exif_shutter_speed",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "exif_digital_zoom": {
++          "name": "exif_digital_zoom",
++          "type": "real",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "width_px": {
++          "name": "width_px",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "height_px": {
++          "name": "height_px",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "upload_date": {
++          "name": "upload_date",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "status": {
++          "name": "status",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'pending'"
++        },
++        "review_reason": {
++          "name": "review_reason",
++          "type": "text(500)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_photo_status_date": {
++          "name": "idx_photo_status_date",
++          "columns": [
++            "status",
++            "upload_date"
++          ],
++          "isUnique": false
++        },
++        "idx_photo_camera": {
++          "name": "idx_photo_camera",
++          "columns": [
++            "camera_id"
++          ],
++          "isUnique": false
++        },
++        "idx_photo_uploader": {
++          "name": "idx_photo_uploader",
++          "columns": [
++            "uploader_id"
++          ],
++          "isUnique": false
++        },
++        "idx_photo_camera_status_date": {
++          "name": "idx_photo_camera_status_date",
++          "columns": [
++            "camera_id",
++            "status",
++            "\"upload_date\" DESC"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "photo_uploader_id_user_id_fk": {
++          "name": "photo_uploader_id_user_id_fk",
++          "tableFrom": "photo",
++          "tableTo": "user",
++          "columnsFrom": [
++            "uploader_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "restrict",
++          "onUpdate": "no action"
++        },
++        "photo_camera_id_camera_id_fk": {
++          "name": "photo_camera_id_camera_id_fk",
++          "tableFrom": "photo",
++          "tableTo": "camera",
++          "columnsFrom": [
++            "camera_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "restrict",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "promotion_offer": {
++      "name": "promotion_offer",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "offered_by": {
++          "name": "offered_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "target_role": {
++          "name": "target_role",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'reviewer'"
++        },
++        "status": {
++          "name": "status",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'pending'"
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "responded_at": {
++          "name": "responded_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_promotion_user": {
++          "name": "idx_promotion_user",
++          "columns": [
++            "user_id",
++            "status"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "promotion_offer_user_id_user_id_fk": {
++          "name": "promotion_offer_user_id_user_id_fk",
++          "tableFrom": "promotion_offer",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "promotion_offer_offered_by_user_id_fk": {
++          "name": "promotion_offer_offered_by_user_id_fk",
++          "tableFrom": "promotion_offer",
++          "tableTo": "user",
++          "columnsFrom": [
++            "offered_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "report": {
++      "name": "report",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "reporter_id": {
++          "name": "reporter_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "target_type": {
++          "name": "target_type",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "target_id": {
++          "name": "target_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "reason": {
++          "name": "reason",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "details": {
++          "name": "details",
++          "type": "text(1000)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "status": {
++          "name": "status",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'open'"
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "resolved_by": {
++          "name": "resolved_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "resolved_at": {
++          "name": "resolved_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_report_open": {
++          "name": "idx_report_open",
++          "columns": [
++            "reporter_id",
++            "target_type",
++            "target_id"
++          ],
++          "isUnique": true,
++          "where": "status = 'open'"
++        },
++        "idx_report_status_target": {
++          "name": "idx_report_status_target",
++          "columns": [
++            "status",
++            "target_type",
++            "target_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "report_reporter_id_user_id_fk": {
++          "name": "report_reporter_id_user_id_fk",
++          "tableFrom": "report",
++          "tableTo": "user",
++          "columnsFrom": [
++            "reporter_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "report_resolved_by_user_id_fk": {
++          "name": "report_resolved_by_user_id_fk",
++          "tableFrom": "report",
++          "tableTo": "user",
++          "columnsFrom": [
++            "resolved_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "review": {
++      "name": "review",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "author_id": {
++          "name": "author_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "smartphone_id": {
++          "name": "smartphone_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "title": {
++          "name": "title",
++          "type": "text(256)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "content_markdown": {
++          "name": "content_markdown",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "status": {
++          "name": "status",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'draft'"
++        },
++        "status_reason": {
++          "name": "status_reason",
++          "type": "text(500)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_review_status_upd": {
++          "name": "idx_review_status_upd",
++          "columns": [
++            "status",
++            "updated_at"
++          ],
++          "isUnique": false
++        },
++        "idx_review_author": {
++          "name": "idx_review_author",
++          "columns": [
++            "author_id"
++          ],
++          "isUnique": false
++        },
++        "idx_review_smartphone": {
++          "name": "idx_review_smartphone",
++          "columns": [
++            "smartphone_id"
++          ],
++          "isUnique": false
++        },
++        "idx_review_phone_status_upd": {
++          "name": "idx_review_phone_status_upd",
++          "columns": [
++            "smartphone_id",
++            "status",
++            "\"updated_at\" DESC"
++          ],
++          "isUnique": false
++        },
++        "idx_review_author_upd": {
++          "name": "idx_review_author_upd",
++          "columns": [
++            "author_id",
++            "\"updated_at\" DESC"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "review_author_id_user_id_fk": {
++          "name": "review_author_id_user_id_fk",
++          "tableFrom": "review",
++          "tableTo": "user",
++          "columnsFrom": [
++            "author_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "restrict",
++          "onUpdate": "no action"
++        },
++        "review_smartphone_id_smartphone_id_fk": {
++          "name": "review_smartphone_id_smartphone_id_fk",
++          "tableFrom": "review",
++          "tableTo": "smartphone",
++          "columnsFrom": [
++            "smartphone_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "review_comment": {
++      "name": "review_comment",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "review_id": {
++          "name": "review_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "author_id": {
++          "name": "author_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "content": {
++          "name": "content",
++          "type": "text(2000)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_review_comment_review": {
++          "name": "idx_review_comment_review",
++          "columns": [
++            "review_id"
++          ],
++          "isUnique": false
++        },
++        "idx_review_comment_author": {
++          "name": "idx_review_comment_author",
++          "columns": [
++            "author_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "review_comment_review_id_review_id_fk": {
++          "name": "review_comment_review_id_review_id_fk",
++          "tableFrom": "review_comment",
++          "tableTo": "review",
++          "columnsFrom": [
++            "review_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "review_comment_author_id_user_id_fk": {
++          "name": "review_comment_author_id_user_id_fk",
++          "tableFrom": "review_comment",
++          "tableTo": "user",
++          "columnsFrom": [
++            "author_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "restrict",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "review_like": {
++      "name": "review_like",
++      "columns": {
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "review_id": {
++          "name": "review_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_review_like_review": {
++          "name": "idx_review_like_review",
++          "columns": [
++            "review_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "review_like_user_id_user_id_fk": {
++          "name": "review_like_user_id_user_id_fk",
++          "tableFrom": "review_like",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "review_like_review_id_review_id_fk": {
++          "name": "review_like_review_id_review_id_fk",
++          "tableFrom": "review_like",
++          "tableTo": "review",
++          "columnsFrom": [
++            "review_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {
++        "review_like_user_id_review_id_pk": {
++          "columns": [
++            "user_id",
++            "review_id"
++          ],
++          "name": "review_like_user_id_review_id_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "review_media": {
++      "name": "review_media",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "review_id": {
++          "name": "review_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "type": {
++          "name": "type",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "storage_url": {
++          "name": "storage_url",
++          "type": "text(512)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "display_order": {
++          "name": "display_order",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_review_media_review": {
++          "name": "idx_review_media_review",
++          "columns": [
++            "review_id"
++          ],
++          "isUnique": false
++        },
++        "idx_review_media_url": {
++          "name": "idx_review_media_url",
++          "columns": [
++            "storage_url"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "review_media_review_id_review_id_fk": {
++          "name": "review_media_review_id_review_id_fk",
++          "tableFrom": "review_media",
++          "tableTo": "review",
++          "columnsFrom": [
++            "review_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "review_smartphone": {
++      "name": "review_smartphone",
++      "columns": {
++        "review_id": {
++          "name": "review_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "smartphone_id": {
++          "name": "smartphone_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "position": {
++          "name": "position",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_review_smartphone_phone": {
++          "name": "idx_review_smartphone_phone",
++          "columns": [
++            "smartphone_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "review_smartphone_review_id_review_id_fk": {
++          "name": "review_smartphone_review_id_review_id_fk",
++          "tableFrom": "review_smartphone",
++          "tableTo": "review",
++          "columnsFrom": [
++            "review_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "review_smartphone_smartphone_id_smartphone_id_fk": {
++          "name": "review_smartphone_smartphone_id_smartphone_id_fk",
++          "tableFrom": "review_smartphone",
++          "tableTo": "smartphone",
++          "columnsFrom": [
++            "smartphone_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {
++        "review_smartphone_review_id_smartphone_id_pk": {
++          "columns": [
++            "review_id",
++            "smartphone_id"
++          ],
++          "name": "review_smartphone_review_id_smartphone_id_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "role_change_log": {
++      "name": "role_change_log",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "target_id": {
++          "name": "target_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "previous_role": {
++          "name": "previous_role",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "new_role": {
++          "name": "new_role",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "changed_at": {
++          "name": "changed_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "changed_by": {
++          "name": "changed_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_role_log_target": {
++          "name": "idx_role_log_target",
++          "columns": [
++            "target_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "role_change_log_target_id_user_id_fk": {
++          "name": "role_change_log_target_id_user_id_fk",
++          "tableFrom": "role_change_log",
++          "tableTo": "user",
++          "columnsFrom": [
++            "target_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "role_change_log_changed_by_user_id_fk": {
++          "name": "role_change_log_changed_by_user_id_fk",
++          "tableFrom": "role_change_log",
++          "tableTo": "user",
++          "columnsFrom": [
++            "changed_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "session": {
++      "name": "session",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "token": {
++          "name": "token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "ip_address": {
++          "name": "ip_address",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "user_agent": {
++          "name": "user_agent",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "session_token_unique": {
++          "name": "session_token_unique",
++          "columns": [
++            "token"
++          ],
++          "isUnique": true
++        },
++        "idx_session_user": {
++          "name": "idx_session_user",
++          "columns": [
++            "user_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "session_user_id_user_id_fk": {
++          "name": "session_user_id_user_id_fk",
++          "tableFrom": "session",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "smartphone": {
++      "name": "smartphone",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "brand_id": {
++          "name": "brand_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "added_by": {
++          "name": "added_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "verified_by": {
++          "name": "verified_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "model_name": {
++          "name": "model_name",
++          "type": "text(128)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "image_url": {
++          "name": "image_url",
++          "type": "text(512)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "release_date": {
++          "name": "release_date",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "view_count": {
++          "name": "view_count",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": 0
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "sort_key": {
++          "name": "sort_key",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "image_source_url": {
++          "name": "image_source_url",
++          "type": "text(512)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "image_author": {
++          "name": "image_author",
++          "type": "text(256)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "image_licence": {
++          "name": "image_licence",
++          "type": "text(128)",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_smartphone_sort_key": {
++          "name": "idx_smartphone_sort_key",
++          "columns": [
++            "sort_key",
++            "id"
++          ],
++          "isUnique": false
++        },
++        "idx_smartphone_brand": {
++          "name": "idx_smartphone_brand",
++          "columns": [
++            "brand_id"
++          ],
++          "isUnique": false
++        },
++        "idx_smartphone_added_by": {
++          "name": "idx_smartphone_added_by",
++          "columns": [
++            "added_by"
++          ],
++          "isUnique": false
++        },
++        "idx_smartphone_name_nocase": {
++          "name": "idx_smartphone_name_nocase",
++          "columns": [
++            "\"model_name\" COLLATE NOCASE",
++            "id"
++          ],
++          "isUnique": false
++        },
++        "idx_smartphone_trending": {
++          "name": "idx_smartphone_trending",
++          "columns": [
++            "\"view_count\" DESC",
++            "\"created_at\" DESC",
++            "id"
++          ],
++          "isUnique": false
++        },
++        "idx_smartphone_new": {
++          "name": "idx_smartphone_new",
++          "columns": [
++            "\"release_date\" DESC",
++            "\"created_at\" DESC",
++            "id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "smartphone_brand_id_brand_id_fk": {
++          "name": "smartphone_brand_id_brand_id_fk",
++          "tableFrom": "smartphone",
++          "tableTo": "brand",
++          "columnsFrom": [
++            "brand_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "restrict",
++          "onUpdate": "no action"
++        },
++        "smartphone_added_by_user_id_fk": {
++          "name": "smartphone_added_by_user_id_fk",
++          "tableFrom": "smartphone",
++          "tableTo": "user",
++          "columnsFrom": [
++            "added_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "restrict",
++          "onUpdate": "no action"
++        },
++        "smartphone_verified_by_user_id_fk": {
++          "name": "smartphone_verified_by_user_id_fk",
++          "tableFrom": "smartphone",
++          "tableTo": "user",
++          "columnsFrom": [
++            "verified_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "smartphone_build_model": {
++      "name": "smartphone_build_model",
++      "columns": {
++        "build_model_key": {
++          "name": "build_model_key",
++          "type": "text(128)",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "build_model": {
++          "name": "build_model",
++          "type": "text(128)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "smartphone_id": {
++          "name": "smartphone_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "added_by": {
++          "name": "added_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_build_model_smartphone": {
++          "name": "idx_build_model_smartphone",
++          "columns": [
++            "smartphone_id"
++          ],
++          "isUnique": false
++        },
++        "idx_build_model_created": {
++          "name": "idx_build_model_created",
++          "columns": [
++            "created_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "smartphone_build_model_smartphone_id_smartphone_id_fk": {
++          "name": "smartphone_build_model_smartphone_id_smartphone_id_fk",
++          "tableFrom": "smartphone_build_model",
++          "tableTo": "smartphone",
++          "columnsFrom": [
++            "smartphone_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "smartphone_build_model_added_by_user_id_fk": {
++          "name": "smartphone_build_model_added_by_user_id_fk",
++          "tableFrom": "smartphone_build_model",
++          "tableTo": "user",
++          "columnsFrom": [
++            "added_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "smartphone_redirect": {
++      "name": "smartphone_redirect",
++      "columns": {
++        "old_id": {
++          "name": "old_id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "smartphone_id": {
++          "name": "smartphone_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_smartphone_redirect_target": {
++          "name": "idx_smartphone_redirect_target",
++          "columns": [
++            "smartphone_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "smartphone_redirect_smartphone_id_smartphone_id_fk": {
++          "name": "smartphone_redirect_smartphone_id_smartphone_id_fk",
++          "tableFrom": "smartphone_redirect",
++          "tableTo": "smartphone",
++          "columnsFrom": [
++            "smartphone_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "user": {
++      "name": "user",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "name": {
++          "name": "name",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "email": {
++          "name": "email",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "email_verified": {
++          "name": "email_verified",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": false
++        },
++        "image": {
++          "name": "image",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "username": {
++          "name": "username",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "role": {
++          "name": "role",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "'user'"
++        },
++        "is_deleted_user": {
++          "name": "is_deleted_user",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": false
++        },
++        "password_reset_token": {
++          "name": "password_reset_token",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "reset_token_expires_at": {
++          "name": "reset_token_expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "user_email_unique": {
++          "name": "user_email_unique",
++          "columns": [
++            "email"
++          ],
++          "isUnique": true
++        },
++        "user_username_unique": {
++          "name": "user_username_unique",
++          "columns": [
++            "username"
++          ],
++          "isUnique": true
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "user_ban": {
++      "name": "user_ban",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "user_id": {
++          "name": "user_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "banned_by": {
++          "name": "banned_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "reason": {
++          "name": "reason",
++          "type": "text(500)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "revoked_at": {
++          "name": "revoked_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        },
++        "revoked_by": {
++          "name": "revoked_by",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_user_ban_user": {
++          "name": "idx_user_ban_user",
++          "columns": [
++            "user_id"
++          ],
++          "isUnique": false
++        },
++        "idx_user_ban_created": {
++          "name": "idx_user_ban_created",
++          "columns": [
++            "created_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "user_ban_user_id_user_id_fk": {
++          "name": "user_ban_user_id_user_id_fk",
++          "tableFrom": "user_ban",
++          "tableTo": "user",
++          "columnsFrom": [
++            "user_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "user_ban_banned_by_user_id_fk": {
++          "name": "user_ban_banned_by_user_id_fk",
++          "tableFrom": "user_ban",
++          "tableTo": "user",
++          "columnsFrom": [
++            "banned_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        },
++        "user_ban_revoked_by_user_id_fk": {
++          "name": "user_ban_revoked_by_user_id_fk",
++          "tableFrom": "user_ban",
++          "tableTo": "user",
++          "columnsFrom": [
++            "revoked_by"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "set null",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "user_block": {
++      "name": "user_block",
++      "columns": {
++        "blocker_id": {
++          "name": "blocker_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "blocked_id": {
++          "name": "blocked_id",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_user_block_blocked": {
++          "name": "idx_user_block_blocked",
++          "columns": [
++            "blocked_id"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {
++        "user_block_blocker_id_user_id_fk": {
++          "name": "user_block_blocker_id_user_id_fk",
++          "tableFrom": "user_block",
++          "tableTo": "user",
++          "columnsFrom": [
++            "blocker_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        },
++        "user_block_blocked_id_user_id_fk": {
++          "name": "user_block_blocked_id_user_id_fk",
++          "tableFrom": "user_block",
++          "tableTo": "user",
++          "columnsFrom": [
++            "blocked_id"
++          ],
++          "columnsTo": [
++            "id"
++          ],
++          "onDelete": "cascade",
++          "onUpdate": "no action"
++        }
++      },
++      "compositePrimaryKeys": {
++        "user_block_blocker_id_blocked_id_pk": {
++          "columns": [
++            "blocker_id",
++            "blocked_id"
++          ],
++          "name": "user_block_blocker_id_blocked_id_pk"
++        }
++      },
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "verification": {
++      "name": "verification",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "text",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "identifier": {
++          "name": "identifier",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "value": {
++          "name": "value",
++          "type": "text",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "expires_at": {
++          "name": "expires_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        },
++        "created_at": {
++          "name": "created_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "updated_at": {
++          "name": "updated_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": false,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        }
++      },
++      "indexes": {
++        "idx_verification_identifier": {
++          "name": "idx_verification_identifier",
++          "columns": [
++            "identifier"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    },
++    "visit_log": {
++      "name": "visit_log",
++      "columns": {
++        "id": {
++          "name": "id",
++          "type": "integer",
++          "primaryKey": true,
++          "notNull": true,
++          "autoincrement": true
++        },
++        "visited_at": {
++          "name": "visited_at",
++          "type": "integer",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false,
++          "default": "(unixepoch())"
++        },
++        "visitor_hash": {
++          "name": "visitor_hash",
++          "type": "text(32)",
++          "primaryKey": false,
++          "notNull": true,
++          "autoincrement": false
++        }
++      },
++      "indexes": {
++        "idx_visit_log_at": {
++          "name": "idx_visit_log_at",
++          "columns": [
++            "visited_at"
++          ],
++          "isUnique": false
++        }
++      },
++      "foreignKeys": {},
++      "compositePrimaryKeys": {},
++      "uniqueConstraints": {},
++      "checkConstraints": {}
++    }
++  },
++  "views": {},
++  "enums": {},
++  "_meta": {
++    "schemas": {},
++    "tables": {},
++    "columns": {}
++  },
++  "internal": {
++    "indexes": {
++      "idx_photo_camera_status_date": {
++        "columns": {
++          "\"upload_date\" DESC": {
++            "isExpression": true
++          }
++        }
++      },
++      "idx_review_phone_status_upd": {
++        "columns": {
++          "\"updated_at\" DESC": {
++            "isExpression": true
++          }
++        }
++      },
++      "idx_review_author_upd": {
++        "columns": {
++          "\"updated_at\" DESC": {
++            "isExpression": true
++          }
++        }
++      },
++      "idx_smartphone_name_nocase": {
++        "columns": {
++          "\"model_name\" COLLATE NOCASE": {
++            "isExpression": true
++          }
++        }
++      },
++      "idx_smartphone_trending": {
++        "columns": {
++          "\"view_count\" DESC": {
++            "isExpression": true
++          },
++          "\"created_at\" DESC": {
++            "isExpression": true
++          }
++        }
++      },
++      "idx_smartphone_new": {
++        "columns": {
++          "\"release_date\" DESC": {
++            "isExpression": true
++          },
++          "\"created_at\" DESC": {
++            "isExpression": true
++          }
++        }
++      }
++    }
++  }
++}
+\ No newline at end of file
+diff --git a/api/drizzle/meta/_journal.json b/api/drizzle/meta/_journal.json
+index dd316a5..9266635 100644
+--- a/api/drizzle/meta/_journal.json
++++ b/api/drizzle/meta/_journal.json
+@@ -78,6 +78,13 @@
+       "when": 1797973200000,
+       "tag": "0010_mobilens_hosts",
+       "breakpoints": true
++    },
++    {
++      "idx": 11,
++      "version": "6",
++      "when": 1797975786367,
++      "tag": "0011_drop_video",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/api/src/db/schema.ts b/api/src/db/schema.ts
+index af9f3bd..867cc71 100644
+--- a/api/src/db/schema.ts
++++ b/api/src/db/schema.ts
+@@ -215,22 +215,6 @@ export const photo = sqliteTable("photo", {
+   index("idx_photo_camera_status_date").on(t.cameraId, t.status, sql`${t.uploadDate} DESC`),
+ ]);
+ 
+-export const video = sqliteTable("video", {
+-  id: text("id").primaryKey(),
+-  uploaderId: text("uploader_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+-  cameraId: text("camera_id").notNull().references(() => camera.id, { onDelete: "restrict" }),
+-  storageUrl: text("storage_url", { length: 512 }).notNull(),
+-  widthPx: integer("width_px").notNull(),
+-  heightPx: integer("height_px").notNull(),
+-  fps: real("fps").notNull(),
+-  uploadDate: integer("upload_date", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+-  status: text("status", { enum: ["pending", "verified", "deleted"] }).notNull().default("pending"),
+-}, (t) => [
+-  index("idx_video_camera").on(t.cameraId),
+-  index("idx_video_uploader").on(t.uploaderId),
+-  index("idx_video_camera_status_date").on(t.cameraId, t.status, sql`${t.uploadDate} DESC`),
+-]);
+-
+ export const review = sqliteTable("review", {
+   id: text("id").primaryKey(),
+   authorId: text("author_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+@@ -264,7 +248,7 @@ export const reviewSmartphone = sqliteTable("review_smartphone", {
+ export const reviewMedia = sqliteTable("review_media", {
+   id: text("id").primaryKey(),
+   reviewId: text("review_id").notNull().references(() => review.id, { onDelete: "cascade" }),
+-  type: text("type", { enum: ["photo", "video"] }).notNull(),
++  type: text("type", { enum: ["photo"] }).notNull(),
+   storageUrl: text("storage_url", { length: 512 }).notNull(),
+   displayOrder: integer("display_order").notNull(),
+ }, (t) => [
+diff --git a/api/src/lib/storage.ts b/api/src/lib/storage.ts
+index 07055ff..2b79e68 100644
+--- a/api/src/lib/storage.ts
++++ b/api/src/lib/storage.ts
+@@ -21,7 +21,6 @@ export type Visibility = "public" | "private";
+ 
+ export const BUCKETS = {
+   photos:        "photos",
+-  videos:        "videos",
+   reviewMedia:   "review-media",
+   deviceImages:  "device-images",
+ } as const;
+diff --git a/api/src/routes/account.ts b/api/src/routes/account.ts
+index 8b134f0..effcea9 100644
+--- a/api/src/routes/account.ts
++++ b/api/src/routes/account.ts
+@@ -1,7 +1,7 @@
+ import { Hono } from "hono";
+ import { db } from "../db/index.js";
+ import {
+-  user, favorite, review, photo, video, camera, reviewComment, reviewLike, notification, promotionOffer, report, roleChangeLog,
++  user, favorite, review, photo, camera, reviewComment, reviewLike, notification, promotionOffer, report, roleChangeLog,
+ } from "../db/schema.js";
+ import { eq, and, desc } from "drizzle-orm";
+ import { randomUUID } from "node:crypto";
+@@ -106,7 +106,6 @@ accountRouter.get("/export", requireAuth, async (c) => {
+   const reviews   = await db.select().from(review).where(eq(review.authorId, current.id));
+   const cameras   = await db.select().from(camera).where(eq(camera.submitterId, current.id));
+   const photos    = await db.select().from(photo).where(eq(photo.uploaderId, current.id));
+-  const videos    = await db.select().from(video).where(eq(video.uploaderId, current.id));
+   const comments  = await db.select().from(reviewComment).where(eq(reviewComment.authorId, current.id));
+   const likes     = await db.select().from(reviewLike).where(eq(reviewLike.userId, current.id));
+   const notifications = await db.select().from(notification).where(eq(notification.userId, current.id));
+@@ -130,7 +129,6 @@ accountRouter.get("/export", requireAuth, async (c) => {
+     reports,
+     blocks: blocksOf(current.id),
+     photos: photos.map(({ storageUrl, ...p }) => ({ ...p, url: p.status === "deleted" ? null : mediaUrl(storageUrl, p.status === "verified") })),
+-    videos: videos.map(({ storageUrl, ...v }) => ({ ...v, url: v.status === "deleted" ? null : mediaUrl(storageUrl, v.status === "verified") })),
+   });
+ });
+ 
+diff --git a/api/src/routes/cameras.ts b/api/src/routes/cameras.ts
+index 048412c..738d33b 100644
+--- a/api/src/routes/cameras.ts
++++ b/api/src/routes/cameras.ts
+@@ -335,7 +335,7 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes")
+ 
+ /**
+  * Usunięcie aparatu (obiektywu) przez moderatora, np. błędnego albo zdublowanego wpisu.
+- * Razem z aparatem znikają jego tryby wideo, zdjęcia i filmy (wiersze w bazie i pliki z dysku).
++ * Razem z aparatem znikają jego tryby wideo i zdjęcia (wiersze w bazie i pliki z dysku). deletedVideos (zawsze 0) czyta jeszcze panel WWW.
+  */
+ camerasRouter.delete("/:id", requireRole("moderator"), limitUser("writes"), async (c) => {
+   const id = c.req.param("id") as string;
+@@ -344,7 +344,7 @@ camerasRouter.delete("/:id", requireRole("moderator"), limitUser("writes"), asyn
+ 
+   const removed = await deleteCamerasWithMedia([id]);
+   catalogueChanged();
+-  return c.json({ ok: true, deletedPhotos: removed.photos, deletedVideos: removed.videos });
++  return c.json({ ok: true, deletedPhotos: removed.photos, deletedVideos: 0 });
+ });
+ 
+ export { camerasRouter };
+diff --git a/api/src/routes/reviews.ts b/api/src/routes/reviews.ts
+index c1e170c..d69a3db 100644
+--- a/api/src/routes/reviews.ts
++++ b/api/src/routes/reviews.ts
+@@ -135,8 +135,8 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts =
+       .map((m) => ({
+         ...m,
+         url: mediaUrl(m.storageUrl, isPublic),
+-        thumbUrl: m.type === "photo" ? variantUrl(m.storageUrl, "w480", isPublic) : null,
+-        mediumUrl: m.type === "photo" ? variantUrl(m.storageUrl, "w1280", isPublic) : null,
++        thumbUrl: variantUrl(m.storageUrl, "w480", isPublic),
++        mediumUrl: variantUrl(m.storageUrl, "w1280", isPublic),
+       }));
+     const smartphoneIds = listOf(r);
+     const { statusReason, ...row } = r;
+@@ -155,7 +155,7 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts =
+     };
+     if (!opts.summary) return { ...base, media: items };
+     const { contentMarkdown, ...rest } = base;
+-    const cover = items.find((m) => m.type === "photo");
++    const cover = items[0];
+     return {
+       ...rest,
+       excerpt:    markdownExcerpt(contentMarkdown),
+@@ -367,7 +367,7 @@ const VARIANT_KEY_RE = new RegExp(`\\.(${VARIANTS.join("|")})\\.webp$`, "i");
+ /** Ten sam plik w obu zapisach adresu (dawne wiersze mają minio://). */
+ const bothUrls = (url: string) => [url, url.replace(/^storage:/, "minio:")];
+ 
+-type MediaPlanItem = { id: string; type: "photo" | "video"; storageUrl: string; displayOrder: number; isNew: boolean };
++type MediaPlanItem = { id: string; type: "photo"; storageUrl: string; displayOrder: number; isNew: boolean };
+ type MediaPlan = { ok: true; items: MediaPlanItem[] } | { ok: false; status: 400 | 409; code: string; message: string };
+ 
+ /**
+@@ -396,7 +396,7 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
+     if (o.displayOrder !== undefined && (typeof o.displayOrder !== "number" || !Number.isFinite(o.displayOrder))) {
+       return bad(`mediaItems[${index}].displayOrder must be a number`);
+     }
+-    if (o.type !== undefined && o.type !== "photo" && o.type !== "video") return bad(`mediaItems[${index}].type must be photo`);
++    if (o.type !== undefined && o.type !== "photo") return bad(`mediaItems[${index}].type must be photo`);
+     const sortKey = typeof o.displayOrder === "number" ? o.displayOrder : index;
+ 
+     let existing = typeof o.id === "string" ? byId.get(o.id) : undefined;
+@@ -413,12 +413,11 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
+     seen.add(url);
+ 
+     if (existing) {
+-      if (o.type === "video" && existing.type !== "video") return bad(`mediaItems[${index}].type must be photo`);
+       planned.push({ id: existing.id, type: existing.type, storageUrl: url, displayOrder: 0, isNew: false, sortKey, index });
+       continue;
+     }
+     const key = o.objectKey as string;
+-    if (o.type === "video" || VIDEO_KEY_RE.test(key)) return bad(`mediaItems[${index}]: videos are not accepted`);
++    if (VIDEO_KEY_RE.test(key)) return bad(`mediaItems[${index}]: videos are not accepted`);
+     if (!(await objectExists(BUCKETS.reviewMedia, key))) {
+       return { ok: false, status: 409, code: "UPLOAD_NOT_FOUND", message: `Uploaded object not found: ${key}` };
+     }
+diff --git a/api/src/routes/smartphones.ts b/api/src/routes/smartphones.ts
+index 96e1ada..9c01659 100644
+--- a/api/src/routes/smartphones.ts
++++ b/api/src/routes/smartphones.ts
+@@ -440,7 +440,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
+ 
+ /**
+  * Scalenie duplikatów (moderator): telefon z treści { sourceId } zostaje włączony do telefonu z adresu.
+- * Aparaty ze zdjęciami i filmami, recenzje, ulubione i kody modelu przechodzą do telefonu docelowego,
++ * Aparaty ze zdjęciami, recenzje, ulubione i kody modelu przechodzą do telefonu docelowego,
+  * a duplikat jest usuwany (jego id prowadzi odtąd do telefonu docelowego). Zwraca szczegóły telefonu docelowego i liczbę przeniesionych elementów.
+  */
+ smartphonesRouter.post("/:id/merge", requireRole("moderator"), limitUser("writes"), async (c) => {
+@@ -530,8 +530,7 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
+ });
+ 
+ 
+-// Usunięcie telefonu razem z jego aparatami, zdjęciami i filmami (zdjęcia i filmy blokowały
+-// wcześniej usunięcie, bo ich klucz obcy do aparatu ma ON DELETE RESTRICT).
++// Usunięcie telefonu razem z jego aparatami i zdjęciami.
+ smartphonesRouter.delete("/:id", requireRole("admin"), limitUser("writes"), async (c) => {
+   const id = c.req.param("id") as string;
+   // Wszystkie wiersze w jednej transakcji: albo znika całość, albo nic. Pliki dopiero po niej.
+diff --git a/api/src/services/cameraDeletion.ts b/api/src/services/cameraDeletion.ts
+index 758ce8a..0468be5 100644
+--- a/api/src/services/cameraDeletion.ts
++++ b/api/src/services/cameraDeletion.ts
+@@ -1,11 +1,11 @@
+ import { inArray } from "drizzle-orm";
+ import { db } from "../db/index.js";
+-import { camera, photo, video } from "../db/schema.js";
++import { camera, photo } from "../db/schema.js";
+ import { deleteStoredObject } from "../lib/storage.js";
+ 
+ /**
+- * Usuwa aparaty razem z ich zdjęciami i filmami.
+- * Zdjęcia i filmy mają klucz obcy do aparatu z ON DELETE RESTRICT, więc trzeba je usunąć najpierw;
++ * Usuwa aparaty razem z ich zdjęciami.
++ * Zdjęcia mają klucz obcy do aparatu z ON DELETE RESTRICT, więc trzeba je usunąć najpierw;
+  * tryby wideo (camera_video_mode) znikają kaskadowo razem z aparatem.
+  * Wiersze są usuwane w jednej transakcji, a pliki z dysku dopiero po niej
+  * (błąd sprzątania plików nie cofa usunięcia z bazy).
+@@ -20,18 +20,12 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+ 
+ /** Część bazodanowa, w transakcji wywołującego. `files` trzeba potem usunąć przez deleteFiles. */
+ export function deleteCameraRows(tx: Tx, cameraIds: string[]) {
+-  if (cameraIds.length === 0) return { cameras: 0, photos: 0, videos: 0, files: [] };
++  if (cameraIds.length === 0) return { cameras: 0, photos: 0, files: [] };
+   const photos = tx.select({ storageUrl: photo.storageUrl }).from(photo)
+     .where(inArray(photo.cameraId, cameraIds)).all();
+-  const videos = tx.select({ storageUrl: video.storageUrl }).from(video)
+-    .where(inArray(video.cameraId, cameraIds)).all();
+   tx.delete(photo).where(inArray(photo.cameraId, cameraIds)).run();
+-  tx.delete(video).where(inArray(video.cameraId, cameraIds)).run();
+   const removed = tx.delete(camera).where(inArray(camera.id, cameraIds)).run();
+-  return {
+-    cameras: removed.changes, photos: photos.length, videos: videos.length,
+-    files: [...photos, ...videos].map((m) => m.storageUrl),
+-  };
++  return { cameras: removed.changes, photos: photos.length, files: photos.map((p) => p.storageUrl) };
+ }
+ 
+ /** Usuwa pliki po zatwierdzonej transakcji; błąd trafia tylko do logu. */
+diff --git a/api/src/services/cameraTwins.ts b/api/src/services/cameraTwins.ts
+index e4379a6..2aeaf0c 100644
+--- a/api/src/services/cameraTwins.ts
++++ b/api/src/services/cameraTwins.ts
+@@ -1,6 +1,6 @@
+ import { and, eq, ne } from "drizzle-orm";
+ import { db } from "../db/index.js";
+-import { camera, cameraVideoMode, photo, video } from "../db/schema.js";
++import { camera, cameraVideoMode, photo } from "../db/schema.js";
+ import { refreshSensorApprox } from "./sensorApproxService.js";
+ import { randomUUID } from "node:crypto";
+ 
+@@ -103,7 +103,7 @@ type VideoModeRow = Omit<typeof cameraVideoMode.$inferInsert, "id" | "cameraId">
+  * - dane obiektywu `lensId` dostają specyfikację ze zgłoszenia (identyfikator, status i autor
+  *   pierwotnego wpisu zostają, a pola puste w zgłoszeniu nie nadpisują istniejących),
+  * - tryby wideo: podane przez moderatora, a gdy ich nie ma - ze zgłoszenia, o ile jakieś miało,
+- * - zdjęcia i filmy przesłane do zgłoszenia przechodzą do obiektywu,
++ * - zdjęcia przesłane do zgłoszenia przechodzą do obiektywu,
+  * - wiersz zgłoszenia jest usuwany, więc w katalogu zostaje jeden obiektyw.
+  */
+ export function mergeSubmissionIntoLens(
+@@ -129,7 +129,6 @@ export function mergeSubmissionIntoLens(
+   }
+ 
+   tx.update(photo).set({ cameraId: lensId }).where(eq(photo.cameraId, submissionId)).run();
+-  tx.update(video).set({ cameraId: lensId }).where(eq(video.cameraId, submissionId)).run();
+   tx.delete(cameraVideoMode).where(eq(cameraVideoMode.cameraId, submissionId)).run();
+   tx.delete(camera).where(eq(camera.id, submissionId)).run();
+ 
+diff --git a/api/src/services/mediaVariants.ts b/api/src/services/mediaVariants.ts
+index 370dbb3..9d70a8b 100644
+--- a/api/src/services/mediaVariants.ts
++++ b/api/src/services/mediaVariants.ts
+@@ -25,7 +25,7 @@ function extOf(key: string): string {
+ /**
+  * Tworzy brakujące miniatury pliku (w kolejce, jedno przetwarzanie naraz), w tym samym katalogu
+  * co oryginał (publicznym albo prywatnym). Zwraca liczbę utworzonych plików.
+- * Formaty, których sharp nie obsługuje (HEIC) i filmy są pomijane - klient dostaje wtedy null.
++ * Formaty, których sharp nie obsługuje (HEIC), są pomijane - klient dostaje wtedy null.
+  */
+ export async function ensureVariants(bucket: BucketName, key: string, kind: keyof typeof VARIANT_SPECS): Promise<number> {
+   if (!RASTER_EXTS.has(extOf(key))) return 0;
+@@ -70,7 +70,7 @@ export function startVariantBackfill(delayMs = 15_000): void {
+         if (p) jobs.push({ bucket: p.bucket, key: p.key, kind });
+       };
+       for (const r of await db.select({ u: photo.storageUrl }).from(photo).where(ne(photo.status, "deleted"))) add(r.u, "photo");
+-      for (const r of await db.select({ u: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.type, "photo"))) add(r.u, "review");
++      for (const r of await db.select({ u: reviewMedia.storageUrl }).from(reviewMedia)) add(r.u, "review");
+       for (const r of await db.select({ u: smartphone.imageUrl }).from(smartphone).where(isNotNull(smartphone.imageUrl))) {
+         if (r.u && parseStorageUrl(r.u)?.bucket === BUCKETS.deviceImages) add(r.u, "device");
+       }
+diff --git a/api/src/services/phones.ts b/api/src/services/phones.ts
+index 2abbdf5..78f1ea5 100644
+--- a/api/src/services/phones.ts
++++ b/api/src/services/phones.ts
+@@ -171,7 +171,7 @@ export async function phoneSummaries(ids: string[]) {
+ // ── scalanie duplikatów ──────────────────────────────────────────────────────────────────────────
+ 
+ /**
+- * Scala telefon `sourceId` z telefonem `targetId`: aparaty (razem ze zdjęciami i filmami), recenzje,
++ * Scala telefon `sourceId` z telefonem `targetId`: aparaty (razem ze zdjęciami), recenzje,
+  * ulubione, zgłoszenia i kody modelu przechodzą do telefonu docelowego, liczniki wyświetleń się sumują, a puste
+  * pola docelowego (zdjęcie razem z jego źródłem, data premiery, weryfikacja) są uzupełniane ze źródła. Nazwa źródła
+  * trafia do kodów modelu (jeśli była inna), żeby kolejne zgłoszenia pod tą nazwą trafiały już do celu.
+diff --git a/api/test/admin.test.ts b/api/test/admin.test.ts
+index 87d6693..83e528c 100644
+--- a/api/test/admin.test.ts
++++ b/api/test/admin.test.ts
+@@ -256,7 +256,6 @@ test("deleting the camera while its photo is being approved leaves no public fil
+ 
+ test("media queue: videos is always an empty array, paging applies to photos", async () => {
+   db.delete(schema.photo).run();
+-  db.insert(schema.video).values({ id: randomUUID(), uploaderId: uploader.id, cameraId, storageUrl: "storage://videos/a/b.mp4", widthPx: 1, heightPx: 1, fps: 30 }).run();
+   const sameTime = new Date(1_700_000_000_000);
+   const ids = Array.from({ length: 5 }, () => randomUUID()).sort();
+   for (const id of [...ids].reverse()) {
+diff --git a/api/test/moderation.test.ts b/api/test/moderation.test.ts
+index 7a4fce1..3180a2e 100644
+--- a/api/test/moderation.test.ts
++++ b/api/test/moderation.test.ts
+@@ -358,7 +358,6 @@ test("the export has the user's own reports and blocks, without who handled them
+   assert.equal(r.body.reports[0].details, "Wrong name");
+   assert.equal(r.body.reports[0].status, "resolved");
+   assert.deepEqual(r.body.blocks.map((b: { userId: string; name: string }) => [b.userId, b.name]), [[blocked.id, "Blocked"]]);
+-  assert.deepEqual(r.body.videos, []);
+   assert.ok(!/resolvedBy/.test(r.text) && !r.text.includes(moderator.id) && !r.text.includes(stranger.id));
+ });
+ 
+diff --git a/api/test/reviews.test.ts b/api/test/reviews.test.ts
+index 0a4a3d6..f1b2ac2 100644
+--- a/api/test/reviews.test.ts
++++ b/api/test/reviews.test.ts
+@@ -178,19 +178,6 @@ test("review media: only photos, whatever the type and extension say", async ()
+   assert.equal(taken.status, 409);
+ });
+ 
+-test("a video attached before the change keeps its row when the review is edited", async () => {
+-  const id = insertReview(author.id, "draft");
+-  const key = storedMedia("mp4");
+-  const mediaId = randomUUID();
+-  api.db.insert(api.schema.reviewMedia).values({ id: mediaId, reviewId: id, type: "video", storageUrl: `storage://review-media/${key}`, displayOrder: 0 }).run();
+-  for (const item of [{ id: mediaId }, { id: mediaId, type: "video" }, { objectKey: key }]) {
+-    const r = await patch(id, author.token, { mediaItems: [{ objectKey: storedMedia("jpg") }, item] });
+-    assert.equal(r.status, 200);
+-    assert.deepEqual(r.body.review.media.map((m: { type: string }) => m.type), ["photo", "video"]);
+-    assert.equal(r.body.review.media[1].id, mediaId);
+-  }
+-});
+-
+ test("an uploaded photo is private until the review is published, and again after it is hidden", async () => {
+   const up = await api.request("POST", "/api/upload/review-media/upload", { token: author.token, body: api.form(await api.jpeg(600, 400)) });
+   assert.equal(up.status, 201, up.text);

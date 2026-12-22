@@ -5,6 +5,7 @@ import { smartphoneBuildModel, user } from "../db/schema.js";
 import { requireRole } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
 import { limitUser } from "../lib/rateLimit.js";
+import { clampPage } from "../lib/requests.js";
 import { catalogueChanged } from "../services/catalogueCache.js";
 import { buildModelKey, phoneSummaries } from "../services/phones.js";
 import type { HonoVariables } from "../types/honoTypes.js";
@@ -17,8 +18,7 @@ const adminBuildModelsRouter = new Hono<{ Variables: HonoVariables }>();
  * addedBy = null: nie wiadomo, kto dodał (kod sprzed zapisywania autora). ?page= & limit= (domyślnie 50, maks. 100).
  */
 adminBuildModelsRouter.get("/", requireRole("moderator"), async (c) => {
-  const page  = Math.max(1, parseInt(c.req.query("page") ?? "1", 10) || 1);
-  const limit = Math.min(100, Math.max(1, parseInt(c.req.query("limit") ?? "50", 10) || 50));
+  const { page, limit, offset } = clampPage(c, 50, 100);
 
   const rows = await db.select({
     key:          smartphoneBuildModel.buildModelKey,
@@ -30,7 +30,7 @@ adminBuildModelsRouter.get("/", requireRole("moderator"), async (c) => {
   }).from(smartphoneBuildModel)
     .leftJoin(user, eq(smartphoneBuildModel.addedBy, user.id))
     .orderBy(desc(smartphoneBuildModel.createdAt), asc(smartphoneBuildModel.buildModelKey))
-    .limit(limit).offset((page - 1) * limit);
+    .limit(limit).offset(offset);
   const total = (await db.select({ n: sql<number>`count(*)` }).from(smartphoneBuildModel))[0]?.n ?? 0;
   const phones = await phoneSummaries(rows.map((r) => r.smartphoneId));
 

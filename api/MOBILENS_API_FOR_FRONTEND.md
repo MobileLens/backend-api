@@ -93,7 +93,7 @@ API filtruje po tych wartościach: `eq_focal_min`, `eq_focal_max`, `eq_aperture_
 - Prywatne pliki (przed weryfikacją) mają podpisane linki `/api/media/private/...?exp&sig` (ważne 1–2 h). Po wygaśnięciu pobierz zasób z API ponownie.
 
 ## 8. Najczęstsze kody błędów
-`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `UPLOADS_PAUSED`(503) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`(400) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, adres strony spoza `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
+`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `UPLOADS_PAUSED`(503) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`/`NOTHING_TO_UPDATE`(400) · `USERNAME_TAKEN`(409) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, adres strony spoza `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
 
 ## 9. Konto testowe (tylko dev)
 `admin@test.com` / `Test1234!Admin` (rola admin). Zmień/usuń przed oddaniem projektu.
@@ -535,7 +535,7 @@ Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpoi
 
 **Obrazy**
 - Plik maks. 60 MB (całe żądanie 61 MB) → `413 FILE_TOO_LARGE`.
-- `thumbUrl` i `mediumUrl` mogą być `null` nie tylko dla HEIC, ale też dla bardzo dużych obrazów AVIF, GIF, progresywnych JPEG i PNG z przeplotem. Zasada bez zmian: `null` → następny większy.
+- `thumbUrl` i `mediumUrl` są `null` dla HEIC i AVIF (poza zdjęciami telefonów) oraz dla bardzo dużych obrazów GIF, bezstratnych lub animowanych WebP, progresywnych JPEG i PNG z przeplotem. Zasada bez zmian: `null` → następny większy.
 - Obraz wysłany do recenzji, ale niezapisany w niej przez 7 dni, jest usuwany. Użycie go później → `409 UPLOAD_NOT_FOUND`: wyślij go ponownie (ważne dla szkiców trzymanych w aplikacji).
 - Podpisane linki nadal obsługują `Range` (np. odczyt samego EXIF z początku pliku).
 
@@ -591,7 +591,7 @@ Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpoi
 - Komentarz może teraz usunąć także moderator (wcześniej autor albo admin) — pokażcie mu przycisk.
 
 **Blokowanie użytkowników**
-- `GET /api/account/blocks` → `{userId, name, createdAt}[]` (najnowsze pierwsze), `POST` / `DELETE /api/account/blocks/:userId` → `{ok: true}`. Błędy: `400 CANNOT_BLOCK` (np. siebie), `404 USER_NOT_FOUND`.
+- `GET /api/account/blocks` → `{userId, name, createdAt}[]` (najnowsze pierwsze), `POST` / `DELETE /api/account/blocks/:userId` → `{ok: true}`. Błędy: `400 CANNOT_BLOCK` (np. siebie), `404 USER_NOT_FOUND` (nie ma takiej osoby albo nie ma ona żadnej opublikowanej recenzji ani komentarza, więc nie ma czego ukrywać).
 - Recenzje i komentarze zablokowanych osób znikają z list tego użytkownika, więc **wysyłaj token także** w `GET /api/reviews?smartphone_id=` i `GET /api/reviews/:id/comments`. Bezpośredni link do recenzji działa dalej.
 
 **Powody decyzji**
@@ -615,6 +615,7 @@ Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpoi
 - `GET /api/admin/build-models?page=&limit=` (moderator) — ostatnio dodane kody: `{data: {key, buildModel, createdAt, phone: PhoneSummary | null, addedBy: {id, name} | null}[], page, limit, total}`. `DELETE /api/admin/build-models/:key` (z `encodeURIComponent(key)`) → `{ok: true}` albo `404 BUILD_MODEL_NOT_FOUND`.
 
 **Logowanie i maile**
+- Rejestracja i `update-user`: `name` i `username` maks. 200 znaków, `image` 512, e-mail 320 → `400 INVALID_FIELD` + `field`. Zajęta nazwa w `update-user` → `409 USERNAME_TAKEN`.
 - Ban: `POST /api/auth/sign-in/email` z poprawnym hasłem → `403 USER_BANNED` + `reason` i `expiresAt` (ISO albo `null` = bezterminowo). Pokażcie powód i termin. Przy złym haśle przychodzi zwykłe `INVALID_EMAIL_OR_PASSWORD`.
 - Po 10 złych hasłach do jednego adresu w ciągu 15 minut logowanie na ten adres jest wstrzymane do końca tego czasu (`429 RATE_LIMITED`). Otwarte sesje i reset hasła działają, a udany reset odblokowuje logowanie.
 - Najwyżej 3 maile z resetem i 3 z potwierdzeniem na godzinę na jeden adres. Odpowiedź jest wtedy taka sama jak zwykle, więc w interfejsie warto dodać „Nie ma maila? Sprawdź spam albo spróbuj za godzinę”.

@@ -43,6 +43,7 @@ const PL: Record<string, string> = {
   MISSING_FIELDS:           "Brakuje wymaganych pól",
   BRAND_NOT_FOUND:          "Nie znaleziono marki",
   PHONE_LIMIT_REACHED:      "Osiągnięto dzienny limit dodawania nowych telefonów",
+  USERNAME_TAKEN:           "Ta nazwa użytkownika jest już zajęta",
   NAME_REQUIRED:            "Nazwa jest wymagana",
   NOTHING_TO_UPDATE:        "Brak danych do aktualizacji",
   SMARTPHONE_ID_REQUIRED:   "Parametr smartphone_id jest wymagany",

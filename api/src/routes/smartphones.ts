@@ -22,8 +22,9 @@ import { addView } from "../services/phoneViews.js";
 import { clientIp } from "../lib/clientIp.js";
 import { fail } from "../lib/errors.js";
 import { NEW_PHONES_PER_DAY } from "../lib/limits.js";
-import { brandKey, cleanName } from "../lib/names.js";
+import { cleanName, RAW_NAME_MAX } from "../lib/names.js";
 import { checkAddress, limitUser, logLimitOnce } from "../lib/rateLimit.js";
+import { clampPage } from "../lib/requests.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -49,14 +50,6 @@ const CATALOGUE_CACHE = "public, max-age=30, stale-while-revalidate=120";
 function publicCache(c: Ctx) { c.header("Cache-Control", CATALOGUE_CACHE); }
 
 const DATE_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
-
-function paging(c: { req: { query(name: string): string | undefined } }) {
-  const pageRaw  = parseInt(c.req.query("page")  ?? "1",  10);
-  const limitRaw = parseInt(c.req.query("limit") ?? "20", 10);
-  const page  = Number.isFinite(pageRaw)  ? Math.max(1, pageRaw) : 1;
-  const limit = Number.isFinite(limitRaw) ? Math.min(50, Math.max(1, limitRaw)) : 20;
-  return { page, limit, offset: (page - 1) * limit };
-}
 
 const parseFail = (c: Ctx, e: ParseError) =>
   fail(c, 400, e.code, e.message, e.field ? { field: e.field } : undefined);
@@ -210,7 +203,7 @@ function galleryFilter(c: Ctx, smartphoneId: string, statusCond: SQL): { where: 
 // thumbUrl (480 px) i mediumUrl (1280 px) to miniatury WebP; null, gdy ich jeszcze nie ma - wtedy url.
 smartphonesRouter.get("/:id/photos", async (c) => {
   const id = currentPhoneId(c.req.param("id") as string);
-  const { page, limit, offset } = paging(c);
+  const { page, limit, offset } = clampPage(c, 20, 50);
   const f = galleryFilter(c, id, eq(photo.status, "verified"));
   if ("error" in f) return f.error;
 
@@ -336,6 +329,9 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
   if (!body) return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
 
   const modelName = typeof body.modelName === "string" ? body.modelName.trim() : "";
+  if (typeof body.brandName === "string" && body.brandName.length > RAW_NAME_MAX) {
+    return fail(c, 400, "INVALID_FIELD", "brandName can be at most 128 characters", { field: "brandName" });
+  }
   const brandName = typeof body.brandName === "string" ? cleanName(body.brandName) : "";
   const brandIdIn = typeof body.brandId === "string" ? body.brandId : "";
   if (!modelName || (!brandIdIn && !brandName)) {

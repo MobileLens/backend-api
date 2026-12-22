@@ -148,6 +148,9 @@ uploadRouter.post("/photo/upload", requireAuth, diskSpace, photoLimit, dailyUplo
     if (!cameraId || !widthPx || !heightPx) {
       return fail(c, 400, "MISSING_FIELDS", "cameraId, widthPx and heightPx are required");
     }
+    for (const [field, n] of [["widthPx", widthPx], ["heightPx", heightPx]] as const) {
+      if (!Number.isSafeInteger(n) || n < 1) return fail(c, 400, "INVALID_FIELD", `${field} must be a positive integer`, { field });
+    }
 
     const cam = await db.select({ id: camera.id }).from(camera).where(eq(camera.id, cameraId));
     if (!cam[0]) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
@@ -213,7 +216,7 @@ uploadRouter.get("/photos/mine", requireAuth, async (c) => {
   const q = c.req.query();
   const page = q["page"] === undefined ? 1 : Number(q["page"]);
   const limit = q["limit"] === undefined ? 30 : Number(q["limit"]);
-  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+  if (!Number.isInteger(page) || page < 1 || page > 1_000_000 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
     return fail(c, 400, "INVALID_PAGE", "page must be >= 1 and limit between 1 and 100");
   }
   const conds: SQL[] = [eq(photo.uploaderId, user.id), ne(photo.status, "deleted")];

@@ -490,13 +490,48 @@ async function checkDecodeMemory(path: string): Promise<void> {
   const perPixel =
       m.format === "heif" ? 17                                                             // AVIF
     : m.format === "gif" ? 5
-    : m.format === "jpeg" && m.isProgressive ? (m.chromaSubsampling === "4:2:0" ? 3.5 : 6.5)
+    : m.format === "webp" ? await webpBytesPerPixel(path)
+    : m.format === "jpeg" && m.isProgressive ? await jpegBytesPerPixel(path)
     : m.format === "png" && m.isProgressive ? (m.channels ?? 4) * (m.depth === "ushort" ? 2 : 1) + 1
     : 0;
   const bytes = (m.width ?? 0) * (m.height ?? 0) * perPixel;
   if (bytes > MAX_DECODE_BYTES) {
     throw new Error(`image needs too much memory to decode (${m.format} ${m.width}x${m.height})`);
   }
+}
+
+/** WebP: animacja trzyma całe płótno (rozmiar z VP8X, a nie klatek), bezstratny cały obraz, zwykły stratny jest strumieniowy. */
+async function webpBytesPerPixel(path: string): Promise<number> {
+  const fh = await open(path, "r");
+  try {
+    const b = await readAt(fh, 0, 21);
+    const first = b.toString("latin1", 12, 16);
+    if (first === "VP8X" && (b[20]! & 0x02)) return 9;
+    return first === "VP8 " ? 0 : 4;
+  } finally { await fh.close(); }
+}
+
+/** JPEG z wieloma skanami: 2 bajty na współczynnik każdej składowej. Próbkowanie z nagłówka SOF, bo sharp podaje je w przybliżeniu. */
+async function jpegBytesPerPixel(path: string): Promise<number> {
+  const fh = await open(path, "r");
+  try {
+    for (let pos = 2, n = 0; n < MAX_BLOCKS; n++) {
+      const h = await readAt(fh, pos, 4);
+      if (h.length < 4 || h[0] !== 0xff) break;
+      const m = h[1]!;
+      if (m === 0xff) { pos += 1; continue; }
+      if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) { pos += 2; continue; }
+      const len = h.readUInt16BE(2);
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        const sof = await readAt(fh, pos + 4, len - 2);
+        const parts = Array.from({ length: sof[5]! }, (_, i) => [sof[7 + i * 3]! >> 4, sof[7 + i * 3]! & 15] as const);
+        const maxH = Math.max(...parts.map((p) => p[0])), maxV = Math.max(...parts.map((p) => p[1]));
+        return 2 * parts.reduce((sum, p) => sum + p[0] * p[1], 0) / (maxH * maxV) + 0.5;
+      }
+      pos += 2 + len;
+    }
+    return 8.5;
+  } finally { await fh.close(); }
 }
 
 /** Miniatura WebP o podanej szerokości (bez powiększania), zapisywana atomowo. */

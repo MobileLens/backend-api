@@ -4,6 +4,7 @@ import { db } from "../db/index.js";
 import { camera, photo, report, review, reviewComment, smartphoneRedirect, user } from "../db/schema.js";
 import { requireRole } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
+import { clampPage } from "../lib/requests.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { mediaUrl, variantUrl } from "../lib/storage.js";
 import { phoneSummaries } from "../services/phones.js";
@@ -68,10 +69,7 @@ adminReportsRouter.get("/", async (c) => {
   if (!REPORT_STATUSES.includes(status)) {
     return fail(c, 400, "INVALID_STATUS", `status must be one of: ${REPORT_STATUSES.join(", ")}`);
   }
-  const pageRaw  = parseInt(c.req.query("page")  ?? "1",  10);
-  const limitRaw = parseInt(c.req.query("limit") ?? "20", 10);
-  const page  = Number.isFinite(pageRaw)  ? Math.max(1, pageRaw) : 1;
-  const limit = Number.isFinite(limitRaw) ? Math.min(100, Math.max(1, limitRaw)) : 20;
+  const { page, limit, offset } = clampPage(c, 20, 100);
 
   const open = db.select({
     targetType: report.targetType, targetId: report.targetId,
@@ -84,7 +82,7 @@ adminReportsRouter.get("/", async (c) => {
     .where(eq(report.status, status))
     .orderBy(desc(reportCount), asc(sql`coalesce(${open.since}, ${report.createdAt})`),
       asc(report.targetType), asc(report.targetId), asc(report.createdAt), asc(report.id))
-    .limit(limit).offset((page - 1) * limit).all();
+    .limit(limit).offset(offset).all();
   const total = db.select({ n: sql<number>`count(*)` }).from(report).where(eq(report.status, status)).all()[0]?.n ?? 0;
 
   const targets = await targetsOf(rows.map((r) => r.report));

@@ -178,7 +178,8 @@ adminRouter.post("/users/:id/ban", requireRole("admin"), limitUser("writes"), as
   }
   let expiresAt: Date | null = null;
   if (body?.expiresAt !== undefined && body.expiresAt !== null) {
-    expiresAt = new Date(String(body.expiresAt));
+    const raw = body.expiresAt;
+    expiresAt = new Date(typeof raw === "string" || typeof raw === "number" ? raw : NaN);
     if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
       return fail(c, 400, "INVALID_FIELD", "expiresAt must be a future date", { field: "expiresAt" });
     }
@@ -446,6 +447,7 @@ adminRouter.patch("/media/photos/:id/metadata", limitUser("writes"), async (c) =
     updates[key] = body[key];
   }
   if (body.cameraId !== undefined) {
+    if (typeof body.cameraId !== "string") return fail(c, 400, "INVALID_FIELD", "cameraId must be a string", { field: "cameraId" });
     const cam = (await db.select({ id: camera.id }).from(camera).where(eq(camera.id, body.cameraId)))[0];
     if (!cam) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
     updates.cameraId = body.cameraId;

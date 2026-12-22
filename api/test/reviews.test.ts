@@ -329,3 +329,19 @@ test("one uploaded image sent in two reviews at once ends up in exactly one", as
     assert.equal(api.db.select().from(api.schema.reviewMedia).where(eq(api.schema.reviewMedia.storageUrl, url)).all().length, 1);
   }
 });
+
+test("an image of somebody else's review can't be attached: neither its thumbnail nor its address in the old notation", async () => {
+  const [victim, other] = [await api.createUser(), await api.createUser()];
+  const id = insertReview(victim.id, "draft");
+  const thumb = `${randomUUID()}.w1280.webp`, key = storedMedia("jpg");
+  const mediaId = randomUUID();
+  api.db.insert(api.schema.reviewMedia).values({ id: mediaId, reviewId: id, type: "photo", storageUrl: `minio://review-media/${key}`, displayOrder: 0 }).run();
+  const before = api.storedFiles();
+  assert.deepEqual((await post(other.token, { mediaItems: [{ objectKey: thumb }] })).body.code, "INVALID_MEDIA");
+  assert.equal((await post(other.token, { mediaItems: [{ objectKey: key }] })).status, 409);
+  // właściciel może nadal wskazać swój obraz kluczem: zostaje ten sam wiersz i plik
+  const own = await patch(id, victim.token, { mediaItems: [{ objectKey: key }] });
+  assert.equal(own.status, 200, own.text);
+  assert.equal(own.body.review.media[0].id, mediaId);
+  assert.deepEqual(api.storedFiles(), before);
+});

@@ -230,7 +230,8 @@ Jeśli jest coś poza wierszami `deleted`, najpierw ustalcie w zespole, czy uprz
 
 4. Powtórz liczenie: `video` i `review` nie mogą nic pokazać. Recenzje z `link in text` popraw ręcznie.
 
-**Drugie wdrożenie** to osobna zmiana, która usuwa tabelę `video`. Nie łącz jej z tym wdrożeniem: migracja działa przed startem
+**Drugie wdrożenie** to osobna zmiana, która usuwa tabelę `video`. Jest gotowa w `deploy-2-drop-video.patch`
+(`git apply deploy-2-drop-video.patch`, testy, commit bez pliku `.patch`). Nie łącz jej z tym wdrożeniem: migracja działa przed startem
 nowego API, a poprzednia wersja nie działałaby bez tej tabeli. Najpierw muszą być wykonane punkty 1-4 i kilka dni spokojnej pracy.
 
 W kopiach zapasowych filmy zostają jeszcze 28 dni ([dlaczego](#jak-długo-trzymamy-kopie)). Archiwa skopiowane ręcznie na inny

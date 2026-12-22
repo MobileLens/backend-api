@@ -6,7 +6,7 @@ import { eq, asc, sql } from "drizzle-orm";
 import { requireRole } from "../middleware/requireAuth.js";
 import { publicUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
-import { brandKey, cleanName } from "../lib/names.js";
+import { brandKey, cleanName, RAW_NAME_MAX } from "../lib/names.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { catalogueChanged } from "../services/catalogueCache.js";
 import { addBrand, brandCounts, BRAND_NAME_MAX, deleteEmptyBrand, type BrandCounts } from "../services/brands.js";
@@ -41,6 +41,9 @@ brandsRouter.get("/:id", etag({ weak: true }), async (c) => {
 
 type BrandInput = { name?: string; logoUrl?: string | null };
 
+const tooLongName = (c: Parameters<typeof fail>[0]) =>
+  fail(c, 400, "INVALID_FIELD", `name can be at most ${BRAND_NAME_MAX} characters`, { field: "name" });
+
 /** Treść POST i PATCH; pole pominięte albo puste (name) = undefined. Response = błąd walidacji. */
 async function readBrand(c: Parameters<typeof fail>[0]): Promise<BrandInput | Response> {
   const body = await c.req.json<{ name?: unknown; logoUrl?: unknown }>().catch(() => null);
@@ -49,11 +52,10 @@ async function readBrand(c: Parameters<typeof fail>[0]): Promise<BrandInput | Re
   const input: BrandInput = {};
   if (name !== undefined && name !== null && name !== "") {
     if (typeof name !== "string") return fail(c, 400, "INVALID_FIELD", "name must be a string", { field: "name" });
+    if (name.length > RAW_NAME_MAX) return tooLongName(c);
     input.name = cleanName(name);
     if (!input.name) return fail(c, 400, "NAME_REQUIRED", "name is required");
-    if (input.name.length > BRAND_NAME_MAX) {
-      return fail(c, 400, "INVALID_FIELD", `name can be at most ${BRAND_NAME_MAX} characters`, { field: "name" });
-    }
+    if (input.name.length > BRAND_NAME_MAX) return tooLongName(c);
   }
   if (logoUrl !== undefined) {
     if (logoUrl !== null && (typeof logoUrl !== "string" || logoUrl.length > 512)) {

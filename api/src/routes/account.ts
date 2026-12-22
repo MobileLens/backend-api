@@ -10,7 +10,7 @@ import { mediaUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
 import { notify } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
-import { blockUser, blocksOf, unblockUser } from "../services/blocks.js";
+import { blockUser, blocksOf, isPublicAuthor, unblockUser } from "../services/blocks.js";
 import { deleteUserAccount } from "../services/userDeletion.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -77,9 +77,8 @@ accountRouter.post("/blocks/:userId", requireAuth, limitUser("writes"), async (c
   const current = c.get("user");
   const blockedId = c.req.param("userId") as string;
   if (blockedId === current.id) return fail(c, 400, "CANNOT_BLOCK", "You cannot block yourself");
-  // konto usunięte też można zablokować: jego recenzje i komentarze zostają w serwisie
-  const target = (await db.select({ id: user.id }).from(user).where(eq(user.id, blockedId)))[0];
-  if (!target) return fail(c, 404, "USER_NOT_FOUND", "User not found");
+  // tylko autorzy tego, co blokada ukrywa; konto usunięte też, bo jego recenzje i komentarze zostają w serwisie
+  if (!isPublicAuthor(blockedId)) return fail(c, 404, "USER_NOT_FOUND", "User not found");
   blockUser(current.id, blockedId);
   return c.json({ ok: true });
 });
