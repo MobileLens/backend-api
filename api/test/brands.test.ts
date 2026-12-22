@@ -5,8 +5,6 @@ import { startApi } from "./helpers.js";
 
 const api = await startApi();
 after(() => api.close());
-const { catalogueChanged } = await import("../src/services/catalogueCache.js");
-beforeEach(() => catalogueChanged()); // telefony z createPhone trafiają do bazy z pominięciem API
 
 const user = await api.createUser();
 const mod = await api.createUser({ role: "moderator" });
@@ -16,8 +14,8 @@ const brands = async () => (await api.request("GET", "/api/brands")).body as { i
 const addBrand = (name: unknown, logoUrl?: unknown) => api.request("POST", "/api/brands", { token: mod.token, body: { name, logoUrl } });
 
 test("list and single brand: only public fields, with phone counts", async () => {
-  const p = api.createPhone(mod.id, { brandName: "Counted", verified: true });
-  api.createPhone(mod.id, { brandName: "Counted", verified: false });
+  const p = await api.createPhone(mod.id, { brandName: "Counted", verified: true });
+  await api.createPhone(mod.id, { brandName: "Counted", verified: false });
   await addBrand("Empty One");
 
   const list = await brands();
@@ -30,7 +28,7 @@ test("list and single brand: only public fields, with phone counts", async () =>
 });
 
 test("phone counts follow changes made through the API", async () => {
-  const { brandId } = api.createPhone(mod.id, { brandName: "Follow" });
+  const { brandId } = await api.createPhone(mod.id, { brandName: "Follow" });
   assert.equal((await brands()).find((b) => b.id === brandId)!.phoneCount, 1);
   const r = await api.request("POST", "/api/smartphones", { token: user.token, body: { brandId, modelName: "Second" } });
   assert.equal(r.status, 201);
@@ -41,7 +39,7 @@ test("phone counts follow changes made through the API", async () => {
 });
 
 test("only moderators change brands, only administrators delete them", async () => {
-  const { brandId } = api.createPhone(mod.id, { brandName: "Guarded" });
+  const { brandId } = await api.createPhone(mod.id, { brandName: "Guarded" });
   assert.equal((await api.request("POST", "/api/brands", { body: { name: "X" } })).status, 401);
   assert.equal((await api.request("POST", "/api/brands", { token: user.token, body: { name: "X" } })).status, 403);
   assert.equal((await api.request("PATCH", `/api/brands/${brandId}`, { token: user.token, body: { name: "X" } })).status, 403);
@@ -52,7 +50,7 @@ test("POST: a taken name gets 409 in any case, spacing or with invisible charact
   const created = await addBrand("  Łódź\u200b   Phones ", "https://example.com/logo.png");
   assert.equal(created.status, 201);
   assert.deepEqual(created.body, { id: created.body.id, name: "Łódź Phones", logoUrl: "https://example.com/logo.png", phoneCount: 0, verifiedPhoneCount: 0 });
-  const row = api.db.select().from(api.schema.brand).where(eq(api.schema.brand.id, created.body.id)).all()[0]!;
+  const row = (await api.db.select().from(api.schema.brand).where(eq(api.schema.brand.id, created.body.id)))[0]!;
   assert.equal(row.addedBy, mod.id);
   assert.ok(row.createdAt instanceof Date);
 
@@ -100,7 +98,7 @@ test("PATCH: 409 for another brand's name, but a brand may change its own spelli
 });
 
 test("DELETE: 409 while the brand has phones, then it works", async () => {
-  const p = api.createPhone(mod.id, { brandName: "In Use" });
+  const p = await api.createPhone(mod.id, { brandName: "In Use" });
   const del = () => api.request("DELETE", `/api/brands/${p.brandId}`, { token: admin.token });
   const r = await del();
   assert.deepEqual([r.status, r.body.code], [409, "BRAND_IN_USE"]);

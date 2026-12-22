@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { backgroundDone, env as workerEnv } from "./cloudflare-workers.js";
+import { startResources } from "./miniflare.js";
 
-// Testy wysyłają żądania do prawdziwej aplikacji (z bazą i plikami w katalogu tymczasowym), więc sprawdzają
-// zachowanie API, a nie jego budowę. Każdy plik testów działa w osobnym procesie i ma własną bazę.
+// Testy wysyłają żądania do prawdziwej aplikacji (z lokalnym D1, R2 i Images), więc sprawdzają zachowanie API, a nie
+// jego budowę. Każdy plik testów działa w osobnym procesie i ma własną bazę. Kod działa tu w Node; zbudowany Worker
+// w prawdziwym środowisku sprawdza worker.test.ts.
 //
 //   const api = await startApi();              // w pliku testów, na górze; opcjonalnie zmienne środowiskowe
 //   after(() => api.close());
@@ -16,21 +16,31 @@ type RequestOpts = {
   token?: string;
   body?: unknown;                    // obiekt -> JSON; FormData, string i Buffer bez zmian
   headers?: Record<string, string>;
-  ip?: string;                       // X-Real-IP; bez niego limity na adres nie działają
+  ip?: string;                       // CF-Connecting-IP; bez niego limity na adres nie działają
 };
 
+/** Limity na minutę liczone dokładnie i w pamięci: te z Cloudflare są przybliżone. Nową minutę zaczyna resetLimits(). */
+function fakeRateLimits() {
+  const counts = new Map<string, number>();
+  const limiter = (name: string, max: number) => ({
+    limit: async ({ key, delta = 1 }: { key: string; delta?: number }) => {
+      const id = `${name} ${key}`;
+      const used = (counts.get(id) ?? 0) + delta;
+      if (used > max) return { success: false };
+      counts.set(id, used);
+      return { success: true };
+    },
+  });
+  return { limiter, reset: () => counts.clear() };
+}
+
 export async function startApi(env: Record<string, string> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "ml-test-"));
-  mkdirSync(join(dir, "storage"));
   Object.assign(process.env, {
     NODE_ENV: "test",
-    DATABASE_PATH: join(dir, "db.sqlite"),
-    STORAGE_DIR: join(dir, "storage"),
     BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret",
     API_BASE_URL: "http://localhost:3000",
     PUBLIC_MEDIA_URL: "http://localhost/media",
     ALLOWED_ORIGINS: "http://localhost:5173",
-    MIN_FREE_DISK_GB: "0",
     ...env,
   });
 
@@ -44,21 +54,32 @@ export async function startApi(env: Record<string, string> = {}) {
     };
   }
 
-  const { db, closeDatabase } = await import("../src/db/index.js");
+  const { bindings, dispose } = await startResources();
+  const { PER_ADDRESS, PER_USER, STAFF_MULTIPLIER } = await import("../src/lib/limits.js");
+  const { limiter, reset: resetMinute } = fakeRateLimits();
+  const perUser = (name: keyof typeof PER_USER) => limiter(name, PER_USER[name] * STAFF_MULTIPLIER);
+  Object.assign(workerEnv, bindings, {
+    LIMIT_API: limiter("api", PER_ADDRESS.api),
+    LIMIT_SIGNED_MEDIA: limiter("signedMedia", PER_ADDRESS.signedMedia),
+    LIMIT_CATALOGUE: limiter("catalogue", PER_ADDRESS.catalogue),
+    LIMIT_CAMERA_FILTERS: limiter("cameraFilters", PER_ADDRESS.cameraFilters),
+    LIMIT_COUNTERS: limiter("counters", PER_ADDRESS.counters),
+    LIMIT_COMMENTS: perUser("comments"),
+    LIMIT_WRITES: perUser("writes"),
+    LIMIT_FAVORITES: perUser("favorites"),
+  });
+
+  const { db } = await import("../src/db/index.js");
   const schema = await import("../src/db/schema.js");
-  const { migrate } = await import("drizzle-orm/better-sqlite3/migrator");
-  migrate(db, { migrationsFolder: join(import.meta.dirname, "../drizzle") });
-  const { prepareData } = await import("../src/startup.js");
-  await prepareData();
   const { app } = await import("../src/app.js");
-  const { naturalKey } = await import("../src/db/index.js");
-  const { brandKey } = await import("../src/lib/names.js");
+  const { resetLimitLog } = await import("../src/lib/rateLimit.js");
+  const { brandKey, naturalKey } = await import("../src/lib/names.js");
   const { eq } = await import("drizzle-orm");
 
   async function request(method: string, path: string, opts: RequestOpts = {}) {
     const headers: Record<string, string> = { ...opts.headers };
     if (opts.token) headers["Authorization"] = `Bearer ${opts.token}`;
-    if (opts.ip) headers["X-Real-IP"] = opts.ip;
+    if (opts.ip) headers["CF-Connecting-IP"] = opts.ip;
     let body: BodyInit | undefined;
     if (opts.body instanceof FormData || typeof opts.body === "string" || opts.body instanceof Uint8Array) {
       body = opts.body as BodyInit;
@@ -68,6 +89,7 @@ export async function startApi(env: Record<string, string> = {}) {
     }
     const res = await app.request(path, { method, headers, body });
     const text = await res.text();
+    if (path.startsWith("/api/auth/")) await backgroundDone(); // maile wychodzą po odpowiedzi
     let json: any = null;
     try { json = JSON.parse(text); } catch { /* nie-JSON: patrz text */ }
     return { status: res.status, headers: res.headers, text, body: json };
@@ -83,33 +105,33 @@ export async function startApi(env: Record<string, string> = {}) {
     const r = await request("POST", "/api/auth/sign-up/email", { body: { email, password, name } });
     if (r.status !== 200) throw new Error(`sign-up failed: ${r.status} ${r.text}`);
     const id = r.body.user.id as string;
-    if (opts.role) db.update(schema.user).set({ role: opts.role }).where(eq(schema.user.id, id)).run();
+    if (opts.role) await db.update(schema.user).set({ role: opts.role }).where(eq(schema.user.id, id));
     return { id, email, name, password, token: r.body.token as string };
   }
 
   /** Telefon wstawiony wprost do bazy (z marką, jeśli jej nie ma). */
-  function createPhone(addedBy: string, opts: { modelName?: string; brandName?: string; verified?: boolean } = {}) {
+  async function createPhone(addedBy: string, opts: { modelName?: string; brandName?: string; verified?: boolean } = {}) {
     const { modelName = `Phone ${randomUUID().slice(0, 8)}`, brandName = "Samsung", verified = true } = opts;
     const key = brandKey(brandName);
-    let brandId = db.select({ id: schema.brand.id }).from(schema.brand).where(eq(schema.brand.nameKey, key)).all()[0]?.id;
+    let brandId = (await db.select({ id: schema.brand.id }).from(schema.brand).where(eq(schema.brand.nameKey, key)))[0]?.id;
     if (!brandId) {
       brandId = randomUUID();
-      db.insert(schema.brand).values({ id: brandId, name: brandName, nameKey: key, createdAt: new Date() }).run();
+      await db.insert(schema.brand).values({ id: brandId, name: brandName, nameKey: key, sortKey: naturalKey(brandName), createdAt: new Date() });
     }
     const id = randomUUID();
-    db.insert(schema.smartphone).values({
+    await db.insert(schema.smartphone).values({
       id, brandId, addedBy, modelName, sortKey: naturalKey(modelName), verifiedBy: verified ? addedBy : null, createdAt: new Date(),
-    }).run();
+    });
     return { id, brandId, modelName };
   }
 
   /** Aparat wstawiony wprost do bazy, domyślnie zatwierdzony. */
-  function createCamera(smartphoneId: string, submitterId: string, over: Partial<typeof schema.camera.$inferInsert> = {}) {
+  async function createCamera(smartphoneId: string, submitterId: string, over: Partial<typeof schema.camera.$inferInsert> = {}) {
     const id = randomUUID();
-    db.insert(schema.camera).values({
+    await db.insert(schema.camera).values({
       id, smartphoneId, submitterId, status: "approved", type: "wide", facing: "back",
       focalLengthMm: 6.9, aperture: 1.7, cropFactor: 3.5, pixelPitchUm: 1.2, resolutionMp: 50, activeResolutionMp: 50, ...over,
-    }).run();
+    });
     return id;
   }
 
@@ -127,14 +149,36 @@ export async function startApi(env: Record<string, string> = {}) {
     return f;
   }
 
-  /** Ścieżki plików w magazynie, np. "private/review-media/x.jpg". */
-  const storedFiles = () => readdirSync(join(dir, "storage"), { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(join(dir, "storage").length + 1).replaceAll("\\", "/"));
-
-  function close() {
-    closeDatabase();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  /** Obraz recenzji wysłany, ale jeszcze w żadnej nieużyty (jak po /review-media/upload); zwraca objectKey. */
+  async function waitingImage(ext = "jpg", createdAt = new Date()): Promise<string> {
+    const key = `${randomUUID()}.${ext}`;
+    await bindings.MEDIA.put(`review-media/${key}`, "x");
+    await db.insert(schema.reviewUpload).values({ storageUrl: `storage://review-media/${key}`, createdAt });
+    return key;
   }
 
-  return { app, db, schema, dir, logs, request, createUser, createPhone, createCamera, jpeg, form, storedFiles, close };
+  /** Zeruje limity na minutę i liczniki okien (logowanie, rejestracja, wyświetlenia); dzienne zostają. */
+  async function resetLimits(): Promise<void> {
+    resetMinute();
+    resetLimitLog();
+    await db.delete(schema.counter);
+  }
+
+  /** Klucze wszystkich plików w R2, np. "review-media/x.jpg" albo "trash/photos/a/b.jpg". */
+  async function storedFiles(): Promise<string[]> {
+    const keys: string[] = [];
+    for (let cursor: string | undefined; ;) {
+      const page = await bindings.MEDIA.list({ cursor });
+      keys.push(...page.objects.map((o) => o.key));
+      if (!page.truncated) return keys.sort();
+      cursor = page.cursor;
+    }
+  }
+
+  async function close(): Promise<void> {
+    await backgroundDone();
+    await dispose();
+  }
+
+  return { app, db, schema, media: bindings.MEDIA, d1: bindings.DB, logs, resetLimits, backgroundDone, request, createUser, createPhone, createCamera, jpeg, form, waitingImage, storedFiles, close };
 }

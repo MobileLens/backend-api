@@ -6,44 +6,45 @@ import { startApi } from "./helpers.js";
 const api = await startApi();
 after(() => api.close());
 const { eq, sql } = await import("drizzle-orm");
-const { catalogueChanged } = await import("../src/services/catalogueCache.js");
+const { naturalKey } = await import("../src/lib/names.js");
 const { hasCameraFilters, parseCatalogueBody, parseCatalogueQuery } = await import("../src/services/catalogue.js");
 const { smartphone, camera, cameraVideoMode, smartphoneBuildModel } = api.schema;
 
 const mod = await api.createUser({ role: "moderator" });
 
 type Phone = { id: string; brandId: string; modelName: string };
-const update = (p: Phone, set: Partial<typeof smartphone.$inferInsert>) => api.db.update(smartphone).set(set).where(eq(smartphone.id, p.id)).run();
-const addPhone = (brandName: string, modelName: string, verified = true): Phone => api.createPhone(mod.id, { brandName, modelName, verified });
-function addCamera(p: Phone, over: Partial<typeof camera.$inferInsert>, modes: [number, number, number][] = []): string {
-  const id = api.createCamera(p.id, mod.id, over);
-  for (const [widthPx, heightPx, fpsMax] of modes) api.db.insert(cameraVideoMode).values({ id: randomUUID(), cameraId: id, widthPx, heightPx, fpsMax }).run();
+const update = (p: Phone, set: Partial<typeof smartphone.$inferInsert>) => api.db.update(smartphone).set(set).where(eq(smartphone.id, p.id));
+const addPhone = (brandName: string, modelName: string, verified = true): Promise<Phone> => api.createPhone(mod.id, { brandName, modelName, verified });
+async function addCamera(p: Phone, over: Partial<typeof camera.$inferInsert>, modes: [number, number, number][] = []): Promise<string> {
+  const id = await api.createCamera(p.id, mod.id, over);
+  for (const [widthPx, heightPx, fpsMax] of modes) await api.db.insert(cameraVideoMode).values({ id: randomUUID(), cameraId: id, widthPx, heightPx, fpsMax });
   return id;
 }
 
 // ── dane: trzy telefony do filtrów (ekwiwalent = wartość * cropFactor) ────────────────────────────
-const F1 = addPhone("Filtry", "F1");
-update(F1, { releaseDate: "2023-05-10" });
-addCamera(F1, { type: "wide", focalLengthMm: 6, cropFactor: 4, aperture: 1.5, resolutionMp: 50, ois: "optical", sensorDenominator: 1.28 }, [[3840, 2160, 60], [1920, 1080, 240]]);
-addCamera(F1, { type: "ultrawide", focalLengthMm: 2, cropFactor: 6.5, aperture: 2.2, resolutionMp: 12, ois: "none", sensorDenominator: 2.5 }, [[2160, 3840, 30]]); // tryb zapisany w pionie
-addCamera(F1, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 }, [[1920, 1080, 60]]);
-api.db.insert(smartphoneBuildModel).values({ buildModelKey: "sm-f1x", buildModel: "SM-F1X", smartphoneId: F1.id }).run();
+const F1 = await addPhone("Filtry", "F1");
+await update(F1, { releaseDate: "2023-05-10" });
+await addCamera(F1, { type: "wide", focalLengthMm: 6, cropFactor: 4, aperture: 1.5, resolutionMp: 50, ois: "optical", sensorDenominator: 1.28 }, [[3840, 2160, 60], [1920, 1080, 240]]);
+await addCamera(F1, { type: "ultrawide", focalLengthMm: 2, cropFactor: 6.5, aperture: 2.2, resolutionMp: 12, ois: "none", sensorDenominator: 2.5 }, [[2160, 3840, 30]]); // tryb zapisany w pionie
+await addCamera(F1, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 }, [[1920, 1080, 60]]);
+await api.db.insert(smartphoneBuildModel).values({ buildModelKey: "sm-f1x", buildModel: "SM-F1X", smartphoneId: F1.id });
 
-const F2 = addPhone("Filtry", "F2");
-update(F2, { releaseDate: "2025-01" });
-const f2wide = addCamera(F2, { type: "wide", focalLengthMm: 5, cropFactor: 5, aperture: 1.8, variableAperture: true, apertureNarrow: 4, resolutionMp: 200, ois: "sensor_shift", sensorDenominatorApprox: 1.5 }, [[7680, 4320, 30], [1920, 1080, 60]]);
-addCamera(F2, { type: "tele", focalLengthMm: 15, cropFactor: 5, aperture: 2.8, opticalZoom: true, focalLengthMaxMm: 25, resolutionMp: 48, ois: "optical", sensorDenominator: 2 }, [[3840, 2160, 120]]);
-addCamera(F2, { type: "macro", focalLengthMm: 3, cropFactor: 7, aperture: 2.4, resolutionMp: 5, sensorDenominator: 4 });
-addCamera(F2, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 7, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
-addCamera(F2, { type: "ultrawide", facing: "front", focalLengthMm: 2, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
+const F2 = await addPhone("Filtry", "F2");
+await update(F2, { releaseDate: "2025-01" });
+const f2wide = await addCamera(F2, { type: "wide", focalLengthMm: 5, cropFactor: 5, aperture: 1.8, variableAperture: true, apertureNarrow: 4, resolutionMp: 200, ois: "sensor_shift", sensorDenominatorApprox: 1.5 }, [[7680, 4320, 30], [1920, 1080, 60]]);
+await addCamera(F2, { type: "tele", focalLengthMm: 15, cropFactor: 5, aperture: 2.8, opticalZoom: true, focalLengthMaxMm: 25, resolutionMp: 48, ois: "optical", sensorDenominator: 2 }, [[3840, 2160, 120]]);
+await addCamera(F2, { type: "macro", focalLengthMm: 3, cropFactor: 7, aperture: 2.4, resolutionMp: 5, sensorDenominator: 4 });
+await addCamera(F2, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 7, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
+await addCamera(F2, { type: "ultrawide", facing: "front", focalLengthMm: 2, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
 
-const F3 = addPhone("Filtry", "F3", false);
-addCamera(F3, { type: "wide", focalLengthMm: 6, cropFactor: 4.5, aperture: 1.9, resolutionMp: 12, sensorDenominator: 1.7 });
-addCamera(F3, { type: "tele", status: "pending", focalLengthMm: 15, cropFactor: 5, resolutionMp: 48 }, [[7680, 4320, 960]]); // niezatwierdzony: nie liczy się nigdzie
+const F3 = await addPhone("Filtry", "F3", false);
+await addCamera(F3, { type: "wide", focalLengthMm: 6, cropFactor: 4.5, aperture: 1.9, resolutionMp: 12, sensorDenominator: 1.7 });
+await addCamera(F3, { type: "tele", status: "pending", focalLengthMm: 15, cropFactor: 5, resolutionMp: 48 }, [[7680, 4320, 960]]); // niezatwierdzony: nie liczy się nigdzie
 
 // ── dane do kolejności, wstawione w innej kolejności niż oczekiwana ───────────────────────────────
 const NATURAL = ["9", "12", "Galaxy S8", "galaxy s9", "Galaxy S20", "Galaxy S20 Ultra", "iPhone 15", "Pixel 9", "PIXEL 10", "realme GT", "Zenfone 10", "Łoś 2", "łoś 10", "Żuk 1"];
-const ordered = [7, 2, 13, 0, 10, 4, 12, 6, 1, 9, 3, 11, 5, 8].map((i) => addPhone("Kolejność", NATURAL[i]!));
+const ordered: Phone[] = [];
+for (const i of [7, 2, 13, 0, 10, 4, 12, 6, 1, 9, 3, 11, 5, 8]) ordered.push(await addPhone("Kolejność", NATURAL[i]!));
 const orderBrand = ordered[0]!.brandId;
 
 const search = (body: object) => api.request("POST", "/api/smartphones/search", { body });
@@ -104,9 +105,11 @@ test("names sort naturally: numbers by value, no letter case, Polish letters aft
   assert.deepEqual(names(await api.request("GET", `/api/smartphones?brand_id=${orderBrand}&sort=name`)), NATURAL);
 });
 
-test("the stored key gives the same order as natural_key(model_name) did", async () => {
-  const before = api.db.select({ id: smartphone.id }).from(smartphone).orderBy(sql`natural_key(${smartphone.modelName})`, smartphone.id).all().map((r) => r.id);
-  assert.deepEqual((await search({ limit: 50 })).body.data.map((p: any) => p.id), before);
+test("the stored key gives the natural order of names", async () => {
+  const all = await api.db.select({ id: smartphone.id, name: smartphone.modelName }).from(smartphone);
+  const key = (p: { id: string; name: string }) => `${naturalKey(p.name)} ${p.id}`;
+  all.sort((a, b) => (key(a) < key(b) ? -1 : 1));
+  assert.deepEqual((await search({ limit: 50 })).body.data.map((p: any) => p.id), all.map((p) => p.id));
 });
 
 test("sort=brand: brand first, then the model", async () => {
@@ -116,11 +119,10 @@ test("sort=brand: brand first, then the model", async () => {
 });
 
 test("sort=trending and sort=new", async () => {
-  const [a, b, c] = ["T1", "T2", "T3"].map((n) => addPhone("Popularne", n)) as [Phone, Phone, Phone];
-  update(a, { viewCount: 5, releaseDate: "2024-03", createdAt: new Date(1000) });
-  update(b, { viewCount: 90, releaseDate: null, createdAt: new Date(2000) });
-  update(c, { viewCount: 5, releaseDate: "2025", createdAt: new Date(3000) });
-  catalogueChanged();
+  const [a, b, c] = [await addPhone("Popularne", "T1"), await addPhone("Popularne", "T2"), await addPhone("Popularne", "T3")];
+  await update(a, { viewCount: 5, releaseDate: "2024-03", createdAt: new Date(1000) });
+  await update(b, { viewCount: 90, releaseDate: null, createdAt: new Date(2000) });
+  await update(c, { viewCount: 5, releaseDate: "2025", createdAt: new Date(3000) });
   assert.deepEqual(names(await search({ brandIds: [a.brandId], sort: "trending" })), ["T2", "T3", "T1"]); // równe wyświetlenia: nowszy wpis
   assert.deepEqual(names(await search({ brandIds: [a.brandId], sort: "new" })), ["T3", "T1", "T2"]);     // bez daty na końcu
 });
@@ -231,19 +233,16 @@ test("paging: totals, no phone twice or missing, limits of page and limit", asyn
   assert.deepEqual([(await search({ page: 0, limit: 0 })).body.page, (await search({ page: -5, limit: 0 })).body.limit], [1, 1]);
 });
 
-test("results stay in memory until catalogueChanged()", async () => {
-  const p = addPhone("Pamięć", "Stary model");
-  catalogueChanged();
+test("results kept in memory follow every change of the database, also one made outside the API", async () => {
+  const p = await addPhone("Pamięć", "Stary model");
   const read = async () => [
     names(await search({ brandIds: [p.brandId] }))[0],
     (await api.request("GET", "/api/smartphones/names")).body.names.find((n: string) => n.endsWith("model")),
     (await api.request("GET", "/api/smartphones/facets")).body.types.other.count,
   ];
   assert.deepEqual(await read(), ["Stary model", "Stary model", 0]);
-  update(p, { modelName: "Nowy model" }); // z pominięciem API
-  addCamera(p, { type: "other" });
-  assert.deepEqual(await read(), ["Stary model", "Stary model", 0]);
-  catalogueChanged();
+  await update(p, { modelName: "Nowy model" }); // z pominięciem API
+  await addCamera(p, { type: "other" });
   assert.deepEqual(await read(), ["Nowy model", "Nowy model", 1]);
 });
 

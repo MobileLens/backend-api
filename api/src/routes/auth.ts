@@ -32,7 +32,7 @@ authRouter.all("/*", async (c) => {
   try {
     res = await auth.handler(request);
   } finally {
-    releaseSignInAttempt(request);
+    await releaseSignInAttempt(request);
   }
   if (res.status === 429) return rateLimited(c, res);
 

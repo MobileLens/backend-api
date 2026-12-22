@@ -7,35 +7,34 @@ import { startApi } from "./helpers.js";
 const api = await startApi();
 after(() => api.close());
 const { db, schema } = api;
-const { catalogueChanged } = await import("../src/services/catalogueCache.js");
 const { flushViews } = await import("../src/services/phoneViews.js");
 const { usageDay } = await import("../src/services/dailyUsage.js");
-const { naturalKey } = await import("../src/db/index.js");
+const { naturalKey } = await import("../src/lib/names.js");
 
 type User = Awaited<ReturnType<typeof api.createUser>>;
 const mod = await api.createUser({ role: "moderator" });
 const admin = await api.createUser({ role: "admin" });
 
 // Każdy test zaczyna bez zużytych limitów marek, żeby łączny limit dnia nie zależał od kolejności testów.
-beforeEach(() => { db.delete(schema.dailyUsage).run(); catalogueChanged(); });
+beforeEach(async () => { await db.delete(schema.dailyUsage); });
 
 const add = (u: User, body: Record<string, unknown>, query = "") =>
   api.request("POST", `/api/smartphones${query}`, { token: u.token, body });
 const get = (id: string) => api.request("GET", `/api/smartphones/${id}`);
 const merge = (target: string, source: string) =>
   api.request("POST", `/api/smartphones/${target}/merge`, { token: mod.token, body: { sourceId: source } });
-const brandNames = () => db.select({ n: schema.brand.name }).from(schema.brand).all().map((r) => r.n).sort();
-const phoneCount = () => db.select({ n: sql<number>`count(*)` }).from(schema.smartphone).all()[0]!.n;
-const brandExists = (id: string) => db.select().from(schema.brand).where(eq(schema.brand.id, id)).all().length > 0;
-const row = (id: string) => db.select().from(schema.smartphone).where(eq(schema.smartphone.id, id)).all()[0]!;
+const brandNames = async () => (await db.select({ n: schema.brand.name }).from(schema.brand)).map((r) => r.n).sort();
+const phoneCount = async () => (await db.select({ n: sql<number>`count(*)` }).from(schema.smartphone))[0]!.n;
+const brandExists = async (id: string) => (await db.select().from(schema.brand).where(eq(schema.brand.id, id))).length > 0;
+const row = async (id: string) => (await db.select().from(schema.smartphone).where(eq(schema.smartphone.id, id)))[0]!;
 const codesOf = (id: string) => db.select().from(schema.smartphoneBuildModel)
-  .where(eq(schema.smartphoneBuildModel.smartphoneId, id)).all();
-const setLogo = (id: string) => db.update(schema.brand).set({ logoUrl: "https://example.com/l.png" }).where(eq(schema.brand.id, id)).run();
+  .where(eq(schema.smartphoneBuildModel.smartphoneId, id));
+const setLogo = (id: string) => db.update(schema.brand).set({ logoUrl: "https://example.com/l.png" }).where(eq(schema.brand.id, id));
 
 /** Konto, które dodało już dziś 10 telefonów. */
 async function atPhoneLimit() {
   const u = await api.createUser();
-  for (let i = 0; i < 10; i++) api.createPhone(u.id, { brandName: "Samsung", verified: false });
+  for (let i = 0; i < 10; i++) await api.createPhone(u.id, { brandName: "Samsung", verified: false });
   return u;
 }
 
@@ -43,18 +42,18 @@ async function atPhoneLimit() {
 
 test("with 10 phones added today a new brand gets 429 and nothing is saved", async () => {
   const u = await atPhoneLimit();
-  const before = [brandNames(), phoneCount(), (await api.request("GET", "/api/brands")).body];
+  const before = [await brandNames(), await phoneCount(), (await api.request("GET", "/api/brands")).body];
   for (let i = 0; i < 5; i++) {
     const r = await add(u, { brandName: `Junk ${i}`, modelName: "X" });
     assert.deepEqual([r.status, r.body.code], [429, "PHONE_LIMIT_REACHED"]);
   }
-  assert.deepEqual([brandNames(), phoneCount(), (await api.request("GET", "/api/brands")).body], before);
-  assert.equal(db.select().from(schema.dailyUsage).where(eq(schema.dailyUsage.userId, u.id)).all().length, 0);
+  assert.deepEqual([await brandNames(), await phoneCount(), (await api.request("GET", "/api/brands")).body], before);
+  assert.equal((await db.select().from(schema.dailyUsage).where(eq(schema.dailyUsage.userId, u.id))).length, 0);
 });
 
 test("the daily limit really stops at 10 phones sent through the API", async () => {
   const u = await api.createUser();
-  const brandId = api.createPhone(mod.id).brandId;
+  const brandId = (await api.createPhone(mod.id)).brandId;
   const results = await Promise.all(Array.from({ length: 13 }, (_, i) => add(u, { brandId, modelName: `Bulk ${i}` })));
   assert.equal(results.filter((r) => r.status === 201).length, 10);
   assert.equal(results.filter((r) => r.status === 429).length, 3);
@@ -67,20 +66,20 @@ test("a phone already in the catalogue is returned with 200 after the limit, by 
   assert.deepEqual([byCode.status, byCode.body.existing, byCode.body.id], [200, true, known.body.id]);
   const byName = await add(u, { brandName: "GOOGLE", modelName: "pixel 9" });
   assert.deepEqual([byName.status, byName.body.existing, byName.body.id], [200, true, known.body.id]);
-  assert.ok(!brandNames().includes("Never Seen"));
+  assert.ok(!(await brandNames()).includes("Never Seen"));
 });
 
 test("different case, invisible characters, wide letters and spaces all use the existing brand", async () => {
   const first = await add(mod, { brandName: "Łódź\u200b  Mobile", modelName: "One" });
   assert.equal(first.status, 201);
-  const before = brandNames();
+  const before = await brandNames();
   assert.ok(before.includes("Łódź Mobile"));
   const names = ["łódź mobile", "ŁÓDŹ MOBILE", "Łódź Mob\u200bile", "\ufeffŁódź Mobile", "Łódź \u00a0 Ｍobile"];
   for (const [i, brandName] of names.entries()) {
     const r = await add(mod, { brandName, modelName: `Variant ${i}` });
     assert.deepEqual([r.status, r.body.brandId], [201, first.body.brandId], JSON.stringify(brandName));
   }
-  assert.deepEqual(brandNames(), before);
+  assert.deepEqual(await brandNames(), before);
 });
 
 test("a brand name that is empty after cleaning gets 400", async () => {
@@ -93,7 +92,7 @@ test("simultaneous requests with the same new brand create it once", async () =>
   const rs = await Promise.all(users.map((u, i) => add(u, { brandName: i % 2 ? "Fairphone" : "FAIRPHONE", modelName: `F${i}` })));
   assert.deepEqual(rs.map((r) => r.status), [201, 201, 201, 201]);
   assert.equal(new Set(rs.map((r) => r.body.brandId)).size, 1);
-  assert.equal(brandNames().filter((n) => n.toLowerCase() === "fairphone").length, 1);
+  assert.equal((await brandNames()).filter((n) => n.toLowerCase() === "fairphone").length, 1);
   // ten sam telefon wysłany dwa razy naraz też powstaje raz
   const same = await Promise.all(users.map((u) => add(u, { brandName: "Fairphone", modelName: "Same", buildModels: ["FP-SAME"] })));
   assert.deepEqual(same.map((r) => r.status).sort(), [200, 200, 200, 201]);
@@ -104,13 +103,13 @@ test("two new brands a day per user; a refused one saves nothing, existing brand
   const u = await api.createUser();
   assert.equal((await add(u, { brandName: "Mine 1", modelName: "A" })).status, 201);
   assert.equal((await add(u, { brandName: "Mine 2", modelName: "A" })).status, 201);
-  const phones = phoneCount();
+  const phones = await phoneCount();
   const third = await add(u, { brandName: "Mine 3", modelName: "A" });
   assert.deepEqual([third.status, third.body.code], [429, "PHONE_LIMIT_REACHED"]);
-  assert.equal(phoneCount(), phones);
-  assert.ok(!brandNames().includes("Mine 3"));
+  assert.equal(await phoneCount(), phones);
+  assert.ok(!(await brandNames()).includes("Mine 3"));
   assert.equal((await add(u, { brandName: "mine 1", modelName: "B" })).status, 201);
-  const b = db.select().from(schema.brand).where(eq(schema.brand.name, "Mine 1")).all()[0]!;
+  const b = (await db.select().from(schema.brand).where(eq(schema.brand.name, "Mine 1")))[0]!;
   assert.equal(b.addedBy, u.id);
   assert.ok(b.createdAt);
 });
@@ -122,11 +121,11 @@ test("twenty new brands a day for all regular users together; staff neither coun
   assert.ok(rs.every((r) => r.status === 201));
   const last = await add(users[10]!, { brandName: "Total 21", modelName: "A" });
   assert.deepEqual([last.status, last.body.code], [429, "PHONE_LIMIT_REACHED"]);
-  assert.ok(!brandNames().includes("Total 21"));
+  assert.ok(!(await brandNames()).includes("Total 21"));
   assert.equal((await add(users[10]!, { brandName: "Total 0-0", modelName: "B" })).status, 201);
   assert.equal((await add(mod, { brandName: "Staff 9", modelName: "A" })).status, 201);
   // wczorajsze marki się nie liczą
-  db.update(schema.dailyUsage).set({ day: usageDay(new Date(Date.now() - 24 * 3600 * 1000)) }).run();
+  await db.update(schema.dailyUsage).set({ day: usageDay(new Date(Date.now() - 24 * 3600 * 1000)) });
   assert.equal((await add(users[10]!, { brandName: "Total 21", modelName: "A" })).status, 201);
 });
 
@@ -143,9 +142,9 @@ test("adding by brandId (iOS) and by brandName (Android) works; unknown brandId 
 
 test("the sort key is set on create and rename and never returned", async () => {
   const created = await add(mod, { brandName: "Sorty", modelName: "Sorty 10" });
-  assert.equal(row(created.body.id).sortKey, naturalKey("Sorty 10"));
+  assert.equal((await row(created.body.id)).sortKey, naturalKey("Sorty 10"));
   await api.request("PATCH", `/api/smartphones/${created.body.id}`, { token: mod.token, body: { modelName: " Sorty 9 " } });
-  assert.deepEqual([row(created.body.id).modelName, row(created.body.id).sortKey], ["Sorty 9", naturalKey("Sorty 9")]);
+  assert.deepEqual([(await row(created.body.id)).modelName, (await row(created.body.id)).sortKey], ["Sorty 9", naturalKey("Sorty 9")]);
   await add(mod, { brandName: "Sorty", modelName: "Sorty 20" });
   const list = await api.request("GET", "/api/smartphones?q=sorty");
   assert.deepEqual(list.body.data.map((p: { modelName: string }) => p.modelName), ["Sorty 9", "Sorty 20"]);
@@ -155,10 +154,10 @@ test("the sort key is set on create and rename and never returned", async () => 
 
 test("private fields do not reach the public answers", async () => {
   const u = await api.createUser();
-  const p = api.createPhone(u.id, { brandName: "Samsung" });
-  api.createCamera(p.id, u.id, { reviewReason: "private words" });
-  db.insert(schema.smartphoneBuildModel).values({ buildModelKey: "priv-1", buildModel: "PRIV-1", smartphoneId: p.id, addedBy: u.id }).run();
-  const q = api.createPhone(u.id);
+  const p = await api.createPhone(u.id, { brandName: "Samsung" });
+  await api.createCamera(p.id, u.id, { reviewReason: "private words" });
+  await db.insert(schema.smartphoneBuildModel).values({ buildModelKey: "priv-1", buildModel: "PRIV-1", smartphoneId: p.id, addedBy: u.id });
+  const q = await api.createPhone(u.id);
   for (const path of [`/${p.id}`, `/compare?ids=${p.id},${q.id}`, "/by-model?model=priv-1&brand=SAMSUNG", "?limit=50", `/${p.id}/photos`]) {
     const r = await api.request("GET", `/api/smartphones${path}`);
     assert.equal(r.status, 200, path);
@@ -179,33 +178,33 @@ test("by-model finds the brand by its key", async () => {
 test("a regular user attaches at most 5 new codes a day to existing phones, the rest is skipped", async () => {
   const u = await api.createUser();
   const p = await add(u, { brandName: "Coded", modelName: "C1", buildModels: ["C-0a", "C-0b", "C-0c", "C-0d", "C-0e", "C-0f"] });
-  assert.equal(codesOf(p.body.id).length, 6); // nowy telefon: kody bez limitu
-  assert.ok(codesOf(p.body.id).every((r) => r.addedBy === u.id));
+  assert.equal((await codesOf(p.body.id)).length, 6); // nowy telefon: kody bez limitu
+  assert.ok((await codesOf(p.body.id)).every((r) => r.addedBy === u.id));
 
   const send = (buildModels: string[]) => add(u, { brandName: "Coded", modelName: "C1", buildModels });
-  assert.deepEqual([(await send(["C-1", "C-2", "C-3"])).status, codesOf(p.body.id).length], [200, 9]);
+  assert.deepEqual([(await send(["C-1", "C-2", "C-3"])).status, (await codesOf(p.body.id)).length], [200, 9]);
   // zajęte kody nie zużywają limitu
   for (let i = 0; i < 5; i++) await send(["C-1", "C-2", "C-3"]);
   const over = await send(["C-1", "C-4", "C-5", "C-6", "C-7"]);
   assert.equal(over.status, 200);
   assert.equal(over.body.existing, true);
   assert.ok(over.body.buildModels.includes("C-5") && !over.body.buildModels.includes("C-6"));
-  assert.equal(codesOf(p.body.id).length, 11);
+  assert.equal((await codesOf(p.body.id)).length, 11);
 
   const staff = await add(mod, { brandName: "Coded", modelName: "C1", buildModels: ["S-1", "S-2", "S-3", "S-4", "S-5", "S-6", "S-7"] });
   assert.equal(staff.status, 200);
-  assert.equal(codesOf(p.body.id).length, 18);
+  assert.equal((await codesOf(p.body.id)).length, 18);
 });
 
 test("replacing the codes keeps who added the remaining ones and when", async () => {
   const u = await api.createUser();
   const p = await add(u, { brandName: "Coded", modelName: "C2", buildModels: ["K-1", "K-2"] });
   const old = new Date("2026-01-02T03:04:05Z");
-  db.update(schema.smartphoneBuildModel).set({ createdAt: old }).where(eq(schema.smartphoneBuildModel.smartphoneId, p.body.id)).run();
+  await db.update(schema.smartphoneBuildModel).set({ createdAt: old }).where(eq(schema.smartphoneBuildModel.smartphoneId, p.body.id));
   const patch = (buildModels: unknown) => api.request("PATCH", `/api/smartphones/${p.body.id}`, { token: mod.token, body: { buildModels } });
 
   assert.equal((await patch(["k-1", "K-3"])).status, 200);
-  const byKey = new Map(codesOf(p.body.id).map((r) => [r.buildModelKey, r]));
+  const byKey = new Map((await codesOf(p.body.id)).map((r) => [r.buildModelKey, r]));
   assert.deepEqual([...byKey.keys()].sort(), ["k-1", "k-3"]);
   assert.deepEqual([byKey.get("k-1")!.addedBy, byKey.get("k-1")!.createdAt, byKey.get("k-1")!.buildModel], [u.id, old, "k-1"]);
   assert.equal(byKey.get("k-3")!.addedBy, mod.id);
@@ -213,16 +212,16 @@ test("replacing the codes keeps who added the remaining ones and when", async ()
   await add(mod, { brandName: "Coded", modelName: "C3", buildModels: ["TAKEN"] });
   const conflict = await api.request("PATCH", `/api/smartphones/${p.body.id}`, { token: mod.token, body: { modelName: "Renamed", buildModels: ["taken"] } });
   assert.deepEqual([conflict.status, conflict.body.code], [409, "BUILD_MODEL_TAKEN"]);
-  assert.equal(row(p.body.id).modelName, "C2");
+  assert.equal((await row(p.body.id)).modelName, "C2");
   assert.equal((await patch([])).status, 200);
-  assert.equal(codesOf(p.body.id).length, 0);
+  assert.equal((await codesOf(p.body.id)).length, 0);
 });
 
 test("moderators list recent codes and remove them, also ones with a slash, comma or percent", async () => {
   const u = await api.createUser({ name: "Code Author" });
   const p = await add(u, { brandName: "Coded", modelName: "C4", buildModels: ["ZZ/1,A 100%"] });
-  db.update(schema.smartphoneBuildModel).set({ createdAt: new Date(Date.now() + 5000) })
-    .where(eq(schema.smartphoneBuildModel.smartphoneId, p.body.id)).run();
+  await db.update(schema.smartphoneBuildModel).set({ createdAt: new Date(Date.now() + 5000) })
+    .where(eq(schema.smartphoneBuildModel.smartphoneId, p.body.id));
   const path = "/api/admin/build-models";
   assert.equal((await api.request("GET", path)).status, 401);
   assert.equal((await api.request("GET", path, { token: u.token })).status, 403);
@@ -247,71 +246,73 @@ test("moderators list recent codes and remove them, also ones with a slash, comm
 // ── marka bez telefonów znika ────────────────────────────────────────────────────────────────────
 
 test("a brand without a logo goes away with its last phone: deleted, merged or moved", async () => {
-  const target = api.createPhone(mod.id, { brandName: "Samsung" });
+  const target = await api.createPhone(mod.id, { brandName: "Samsung" });
 
-  const deleted = api.createPhone(mod.id, { brandName: "Gone 1" });
-  const deleted2 = api.createPhone(mod.id, { brandName: "Gone 1" });
+  const deleted = await api.createPhone(mod.id, { brandName: "Gone 1" });
+  const deleted2 = await api.createPhone(mod.id, { brandName: "Gone 1" });
   await api.request("DELETE", `/api/smartphones/${deleted.id}`, { token: admin.token });
-  assert.equal(brandExists(deleted.brandId), true, "still has a phone");
+  assert.equal(await brandExists(deleted.brandId), true, "still has a phone");
   await api.request("DELETE", `/api/smartphones/${deleted2.id}`, { token: admin.token });
-  assert.equal(brandExists(deleted.brandId), false);
+  assert.equal(await brandExists(deleted.brandId), false);
 
-  const merged = api.createPhone(mod.id, { brandName: "Gone 2" });
+  const merged = await api.createPhone(mod.id, { brandName: "Gone 2" });
   assert.equal((await merge(target.id, merged.id)).status, 200);
-  assert.equal(brandExists(merged.brandId), false);
+  assert.equal(await brandExists(merged.brandId), false);
 
-  const moved = api.createPhone(mod.id, { brandName: "Gone 3" });
+  const moved = await api.createPhone(mod.id, { brandName: "Gone 3" });
   assert.equal((await api.request("PATCH", `/api/smartphones/${moved.id}`, { token: mod.token, body: { brandId: target.brandId } })).status, 200);
-  assert.equal(brandExists(moved.brandId), false);
-  assert.equal(brandExists(target.brandId), true);
+  assert.equal(await brandExists(moved.brandId), false);
+  assert.equal(await brandExists(target.brandId), true);
 });
 
 test("a brand with a logo stays", async () => {
-  const p = api.createPhone(mod.id, { brandName: "Kept" });
-  setLogo(p.brandId);
+  const p = await api.createPhone(mod.id, { brandName: "Kept" });
+  await setLogo(p.brandId);
   await api.request("DELETE", `/api/smartphones/${p.id}`, { token: admin.token });
-  assert.equal(brandExists(p.brandId), true);
+  assert.equal(await brandExists(p.brandId), true);
 });
 
 // ── scalanie (sekcje 4 i 8) ──────────────────────────────────────────────────────────────────────
 
-test("merge moves views waiting in memory, codes, favourites and the picture with its source", async () => {
+test("merge moves views not counted yet, codes, favourites and the picture with its source", async () => {
   const u = await api.createUser();
-  const target = api.createPhone(mod.id, { modelName: "Merge T" });
-  const source = api.createPhone(mod.id, { modelName: "Merge S", brandName: "Google" });
-  db.update(schema.smartphone).set({ viewCount: 5 }).where(eq(schema.smartphone.id, target.id)).run();
-  db.update(schema.smartphone).set({ viewCount: 7, imageUrl: "https://example.com/s.jpg", imageSourceUrl: "https://example.com", imageAuthor: "Ann", imageLicence: "CC BY" })
-    .where(eq(schema.smartphone.id, source.id)).run();
-  api.createCamera(source.id, u.id);
+  const target = await api.createPhone(mod.id, { modelName: "Merge T" });
+  const source = await api.createPhone(mod.id, { modelName: "Merge S", brandName: "Google" });
+  await db.update(schema.smartphone).set({ viewCount: 5 }).where(eq(schema.smartphone.id, target.id));
+  await db.update(schema.smartphone).set({ viewCount: 7, imageUrl: "https://example.com/s.jpg", imageSourceUrl: "https://example.com", imageAuthor: "Ann", imageLicence: "CC BY" })
+    .where(eq(schema.smartphone.id, source.id));
+  await api.createCamera(source.id, u.id);
   await api.request("POST", `/api/favorites/${source.id}`, { token: u.token });
   assert.equal((await api.request("POST", `/api/smartphones/${source.id}/view`, { ip: "203.0.113.50" })).body.counted, true);
-  assert.equal(row(source.id).viewCount, 7, "not written yet");
+  assert.equal((await row(source.id)).viewCount, 7, "not written yet");
 
   const r = await merge(target.id, source.id);
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.moved, { cameras: 1, reviews: 0, favorites: 1, buildModels: 0 });
-  assert.equal(r.body.smartphone.viewCount, 13);
+  assert.equal(r.body.smartphone.viewCount, 12);
+  await flushViews();
+  assert.equal((await row(target.id)).viewCount, 13);
   const s = r.body.smartphone;
   assert.deepEqual([s.imageUrl, s.imageSourceUrl, s.imageAuthor, s.imageLicence], ["https://example.com/s.jpg", "https://example.com", "Ann", "CC BY"]);
   assert.deepEqual(s.buildModels, ["Merge S"]);
-  assert.equal(codesOf(target.id)[0]!.addedBy, mod.id);
+  assert.equal((await codesOf(target.id))[0]!.addedBy, mod.id);
   assert.deepEqual((await api.request("GET", "/api/favorites", { token: u.token })).body.map((f: { smartphoneId: string }) => f.smartphoneId), [target.id]);
 });
 
 test("merge keeps the target's own picture and its source", async () => {
-  const target = api.createPhone(mod.id), source = api.createPhone(mod.id);
-  db.update(schema.smartphone).set({ imageUrl: "https://example.com/t.jpg" }).where(eq(schema.smartphone.id, target.id)).run();
-  db.update(schema.smartphone).set({ imageUrl: "https://example.com/s.jpg", imageAuthor: "Someone else" }).where(eq(schema.smartphone.id, source.id)).run();
+  const target = await api.createPhone(mod.id), source = await api.createPhone(mod.id);
+  await db.update(schema.smartphone).set({ imageUrl: "https://example.com/t.jpg" }).where(eq(schema.smartphone.id, target.id));
+  await db.update(schema.smartphone).set({ imageUrl: "https://example.com/s.jpg", imageAuthor: "Someone else" }).where(eq(schema.smartphone.id, source.id));
   const s = (await merge(target.id, source.id)).body.smartphone;
   assert.deepEqual([s.imageUrl, s.imageAuthor], ["https://example.com/t.jpg", null]);
 });
 
 test("old ids lead to the merged phone everywhere, also through a chain A -> B -> C", async () => {
   const u = await api.createUser();
-  const [a, b, c] = [api.createPhone(mod.id), api.createPhone(mod.id), api.createPhone(mod.id)];
-  const other = api.createPhone(mod.id);
-  const cam = api.createCamera(a.id, u.id);
-  db.insert(schema.photo).values({ id: "ph-1", uploaderId: u.id, cameraId: cam, storageUrl: "storage://photos/x/1.jpg", widthPx: 4, heightPx: 3, status: "verified" }).run();
+  const [a, b, c] = [await api.createPhone(mod.id), await api.createPhone(mod.id), await api.createPhone(mod.id)];
+  const other = await api.createPhone(mod.id);
+  const cam = await api.createCamera(a.id, u.id);
+  await db.insert(schema.photo).values({ id: "ph-1", uploaderId: u.id, cameraId: cam, storageUrl: "storage://photos/x/1.jpg", widthPx: 4, heightPx: 3, status: "verified" });
   assert.equal((await merge(b.id, a.id)).status, 200);
   assert.equal((await get(a.id)).body.id, b.id);
   assert.equal((await merge(c.id, b.id)).status, 200);
@@ -329,8 +330,8 @@ test("old ids lead to the merged phone everywhere, also through a chain A -> B -
   const view = (id: string) => api.request("POST", `/api/smartphones/${id}/view`, { ip: "203.0.113.60" });
   assert.equal((await view(a.id)).body.counted, true);
   assert.equal((await view(c.id)).body.counted, false);
-  flushViews();
-  assert.equal(row(c.id).viewCount, 1);
+  await flushViews();
+  assert.equal((await row(c.id)).viewCount, 1);
 
   const fav = (method: string, path: string, body?: unknown) => api.request(method, `/api/favorites${path}`, { token: u.token, body });
   assert.equal((await fav("POST", `/${a.id}`)).status, 201);
@@ -343,7 +344,7 @@ test("old ids lead to the merged phone everywhere, also through a chain A -> B -
 });
 
 test("old ids of a deleted target get 404", async () => {
-  const [a, b] = [api.createPhone(mod.id), api.createPhone(mod.id)];
+  const [a, b] = [await api.createPhone(mod.id), await api.createPhone(mod.id)];
   await merge(b.id, a.id);
   assert.equal((await api.request("DELETE", `/api/smartphones/${b.id}`, { token: admin.token })).status, 200);
   assert.equal((await get(a.id)).status, 404);
@@ -352,40 +353,40 @@ test("old ids of a deleted target get 404", async () => {
 
 test("merge points old notifications at the target and leaves the others alone", async () => {
   const u = await api.createUser();
-  const [target, source, other] = [api.createPhone(mod.id), api.createPhone(mod.id), api.createPhone(mod.id)];
-  const put = (type: string, payload: unknown) => {
+  const [target, source, other] = [await api.createPhone(mod.id), await api.createPhone(mod.id), await api.createPhone(mod.id)];
+  const put = async (type: string, payload: unknown) => {
     const id = randomUUID();
-    db.insert(schema.notification).values({ id, userId: u.id, type, payload: JSON.stringify(payload) }).run();
-    return () => JSON.parse(db.select().from(schema.notification).where(eq(schema.notification.id, id)).all()[0]!.payload);
+    await db.insert(schema.notification).values({ id, userId: u.id, type, payload: JSON.stringify(payload) });
+    return async () => JSON.parse((await db.select().from(schema.notification).where(eq(schema.notification.id, id)))[0]!.payload);
   };
-  const cam = put("camera_reviewed", { cameraId: "c1", smartphoneId: source.id, status: "approved" });
-  const photo = put("photo_reviewed", { smartphoneId: source.id, status: "verified", count: 3 });
-  const foreign = put("camera_reviewed", { cameraId: "c2", smartphoneId: other.id, status: "rejected" });
-  const role = put("role_changed", { previousRole: "user", newRole: "reviewer" });
+  const cam = await put("camera_reviewed", { cameraId: "c1", smartphoneId: source.id, status: "approved" });
+  const photo = await put("photo_reviewed", { smartphoneId: source.id, status: "verified", count: 3 });
+  const foreign = await put("camera_reviewed", { cameraId: "c2", smartphoneId: other.id, status: "rejected" });
+  const role = await put("role_changed", { previousRole: "user", newRole: "reviewer" });
   await merge(target.id, source.id);
-  assert.deepEqual(cam(), { cameraId: "c1", smartphoneId: target.id, status: "approved" });
-  assert.deepEqual(photo(), { smartphoneId: target.id, status: "verified", count: 3 });
-  assert.equal(foreign().smartphoneId, other.id);
-  assert.deepEqual(role(), { previousRole: "user", newRole: "reviewer" });
+  assert.deepEqual(await cam(), { cameraId: "c1", smartphoneId: target.id, status: "approved" });
+  assert.deepEqual(await photo(), { smartphoneId: target.id, status: "verified", count: 3 });
+  assert.equal((await foreign()).smartphoneId, other.id);
+  assert.deepEqual(await role(), { previousRole: "user", newRole: "reviewer" });
 });
 
 test("merge moves reports; one person's open reports on both phones become one", async () => {
   const [u1, u2] = [await api.createUser(), await api.createUser()];
-  const [target, source] = [api.createPhone(mod.id), api.createPhone(mod.id)];
+  const [target, source] = [await api.createPhone(mod.id), await api.createPhone(mod.id)];
   const put = (reporterId: string, targetId: string, status: "open" | "resolved" = "open", targetType: "phone" | "review" = "phone") =>
-    db.insert(schema.report).values({ id: randomUUID(), reporterId, targetType, targetId, reason: "wrong_data", status }).run();
-  put(u1.id, target.id); put(u1.id, source.id); put(u1.id, source.id, "resolved"); put(u2.id, source.id);
-  put(u2.id, source.id, "open", "review"); // to samo id, ale nie telefon
+    db.insert(schema.report).values({ id: randomUUID(), reporterId, targetType, targetId, reason: "wrong_data", status });
+  await put(u1.id, target.id); await put(u1.id, source.id); await put(u1.id, source.id, "resolved"); await put(u2.id, source.id);
+  await put(u2.id, source.id, "open", "review"); // to samo id, ale nie telefon
   assert.equal((await merge(target.id, source.id)).status, 200);
-  const on = (id: string) => db.select().from(schema.report).where(and(eq(schema.report.targetId, id), eq(schema.report.targetType, "phone"))).all();
-  assert.equal(on(source.id).length, 0);
-  assert.deepEqual(on(target.id).map((r) => `${r.reporterId === u1.id ? "u1" : "u2"} ${r.status}`).sort(), ["u1 open", "u1 resolved", "u2 open"]);
-  assert.equal(db.select().from(schema.report).where(eq(schema.report.targetId, source.id)).all().length, 1);
+  const on = (id: string) => db.select().from(schema.report).where(and(eq(schema.report.targetId, id), eq(schema.report.targetType, "phone")));
+  assert.equal((await on(source.id)).length, 0);
+  assert.deepEqual((await on(target.id)).map((r) => `${r.reporterId === u1.id ? "u1" : "u2"} ${r.status}`).sort(), ["u1 open", "u1 resolved", "u2 open"]);
+  assert.equal((await db.select().from(schema.report).where(eq(schema.report.targetId, source.id))).length, 1);
 });
 
 test("merge: roles, unknown phones, and two opposite merges at once", async () => {
   const u = await api.createUser();
-  const [a, b] = [api.createPhone(mod.id), api.createPhone(mod.id)];
+  const [a, b] = [await api.createPhone(mod.id), await api.createPhone(mod.id)];
   assert.equal((await api.request("POST", `/api/smartphones/${a.id}/merge`, { token: u.token, body: { sourceId: b.id } })).status, 403);
   assert.equal((await merge(a.id, a.id)).body.code, "MERGE_SAME_PHONE");
   assert.equal((await merge("nope", b.id)).body.code, "SMARTPHONE_NOT_FOUND");
@@ -400,7 +401,7 @@ test("merge: roles, unknown phones, and two opposite merges at once", async () =
 // ── wyświetlenia, limity, filmy ──────────────────────────────────────────────────────────────────
 
 test("a view is counted once per address and written later, so the ETag stays the same", async () => {
-  const p = api.createPhone(mod.id);
+  const p = await api.createPhone(mod.id);
   const etag = (await get(p.id)).headers.get("etag")!;
   const view = (ip: string, forwarded: string) =>
     api.request("POST", `/api/smartphones/${p.id}/view`, { ip, headers: { "X-Forwarded-For": forwarded } });
@@ -409,7 +410,7 @@ test("a view is counted once per address and written later, so the ETag stays th
   assert.deepEqual((await view("203.0.113.71", "1.1.1.1")).body, { counted: true });
   const cached = await api.request("GET", `/api/smartphones/${p.id}`, { headers: { "If-None-Match": etag } });
   assert.equal(cached.status, 304);
-  flushViews();
+  await flushViews();
   assert.equal((await get(p.id)).body.viewCount, 2);
   assert.equal((await api.request("POST", "/api/smartphones/nope/view")).status, 404);
 });
@@ -433,7 +434,7 @@ test("searches with camera filters have their own limit per address, whichever p
 
 test("favourites changes are limited to 300 a minute", async () => {
   const u = await api.createUser();
-  const p = api.createPhone(mod.id);
+  const p = await api.createPhone(mod.id);
   for (let i = 0; i < 300; i++) {
     assert.ok((await api.request(i % 2 ? "DELETE" : "POST", `/api/favorites/${p.id}`, { token: u.token })).status < 300);
   }
@@ -442,7 +443,7 @@ test("favourites changes are limited to 300 a minute", async () => {
 });
 
 test("the video gallery is gone", async () => {
-  const p = api.createPhone(mod.id);
+  const p = await api.createPhone(mod.id);
   assert.equal((await api.request("GET", `/api/smartphones/${p.id}/videos`)).status, 404);
 });
 
@@ -490,9 +491,9 @@ test("REQUIRE_IMAGE_SOURCE=true: a new picture needs all three fields", async ()
     const patch = (body: unknown) => api.request("PATCH", `/api/smartphones/${p.body.id}`, { token: mod.token, body });
     const r = await patch({ modelName: "Changed", imageUrl: "https://example.com/2.jpg", imageSourceUrl: "https://example.com", imageAuthor: "Ann" });
     assert.deepEqual([r.status, r.body.code, r.body.field], [400, "MISSING_FIELDS", "imageLicence"]);
-    assert.equal(row(p.body.id).modelName, "P2");
+    assert.equal((await row(p.body.id)).modelName, "P2");
     assert.equal((await add(mod, { brandName: "Never", modelName: "P3", imageUrl: "https://example.com/1.jpg" })).body.field, "imageSourceUrl");
-    assert.ok(!brandNames().includes("Never"));
+    assert.ok(!(await brandNames()).includes("Never"));
     assert.equal((await patch({ imageUrl: "https://example.com/1.jpg", modelName: "P2b" })).status, 200, "same picture");
     assert.equal((await patch({ imageUrl: "https://example.com/2.jpg", ...SOURCE })).status, 200);
     assert.equal((await patch({ imageUrl: null })).status, 200);
@@ -504,14 +505,14 @@ test("REQUIRE_IMAGE_SOURCE=true: a new picture needs all three fields", async ()
 
 test("PATCH: only moderators, bad input saves nothing, the catalogue shows the change at once", async () => {
   const u = await api.createUser();
-  const p = api.createPhone(u.id, { modelName: "Before", verified: false });
+  const p = await api.createPhone(u.id, { modelName: "Before", verified: false });
   const patch = (body: unknown, token = mod.token) => api.request("PATCH", `/api/smartphones/${p.id}`, { token, body });
   assert.equal((await patch({ modelName: "Hacked" }, u.token)).status, 403);
   assert.equal((await patch("{bad")).body.code, "INVALID_BODY");
   assert.equal((await patch({ modelName: 5 })).body.code, "INVALID_FIELD");
   assert.equal((await patch({ brandId: "nope" })).body.code, "BRAND_NOT_FOUND");
   assert.equal((await api.request("PATCH", "/api/smartphones/nope", { token: mod.token, body: {} })).status, 404);
-  assert.deepEqual([row(p.id).modelName, row(p.id).verifiedBy], ["Before", null]);
+  assert.deepEqual([(await row(p.id)).modelName, (await row(p.id)).verifiedBy], ["Before", null]);
   const names = async () => (await api.request("GET", "/api/smartphones/names")).body.names as string[];
   assert.ok((await names()).includes("Before"));
   assert.equal((await patch({ modelName: "After" })).status, 200);

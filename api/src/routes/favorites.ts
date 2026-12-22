@@ -1,12 +1,13 @@
 import { Hono } from "hono";
+import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { favorite, smartphone, brand } from "../db/schema.js";
-import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { publicUrl, variantUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
 import { limitUser } from "../lib/rateLimit.js";
-import { currentPhoneId } from "../services/phoneRedirects.js";
+import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
 const favoritesRouter = new Hono<{ Variables: HonoVariables }>();
@@ -68,17 +69,14 @@ favoritesRouter.post("/bulk", requireAuth, limitUser("favorites"), async (c) => 
   const ids = parseIds(await c.req.json().catch(() => null));
   if (!ids) return fail(c, 400, "INVALID_FIELD", `smartphoneIds must be a list of 1-${BULK_MAX} ids`, { field: "smartphoneIds" });
 
-  const result = db.transaction((tx) => {
-    const current = new Map(ids.map((id) => [id, currentPhoneId(id)]));
-    const existing = new Set(tx.select({ id: smartphone.id }).from(smartphone)
-      .where(inArray(smartphone.id, [...current.values()])).all().map((r) => r.id));
-    const missing = ids.filter((id) => !existing.has(current.get(id)!));
-    const toAdd = [...new Set(current.values())].filter((id) => existing.has(id)); // w kolejności z żądania
-    const added = toAdd.length === 0 ? 0 : tx.insert(favorite)
-      .values(toAdd.map((smartphoneId) => ({ userId: user.id, smartphoneId, addedAt: new Date() })))
-      .onConflictDoNothing().run().changes;
-    return { added, alreadyFavorite: ids.length - missing.length - added, missing };
-  });
+  const current = await currentPhoneIds(ids); // ta sama kolejność co ids
+  const existing = new Set((await db.select({ id: smartphone.id }).from(smartphone).where(inList(smartphone.id, current))).map((r) => r.id));
+  const missing = ids.filter((_, i) => !existing.has(current[i]!));
+  // Telefon usunięty przed chwilą nie zatrzymuje reszty: SELECT bierze tylko te, które nadal są. Kolejność z żądania (rowid).
+  const added = existing.size === 0 ? [] : await db.insert(favorite).select(sql`
+    SELECT ${user.id}, p.id, unixepoch() FROM json_each(${JSON.stringify([...new Set(current)])}) j
+    JOIN ${smartphone} p ON p.id = j.value WHERE true ORDER BY j.key`).onConflictDoNothing().returning({ id: favorite.smartphoneId });
+  const result = { added: added.length, alreadyFavorite: ids.length - missing.length - added.length, missing };
   return c.json(result);
 });
 
@@ -87,14 +85,15 @@ favoritesRouter.post("/bulk-delete", requireAuth, limitUser("favorites"), async 
   const user = c.get("user");
   const ids = parseIds(await c.req.json().catch(() => null));
   if (!ids) return fail(c, 400, "INVALID_FIELD", `smartphoneIds must be a list of 1-${BULK_MAX} ids`, { field: "smartphoneIds" });
-  const removed = db.delete(favorite)
-    .where(and(eq(favorite.userId, user.id), inArray(favorite.smartphoneId, ids.map((id) => currentPhoneId(id))))).run().changes;
+  const removed = (await db.delete(favorite)
+    .where(and(eq(favorite.userId, user.id), inList(favorite.smartphoneId, await currentPhoneIds(ids))))
+    .returning({ id: favorite.smartphoneId })).length;
   return c.json({ removed });
 });
 
 favoritesRouter.post("/:smartphoneId", requireAuth, limitUser("favorites"), async (c) => {
   const user = c.get("user");
-  const smartphoneId = currentPhoneId(c.req.param("smartphoneId") as string);
+  const smartphoneId = await currentPhoneId(c.req.param("smartphoneId") as string);
 
   const phone = await db.select({ id: smartphone.id }).from(smartphone).where(eq(smartphone.id, smartphoneId));
   if (!phone[0]) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
@@ -112,7 +111,7 @@ favoritesRouter.delete("/:smartphoneId", requireAuth, limitUser("favorites"), as
   await db.delete(favorite).where(
     and(
       eq(favorite.userId, user.id),
-      eq(favorite.smartphoneId, currentPhoneId(c.req.param("smartphoneId") as string))
+      eq(favorite.smartphoneId, await currentPhoneId(c.req.param("smartphoneId") as string))
     )
   );
 

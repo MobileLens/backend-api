@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, gte, inArray, like, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gte, inArray, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { brand, camera, cameraVideoMode, smartphone, smartphoneBuildModel } from "../db/schema.js";
 import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE } from "../lib/cameraSpec.js";
@@ -327,6 +327,9 @@ function allBackCamerasVideoCond(r: VideoReq): SQL {
       AND NOT EXISTS (SELECT 1 FROM ${cameraVideoMode} vm WHERE vm.camera_id = c.id${videoModeConds(r)})))`;
 }
 
+/** Kolumna zawiera tekst bez względu na wielkość liter A-Z. Nie LIKE, bo D1 ogranicza wzorzec do 50 bajtów. */
+const contains = (column: SQLWrapper, text: string): SQL => sql`instr(lower(${column}), lower(${text})) > 0`;
+
 function whereOf(q: CatalogueQuery): SQL | undefined {
   const conds: SQL[] = [];
   if (q.verified === true)  conds.push(sql`${smartphone.verifiedBy} IS NOT NULL`);
@@ -334,12 +337,11 @@ function whereOf(q: CatalogueQuery): SQL | undefined {
 
   // Wyszukiwanie: każde słowo musi pasować do modelu, marki albo kodu modelu ("samsung s24", "SM-S928B")
   for (const token of q.q.split(/\s+/).filter(Boolean).slice(0, 5)) {
-    const pattern = `%${token}%`;
     conds.push(or(
-      like(smartphone.modelName, pattern),
-      like(brand.name, pattern),
+      contains(smartphone.modelName, token),
+      contains(brand.name, token),
       exists(db.select({ one: sql`1` }).from(smartphoneBuildModel)
-        .where(and(eq(smartphoneBuildModel.smartphoneId, smartphone.id), like(smartphoneBuildModel.buildModel, pattern)))),
+        .where(and(eq(smartphoneBuildModel.smartphoneId, smartphone.id), contains(smartphoneBuildModel.buildModel, token)))),
     )!);
   }
 
@@ -384,9 +386,9 @@ async function loadSearch(q: CatalogueQuery) {
   const orderBy =
     q.sort === "trending" ? [desc(smartphone.viewCount), desc(smartphone.createdAt), asc(smartphone.id)]
   : q.sort === "new"      ? [desc(smartphone.releaseDate), desc(smartphone.createdAt), asc(smartphone.id)]
-  // Nazwy sortowane naturalnie (sort_key = naturalKey nazwy, db/index.ts): "Galaxy S8, S9, S20", "Pixel 9, 10".
+  // Nazwy sortowane naturalnie (sort_key = naturalKey nazwy, lib/names.ts): "Galaxy S8, S9, S20", "Pixel 9, 10".
   // "brand": marka, potem model ("Xiaomi 12" z modelem "12" trafia do Xiaomi, a nie na górę listy).
-  : q.sort === "brand"    ? [sql`natural_key(${brand.name})`, asc(smartphone.sortKey), asc(smartphone.id)]
+  : q.sort === "brand"    ? [asc(brand.sortKey), asc(smartphone.sortKey), asc(smartphone.id)]
   :                         [asc(smartphone.sortKey), asc(smartphone.id)];
 
   const rows = await db

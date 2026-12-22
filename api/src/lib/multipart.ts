@@ -1,10 +1,9 @@
+import { env } from "cloudflare:workers";
 import Busboy from "busboy";
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { bufferSource, R2Writer, r2Source, type Source } from "./r2.js";
 
 export class UploadError extends Error {
   constructor(
@@ -16,23 +15,16 @@ export class UploadError extends Error {
   }
 }
 
-export type ParsedFile = {
-  path: string;
-  size: number;
-  mimeType: string;
-  filename: string;
-};
-
 export type ParsedUpload = {
   fields: Record<string, string>;
-  file: ParsedFile;
+  file: Source;
   /** Usuwa plik tymczasowy. Zawsze wołaj w `finally`. */
   cleanup: () => Promise<void>;
 };
 
 /**
- * Strumieniowo parsuje multipart/form-data: plik trafia na dysk (katalog tymczasowy),
- * a nie do pamięci, więc zużycie RAM nie zależy od rozmiaru pliku. Całe żądanie ponad `maxBodyBytes`
+ * Strumieniowo parsuje multipart/form-data: plik większy niż PART_BYTES trafia do R2 (tmp/), a nie do pamięci,
+ * więc jej zużycie nie zależy od rozmiaru pliku. Całe żądanie ponad `maxBodyBytes`
  * jest przerywane w trakcie odbioru (żądanie bez Content-Length nie zdradza rozmiaru wcześniej).
  * `onReceived` dostaje liczbę odebranych bajtów, także gdy odbiór się nie udał.
  *
@@ -42,7 +34,7 @@ export type ParsedUpload = {
 export async function parseMultipartUpload(
   req: Request,
   opts: {
-    maxFileBytes: number; maxBodyBytes: number; required: string[]; tmpDir?: string;
+    maxFileBytes: number; maxBodyBytes: number; required: string[];
     onReceived?: (bytes: number) => void;
   },
 ): Promise<ParsedUpload> {
@@ -51,13 +43,17 @@ export async function parseMultipartUpload(
     throw new UploadError(400, "INVALID_CONTENT_TYPE", "Expected a multipart/form-data body");
   }
 
-  const base = opts.tmpDir ?? tmpdir();
-  await mkdir(base, { recursive: true });
-  const dir = await mkdtemp(join(base, "ml-upload-"));
-  const cleanup = () => rm(dir, { recursive: true, force: true }).catch(() => {});
+  const tmpKey = `tmp/${randomUUID()}`;
+  const writer = new R2Writer(tmpKey);
+  let inR2 = false;
+  const cleanup = async () => {
+    if (inR2) await env.MEDIA.delete(tmpKey).catch((err: unknown) => console.error("[upload] could not delete temp file:", err));
+  };
+
+  const discard = async () => { if (inR2) await cleanup(); else await writer.abort(); };
 
   const state: {
-    file?: ParsedFile;
+    file?: Source;
     failure?: UploadError;
     filePromise?: Promise<void>;
   } = {};
@@ -76,7 +72,6 @@ export async function parseMultipartUpload(
       limits: { files: 1, fields: 30, fieldSize: 4096, fileSize: opts.maxFileBytes + 1 },
     });
   } catch {
-    await cleanup();
     throw new UploadError(400, "INVALID_CONTENT_TYPE", "Malformed multipart header");
   }
 
@@ -92,7 +87,7 @@ export async function parseMultipartUpload(
     state.failure ??= new UploadError(400, "TOO_MANY_FILES", "Send exactly one file");
   });
 
-  bb.on("file", (name, stream, info) => {
+  bb.on("file", (name, stream) => {
     // Nadmiarowe / źle nazwane pliki ignorujemy (opróżniamy strumień).
     if (name !== "file" || state.file || state.filePromise || state.failure) {
       stream.resume();
@@ -113,23 +108,20 @@ export async function parseMultipartUpload(
     let truncated = false;
     stream.on("limit", () => { truncated = true; });
 
-    const path = join(dir, "blob");
-    state.filePromise = pipeline(stream, createWriteStream(path))
-      .then(async () => {
-        if (truncated) {
-          state.failure ??= tooLarge();
-          return;
-        }
-        const st = await stat(path);
-        state.file = {
-          path,
-          size: st.size,
-          mimeType: info.mimeType,
-          filename: info.filename,
-        };
-      })
-      .catch((err) => {
-        console.error("[upload] could not write temp file:", err);
+    state.filePromise = (async () => {
+      for await (const chunk of stream) await writer.write(chunk as Buffer);
+      if (truncated) {
+        state.failure ??= tooLarge();
+        return;
+      }
+      const small = writer.inMemory();
+      if (small) { state.file = bufferSource(small); return; }
+      await writer.finish();
+      inR2 = true;
+      state.file = (await r2Source(tmpKey))!;
+    })()
+      .catch((err: unknown) => {
+        console.error("[upload] could not read or store the file:", err);
         state.failure ??= new UploadError(400, "UPLOAD_FAILED", "Could not read the uploaded file");
       });
   });
@@ -150,19 +142,19 @@ export async function parseMultipartUpload(
     await closed;
     await state.filePromise;
   } catch (err) {
-    await state.filePromise; // plik tymczasowy musi być zamknięty, zanim usuniemy katalog
-    await cleanup();
+    await state.filePromise; // zapis musi się zakończyć, zanim go porzucimy
+    await discard();
     throw err instanceof UploadError ? err : new UploadError(400, "INVALID_BODY", "Malformed or interrupted multipart body");
   } finally {
     opts.onReceived?.(received);
   }
 
   if (state.failure) {
-    await cleanup();
+    await discard();
     throw state.failure;
   }
   if (!state.file || state.file.size === 0) {
-    await cleanup();
+    await discard();
     throw new UploadError(400, "FILE_REQUIRED", "file is required");
   }
 

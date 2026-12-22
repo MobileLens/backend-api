@@ -1,73 +1,41 @@
+import { env } from "cloudflare:workers";
 import type { Context, Next } from "hono";
 import { clientIp } from "./clientIp.js";
+import { take } from "./counter.js";
 import { fail } from "./errors.js";
-import { PER_ADDRESS, PER_USER, STAFF_MULTIPLIER, type Rule } from "./limits.js";
+import { SIGN_UPS_PER_ADDRESS, STAFF_MULTIPLIER, type AddressLimit, type UserLimit } from "./limits.js";
 
-// Liczniki okien czasowych w pamięci. Działa, dopóki API to jeden proces; drugi wymaga wspólnego magazynu.
+// Limity na minutę liczy Cloudflare (Rate Limiting): bez zapytań do bazy, ale osobno w każdej lokalizacji i w przybliżeniu.
+// Nie podaje, ile zostało do końca okna, więc Retry-After to zawsze cała minuta.
+const WINDOW_S = 60;
 
-type Entry = { count: number; resetAt: number };
-type Table = { entries: Map<string, Entry>; sweptAt: number };
-const MAX_ENTRIES = 50_000; // w każdej tabeli, ok. 10 MB - liczniki nie mogą same zapełnić pamięci
-// Adresy i konta mają osobne tabele, żeby nie zabierały sobie miejsca.
-const byAddress: Table = { entries: new Map(), sweptAt: 0 };
-const byAccount: Table = { entries: new Map(), sweptAt: 0 };
-const tableOf = (key: string) => (key.includes(" ip:") ? byAddress : byAccount);
+const byAddress: Record<AddressLimit, RateLimit> = {
+  api: env.LIMIT_API,
+  signedMedia: env.LIMIT_SIGNED_MEDIA,
+  catalogue: env.LIMIT_CATALOGUE,
+  cameraFilters: env.LIMIT_CAMERA_FILTERS,
+  counters: env.LIMIT_COUNTERS,
+};
+const byUser: Record<UserLimit, RateLimit> = {
+  comments: env.LIMIT_COMMENTS,
+  writes: env.LIMIT_WRITES,
+  favorites: env.LIMIT_FAVORITES,
+};
 
-function dropExpired(table: Table, now = Date.now()): void {
-  table.sweptAt = now;
-  for (const [k, e] of table.entries) if (e.resetAt <= now) table.entries.delete(k);
-}
-setInterval(() => { dropExpired(byAddress); dropExpired(byAccount); }, 60_000).unref();
+const logged = new Map<string, number>(); // klucz -> do kiedy nie powtarzać wpisu
+const MAX_LOGGED = 5000;
 
-function current(key: string, now: number): Entry | null {
-  const e = tableOf(key).entries.get(key);
-  return e && e.resetAt > now ? e : null;
-}
-
-const secondsLeft = (e: Entry, now: number) => Math.max(1, Math.ceil((e.resetAt - now) / 1000));
-
-/** Zlicza jedno użycie. null = wolno; liczba = odmowa, tyle sekund do końca okna. */
-export function hit(key: string, rule: Rule, now = Date.now()): number | null {
-  let e = current(key, now);
-  if (!e) {
-    const table = tableOf(key), { entries } = table;
-    // przegląd całej tabeli najwyżej raz na sekundę, bo przy pełnej tabeli trafiałby się przy każdym nowym adresie
-    if (entries.size >= MAX_ENTRIES && now - table.sweptAt >= 1000) dropExpired(table, now);
-    // nadal pełno: ustępuje najstarszy wpis (Map pamięta kolejność dodania)
-    if (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value!);
-    entries.delete(key);
-    entries.set(key, (e = { count: 0, resetAt: now + rule.windowMs }));
-  }
-  e.count++;
-  if (e.count <= rule.max) return null;
-  if (e.count === rule.max + 1) console.warn(`[limits] ${key}: over ${rule.max} per ${rule.windowMs / 1000} s`);
-  return secondsLeft(e, now);
-}
-
-/** Czy limit jest już wyczerpany (bez zliczania); liczba = sekundy do końca okna. */
-export function exhausted(key: string, rule: Rule, now = Date.now()): number | null {
-  const e = current(key, now);
-  return e && e.count >= rule.max ? secondsLeft(e, now) : null;
-}
-
-/** Cofa jedno użycie (np. zarezerwowane przed sprawdzeniem). */
-export function undo(key: string): void {
-  const e = tableOf(key).entries.get(key);
-  if (e && e.count > 0) e.count--;
-}
-
-export function resetCounter(key: string): void { tableOf(key).entries.delete(key); }
-
-/** Wpis "[limits]" raz na okno, a nie przy każdej odmowie. */
+/** Wpis "[limits]" raz na okno (w jednej instancji Workera), a nie przy każdej odmowie. */
 export function logLimitOnce(key: string, windowS: number): void {
-  const once = { max: 1, windowMs: windowS * 1000 };
-  if (exhausted(`log ${key}`, once) !== null) return;
-  hit(`log ${key}`, once);
+  const now = Date.now();
+  if ((logged.get(key) ?? 0) > now) return;
+  if (logged.size >= MAX_LOGGED) logged.clear();
+  logged.set(key, now + windowS * 1000);
   console.warn(`[limits] ${key}: refused for ${windowS} s`);
 }
 
 /** Tylko dla testów. */
-export function resetAllCounters(): void { byAddress.entries.clear(); byAccount.entries.clear(); }
+export function resetLimitLog(): void { logged.clear(); }
 
 /** 429 z nagłówkiem Retry-After (w sekundach). */
 export function tooMany(c: Context<any, any, any>, retryAfterS: number): Response {
@@ -75,26 +43,38 @@ export function tooMany(c: Context<any, any, any>, retryAfterS: number): Respons
   return fail(c, 429, "RATE_LIMITED", "Too many requests. Please try again later.");
 }
 
-const addressLimitsOn = process.env["ADDRESS_LIMITS"] !== "false";
+/** Adres do limitów; null = nieznany (patrz clientIp) albo limity na adres są wyłączone. */
+const limitedIp = (c: Context<any, any, any>) => (process.env["ADDRESS_LIMITS"] === "false" ? null : clientIp(c));
 
-/** Zlicza żądanie z adresu; odpowiedź 429 albo null. Adres nieznany -> bez limitu (patrz clientIp). */
-export function checkAddress(c: Context<any, any, any>, name: keyof typeof PER_ADDRESS): Response | null {
-  if (!addressLimitsOn) return null;
-  const ip = clientIp(c);
+/** Zlicza żądanie z adresu; odpowiedź 429 albo null. Adres nieznany -> bez limitu. */
+export async function checkAddress(c: Context<any, any, any>, name: AddressLimit): Promise<Response | null> {
+  const ip = limitedIp(c);
+  if (ip === null || (await byAddress[name].limit({ key: ip })).success) return null;
+  logLimitOnce(`${name} ip:${ip}`, WINDOW_S);
+  return tooMany(c, WINDOW_S);
+}
+
+async function checkSignUp(c: Context<any, any, any>): Promise<Response | null> {
+  const ip = limitedIp(c);
   if (ip === null) return null;
-  const wait = hit(`${name} ip:${ip}`, PER_ADDRESS[name]);
-  return wait === null ? null : tooMany(c, wait);
+  const wait = await take(`signUp ip:${ip}`, SIGN_UPS_PER_ADDRESS);
+  if (wait === null) return null;
+  logLimitOnce(`signUp ip:${ip}`, wait);
+  return tooMany(c, wait);
 }
 
 export const isStaff = (role: string | null | undefined) => role === "moderator" || role === "admin";
 
 /** Limit na minutę dla zalogowanego użytkownika. Zakładać zaraz po requireAuth / requireRole. */
-export function limitUser(name: keyof typeof PER_USER) {
+export function limitUser(name: UserLimit) {
   return async (c: Context<any, any, any>, next: Next) => {
     const user = c.get("user") as { id: string; role?: string };
-    const rule = PER_USER[name];
-    const wait = hit(`${name} user:${user.id}`, isStaff(user.role) ? { ...rule, max: rule.max * STAFF_MULTIPLIER } : rule);
-    if (wait !== null) return tooMany(c, wait);
+    // limit w konfiguracji jest STAFF_MULTIPLIER razy większy, a zwykły użytkownik zużywa tyle razy więcej
+    const delta = isStaff(user.role) ? 1 : STAFF_MULTIPLIER;
+    if (!(await byUser[name].limit({ key: user.id, delta })).success) {
+      logLimitOnce(`${name} user:${user.id}`, WINDOW_S);
+      return tooMany(c, WINDOW_S);
+    }
     await next();
   };
 }
@@ -103,18 +83,18 @@ export function limitUser(name: keyof typeof PER_USER) {
 export async function addressLimits(c: Context<any, any, any>, next: Next) {
   const { path, method } = c.req;
   if (path.startsWith("/api/media/private/")) {
-    const denied = checkAddress(c, "signedMedia");
+    const denied = await checkAddress(c, "signedMedia");
     if (denied) return denied;
     return next();
   }
-  const denied = checkAddress(c, "api") ?? checkGroup(c, path, method);
+  const denied = await checkAddress(c, "api") ?? await checkGroup(c, path, method);
   if (denied) return denied;
   await next();
 }
 
-function checkGroup(c: Context<any, any, any>, path: string, method: string): Response | null {
+async function checkGroup(c: Context<any, any, any>, path: string, method: string): Promise<Response | null> {
   if (method === "POST") {
-    if (path === "/api/auth/sign-up/email") return checkAddress(c, "signUp");
+    if (path === "/api/auth/sign-up/email") return checkSignUp(c);
     if (path === "/api/stats/visit" || /^\/api\/smartphones\/[^/]+\/view$/.test(path)) return checkAddress(c, "counters");
     if (path === "/api/smartphones/search") return checkAddress(c, "catalogue");
     return null;

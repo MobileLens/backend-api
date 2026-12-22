@@ -6,7 +6,6 @@ import { requireRole } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { clampPage } from "../lib/requests.js";
-import { catalogueChanged } from "../services/catalogueCache.js";
 import { buildModelKey, phoneSummaries } from "../services/phones.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -47,9 +46,9 @@ adminBuildModelsRouter.get("/", requireRole("moderator"), async (c) => {
 /** Usuwa kod z telefonu. Kod może zawierać "/" i "," (stąd wzorzec), w adresie zakodowany przez encodeURIComponent. */
 adminBuildModelsRouter.delete("/:key{.+}", requireRole("moderator"), limitUser("writes"), async (c) => {
   const key = buildModelKey(c.req.param("key") as string);
-  const removed = db.delete(smartphoneBuildModel).where(eq(smartphoneBuildModel.buildModelKey, key)).run().changes;
-  if (removed === 0) return fail(c, 404, "BUILD_MODEL_NOT_FOUND", "Build model not found");
-  catalogueChanged();
+  const removed = await db.delete(smartphoneBuildModel).where(eq(smartphoneBuildModel.buildModelKey, key))
+    .returning({ key: smartphoneBuildModel.buildModelKey });
+  if (removed.length === 0) return fail(c, 404, "BUILD_MODEL_NOT_FOUND", "Build model not found");
   return c.json({ ok: true });
 });
 

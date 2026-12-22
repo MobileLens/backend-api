@@ -10,9 +10,9 @@ const { db, schema } = api;
 const { notify } = await import("../src/lib/notifications.js");
 const mod = await api.createUser({ role: "moderator" });
 
-function createReview(authorId: string, smartphoneId: string, title: string, status: "draft" | "pending" | "published" | "hidden") {
+async function createReview(authorId: string, smartphoneId: string, title: string, status: "draft" | "pending" | "published" | "hidden") {
   const id = randomUUID();
-  db.insert(schema.review).values({ id, authorId, smartphoneId, title, contentMarkdown: "text", status }).run();
+  await db.insert(schema.review).values({ id, authorId, smartphoneId, title, contentMarkdown: "text", status });
   return id;
 }
 async function list(token: string, query = "") {
@@ -23,9 +23,9 @@ async function list(token: string, query = "") {
 
 test("a moderator is not notified about their own camera, the submitter of another one is", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
-  const own = api.createCamera(phone.id, mod.id, { status: "pending", type: "tele" });
-  const other = api.createCamera(phone.id, u.id, { status: "pending" });
+  const phone = await api.createPhone(mod.id);
+  const own = await api.createCamera(phone.id, mod.id, { status: "pending", type: "tele" });
+  const other = await api.createCamera(phone.id, u.id, { status: "pending" });
   for (const id of [own, other]) {
     assert.equal((await api.request("PATCH", `/api/cameras/${id}/review`, { token: mod.token, body: { status: "approved" } })).status, 200);
   }
@@ -35,14 +35,14 @@ test("a moderator is not notified about their own camera, the submitter of anoth
 
 test("phone and review say what a notification is about, with current names", async () => {
   const u = await api.createUser(), stranger = await api.createUser();
-  const phone = api.createPhone(mod.id, { modelName: "Old name", brandName: "Google" });
-  const own = createReview(u.id, phone.id, "My hidden review", "hidden");
-  const foreign = createReview(stranger.id, phone.id, "Somebody's draft", "draft");
+  const phone = await api.createPhone(mod.id, { modelName: "Old name", brandName: "Google" });
+  const own = await createReview(u.id, phone.id, "My hidden review", "hidden");
+  const foreign = await createReview(stranger.id, phone.id, "Somebody's draft", "draft");
   await notify(u.id, "camera_reviewed", { cameraId: "c", smartphoneId: phone.id, status: "approved" });
   await notify(u.id, "review_status", { reviewId: own, status: "hidden" });
   await notify(u.id, "review_status", { reviewId: foreign, status: "published" });
   await notify(u.id, "role_changed", { previousRole: "user", newRole: "reviewer" });
-  db.update(schema.smartphone).set({ modelName: "New name" }).where(eq(schema.smartphone.id, phone.id)).run();
+  await db.update(schema.smartphone).set({ modelName: "New name" }).where(eq(schema.smartphone.id, phone.id));
 
   const all = await list(u.token);
   const find = (f: (n: any) => boolean) => all.find(f)!;
@@ -59,13 +59,13 @@ test("phone and review say what a notification is about, with current names", as
 
 test("phone and review are null once they are gone, and a damaged payload does not break the list", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
-  const review = createReview(u.id, phone.id, "Title", "published");
+  const phone = await api.createPhone(mod.id);
+  const review = await createReview(u.id, phone.id, "Title", "published");
   await notify(u.id, "camera_reviewed", { cameraId: "c", smartphoneId: phone.id, status: "approved" });
   await notify(u.id, "review_status", { reviewId: review, status: "published" });
-  db.delete(schema.smartphone).where(eq(schema.smartphone.id, phone.id)).run();
+  await db.delete(schema.smartphone).where(eq(schema.smartphone.id, phone.id));
   for (const payload of ["not json", "null", '{"smartphoneId":5}']) {
-    db.insert(schema.notification).values({ id: randomUUID(), userId: u.id, type: "camera_reviewed", payload }).run();
+    await db.insert(schema.notification).values({ id: randomUUID(), userId: u.id, type: "camera_reviewed", payload });
   }
   const all = await list(u.token);
   assert.equal(all.length, 5);
@@ -74,8 +74,8 @@ test("phone and review are null once they are gone, and a damaged payload does n
 
 test("a payload with the id of a merged phone shows the phone it was merged into", async () => {
   const u = await api.createUser();
-  const target = api.createPhone(mod.id, { modelName: "Target" });
-  db.insert(schema.smartphoneRedirect).values({ oldId: "old-id", smartphoneId: target.id }).run();
+  const target = await api.createPhone(mod.id, { modelName: "Target" });
+  await db.insert(schema.smartphoneRedirect).values({ oldId: "old-id", smartphoneId: target.id });
   await notify(u.id, "camera_reviewed", { cameraId: "c", smartphoneId: "old-id", status: "approved" });
   const [n] = await list(u.token);
   assert.deepEqual([n.phone.id, n.phone.modelName], [target.id, "Target"]);
@@ -102,9 +102,9 @@ test("everyone sees and marks only their own notifications", async () => {
 
 test("the new types are off by default: approving a photo saves nothing the apps don't know", async () => {
   const u = await api.createUser();
-  const camera = api.createCamera(api.createPhone(mod.id).id, u.id);
+  const camera = await api.createCamera((await api.createPhone(mod.id)).id, u.id);
   const id = randomUUID();
-  db.insert(schema.photo).values({ id, uploaderId: u.id, cameraId: camera, storageUrl: "https://example.com/a.jpg", widthPx: 1, heightPx: 1 }).run();
+  await db.insert(schema.photo).values({ id, uploaderId: u.id, cameraId: camera, storageUrl: "https://example.com/a.jpg", widthPx: 1, heightPx: 1 });
   const r = await api.request("PATCH", `/api/admin/media/photos/${id}`, { token: mod.token, body: { status: "verified" } });
   assert.equal(r.status, 200);
   assert.deepEqual(await list(u.token), []);

@@ -15,31 +15,31 @@ export function notBlockedBy(viewerId: string | null, author: AnySQLiteColumn): 
 const pair = (blockerId: string, blockedId: string) =>
   and(eq(userBlock.blockerId, blockerId), eq(userBlock.blockedId, blockedId));
 
-export function hasBlocked(blockerId: string, blockedId: string): boolean {
-  return db.select({ id: userBlock.blockedId }).from(userBlock).where(pair(blockerId, blockedId)).all().length > 0;
+export async function hasBlocked(blockerId: string, blockedId: string): Promise<boolean> {
+  return (await db.select({ id: userBlock.blockedId }).from(userBlock).where(pair(blockerId, blockedId))).length > 0;
 }
 
 /** Czy ktoś ma opublikowaną recenzję albo komentarz, czyli czy jego nazwa i tak jest publiczna. */
-export function isPublicAuthor(userId: string): boolean {
+export async function isPublicAuthor(userId: string): Promise<boolean> {
   const published = eq(review.status, "published");
-  return db.select({ id: review.id }).from(review).where(and(eq(review.authorId, userId), published)).limit(1).all().length > 0
-    || db.select({ id: reviewComment.id }).from(reviewComment).innerJoin(review, eq(reviewComment.reviewId, review.id))
-      .where(and(eq(reviewComment.authorId, userId), published)).limit(1).all().length > 0;
+  return (await db.select({ id: review.id }).from(review).where(and(eq(review.authorId, userId), published)).limit(1)).length > 0
+    || (await db.select({ id: reviewComment.id }).from(reviewComment).innerJoin(review, eq(reviewComment.reviewId, review.id))
+      .where(and(eq(reviewComment.authorId, userId), published)).limit(1)).length > 0;
 }
 
 /** Ponowna blokada tej samej osoby niczego nie zmienia. */
-export function blockUser(blockerId: string, blockedId: string): void {
-  db.insert(userBlock).values({ blockerId, blockedId, createdAt: new Date() }).onConflictDoNothing().run();
+export async function blockUser(blockerId: string, blockedId: string): Promise<void> {
+  await db.insert(userBlock).values({ blockerId, blockedId, createdAt: new Date() }).onConflictDoNothing();
 }
 
-export function unblockUser(blockerId: string, blockedId: string): void {
-  db.delete(userBlock).where(pair(blockerId, blockedId)).run();
+export async function unblockUser(blockerId: string, blockedId: string): Promise<void> {
+  await db.delete(userBlock).where(pair(blockerId, blockedId));
 }
 
 /** Osoby zablokowane przez użytkownika, ostatnio dodane na górze. */
-export function blocksOf(blockerId: string) {
+export async function blocksOf(blockerId: string) {
   return db.select({ userId: userBlock.blockedId, name: user.name, createdAt: userBlock.createdAt })
     .from(userBlock).innerJoin(user, eq(userBlock.blockedId, user.id))
     .where(eq(userBlock.blockerId, blockerId))
-    .orderBy(desc(userBlock.createdAt), desc(userBlock.blockedId)).all();
+    .orderBy(desc(userBlock.createdAt), desc(userBlock.blockedId));
 }

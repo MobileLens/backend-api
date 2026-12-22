@@ -9,7 +9,7 @@ export { adminRouter } from "./admin.js";
 export { accountRouter } from "./account.js";
 export { notificationsRouter } from "./notifications.js";
 export { statsRouter } from "./stats.js";
-export { mediaRouter } from "./media.js";
+export { mediaRouter, publicMediaRouter } from "./media.js";
 export { reportsRouter } from "./reports.js";
 export { adminReportsRouter } from "./adminReports.js";
 export { adminBuildModelsRouter } from "./adminBuildModels.js";

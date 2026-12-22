@@ -1,11 +1,12 @@
 import { Hono, type Context } from "hono";
+import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import {
   user, session, roleChangeLog, photo, camera, smartphone, review, userBan, promotionOffer, visitLog,
 } from "../db/schema.js";
 import { eq, and, or, isNull, gt, gte, asc, desc, sql, type SQL } from "drizzle-orm";
 import { requireRole, hasRole } from "../middleware/requireAuth.js";
-import { mediaUrl, deleteStoredObject, locateFile, setVisibility, parseStorageUrl, variantUrl } from "../lib/storage.js";
+import { mediaUrl, deleteStoredObject, fileExists, variantUrl } from "../lib/storage.js";
 import { notify, notifyGrouped } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { getActiveBan } from "../lib/bans.js";
@@ -38,12 +39,11 @@ const USER_QUERY_MAX = 100;
 
 /** Nazwa, e-mail albo nazwa użytkownika zawiera `q`, bez względu na wielkość liter. */
 function userMatches(q: string): SQL | undefined {
-  // LIKE w SQLite nie rozróżnia wielkości tylko liter A-Z, więc "łukasz" szukamy też jako "Łukasz" i "ŁUKASZ"
+  // lower() w SQLite zmienia tylko litery A-Z, więc "łukasz" szukamy też jako "Łukasz" i "ŁUKASZ"
   const capitalised = q.toLowerCase().replace(/(^|\s)\S/gu, (m) => m.toUpperCase());
-  const patterns = [...new Set([q, q.toLowerCase(), q.toUpperCase(), capitalised])]
-    .map((v) => `%${v.replace(/[\\%_]/g, "\\$&")}%`);
+  const variants = [...new Set([q, q.toLowerCase(), q.toUpperCase(), capitalised])];
   return or(...[user.name, user.email, user.username].flatMap((col) =>
-    patterns.map((p) => sql`${col} LIKE ${p} ESCAPE '\\'`)));
+    variants.map((v) => sql`instr(lower(${col}), lower(${v})) > 0`)));
 }
 
 // Bez parametrów wszyscy użytkownicy jako tablica; z ?page=, ?limit= albo ?q= strona {data, page, limit, total}, najnowsi najpierw.
@@ -87,55 +87,49 @@ adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
     return fail(c, 400, "INVALID_ROLE", `role must be one of: ${VALID_ROLES.join(", ")}`);
   }
 
-  const targetRows = await db.select({ role: user.role, deleted: user.isDeletedUser })
-    .from(user).where(eq(user.id, targetId));
-  if (!targetRows[0]) return fail(c, 404, "USER_NOT_FOUND", "User not found");
+  // Odczyt i zapis razem: dwa żądania naraz nie dadzą dwóch propozycji, a log zmian ma prawdziwą poprzednią rolę.
+  const offer = { id: randomUUID(), userId: targetId, offeredBy: actingUser.id, createdAt: new Date() };
+  const result = await atomically(["accounts"], async (w): Promise<Response | { previousRole: Role; offered: boolean }> => {
+    const target = (await db.select({ role: user.role, deleted: user.isDeletedUser }).from(user).where(eq(user.id, targetId)))[0];
+    if (!target) return fail(c, 404, "USER_NOT_FOUND", "User not found");
+    const previousRole = target.role;
+    const pendingOffer = and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"));
 
-  const previousRole = targetRows[0].role;
-
-  const isReviewerPromotion = body.role === "reviewer" && previousRole === "user";
-  if (isReviewerPromotion) {
-    // "Is eligible for promotion?" - nie: konto usunięte lub zablokowane
-    if (targetRows[0].deleted || (await getActiveBan(targetId))) {
-      return fail(c, 409, "NOT_ELIGIBLE", "This user is not eligible for promotion");
+    if (body.role === "reviewer" && previousRole === "user") {
+      // "Is eligible for promotion?" - nie: konto usunięte lub zablokowane
+      if (target.deleted || (await getActiveBan(targetId))) {
+        return fail(c, 409, "NOT_ELIGIBLE", "This user is not eligible for promotion");
+      }
+      if ((await db.select({ id: promotionOffer.id }).from(promotionOffer).where(pendingOffer))[0]) {
+        return fail(c, 409, "PROMOTION_PENDING", "A promotion offer is already waiting for this user");
+      }
+      w.add(db.insert(promotionOffer).values(offer));
+      return { previousRole, offered: true };
     }
-    const offer = { id: randomUUID(), userId: targetId, offeredBy: actingUser.id, createdAt: new Date() };
-    // sprawdzenie i zapis razem, żeby dwa żądania naraz nie dały dwóch propozycji
-    const added = db.transaction((tx) => {
-      const pending = tx.select({ id: promotionOffer.id }).from(promotionOffer)
-        .where(and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"))).all()[0];
-      if (!pending) tx.insert(promotionOffer).values(offer).run();
-      return !pending;
-    });
-    if (!added) return fail(c, 409, "PROMOTION_PENDING", "A promotion offer is already waiting for this user");
+
+    if (!hasRole(actingUser.role, "admin")) {
+      return fail(c, 403, "FORBIDDEN_ROLE_CHANGE", "Moderators can only promote a user to reviewer");
+    }
+    if (previousRole !== body.role) {
+      w.add(
+        db.update(user).set({ role: body.role }).where(eq(user.id, targetId)),
+        db.insert(roleChangeLog).values({
+          id: randomUUID(), targetId, previousRole, newRole: body.role, changedAt: new Date(), changedBy: actingUser.id,
+        }),
+        // zmiana roli unieważnia otwartą propozycję awansu
+        db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() }).where(pendingOffer),
+      );
+    }
+    return { previousRole, offered: false };
+  });
+  if (result instanceof Response) return result;
+
+  if (result.offered) {
     await notify(targetId, "promotion_offer", { offerId: offer.id, offeredBy: actingUser.id });
     return c.json({ ok: true, status: "pending", offerId: offer.id }, 202);
   }
-
-  if (!hasRole(actingUser.role, "admin")) {
-    return fail(c, 403, "FORBIDDEN_ROLE_CHANGE", "Moderators can only promote a user to reviewer");
-  }
-
-  if (previousRole === body.role) {
-    return c.json({ ok: true, previousRole, newRole: body.role });
-  }
-
-  db.transaction((tx) => {
-    tx.update(user).set({ role: body.role }).where(eq(user.id, targetId)).run();
-    tx.insert(roleChangeLog).values({
-      id:           randomUUID(),
-      targetId:     targetId,
-      previousRole: previousRole,
-      newRole:      body.role,
-      changedAt:    new Date(),
-      changedBy:    actingUser.id,
-    }).run();
-    // zmiana roli unieważnia otwartą propozycję awansu
-    tx.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
-      .where(and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"))).run();
-  });
-  await notify(targetId, "role_changed", { previousRole, newRole: body.role });
-
+  const { previousRole } = result;
+  if (previousRole !== body.role) await notify(targetId, "role_changed", { previousRole, newRole: body.role });
   return c.json({ ok: true, previousRole, newRole: body.role });
 });
 
@@ -159,9 +153,9 @@ adminRouter.delete("/promotions/:id", limitUser("writes"), async (c) => {
     return fail(c, 403, "FORBIDDEN", "Forbidden");
   }
   // warunkowo: użytkownik mógł w tej samej chwili odpowiedzieć
-  const cancelled = db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
-    .where(and(eq(promotionOffer.id, id), eq(promotionOffer.status, "pending"))).run().changes;
-  if (!cancelled) return fail(c, 409, "OFFER_ALREADY_ANSWERED", "This offer has already been answered");
+  const cancelled = await db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
+    .where(and(eq(promotionOffer.id, id), eq(promotionOffer.status, "pending"))).returning({ id: promotionOffer.id });
+  if (cancelled.length === 0) return fail(c, 409, "OFFER_ALREADY_ANSWERED", "This offer has already been answered");
   return c.json({ ok: true });
 });
 
@@ -185,21 +179,23 @@ adminRouter.post("/users/:id/ban", requireRole("admin"), limitUser("writes"), as
     }
   }
 
-  const target = (await db.select({ role: user.role, deleted: user.isDeletedUser })
-    .from(user).where(eq(user.id, targetId)))[0];
-  if (!target) return fail(c, 404, "USER_NOT_FOUND", "User not found");
-  if (targetId === actingUser.id || target.role === "admin" || target.deleted) {
-    return fail(c, 403, "CANNOT_BAN", "This user cannot be banned");
-  }
-  if (await getActiveBan(targetId)) return fail(c, 409, "ALREADY_BANNED", "This user is already banned");
-
   const ban = { id: randomUUID(), userId: targetId, bannedBy: actingUser.id, reason, createdAt: new Date(), expiresAt };
-  db.transaction((tx) => {
-    tx.insert(userBan).values(ban).run();
-    tx.delete(session).where(eq(session.userId, targetId)).run(); // natychmiastowe wylogowanie
-    tx.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
-      .where(and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"))).run();
+  const denied = await atomically(["accounts"], async (w) => {
+    const target = (await db.select({ role: user.role, deleted: user.isDeletedUser }).from(user).where(eq(user.id, targetId)))[0];
+    if (!target) return fail(c, 404, "USER_NOT_FOUND", "User not found");
+    if (targetId === actingUser.id || target.role === "admin" || target.deleted) {
+      return fail(c, 403, "CANNOT_BAN", "This user cannot be banned");
+    }
+    if (await getActiveBan(targetId)) return fail(c, 409, "ALREADY_BANNED", "This user is already banned");
+    w.add(
+      db.insert(userBan).values(ban),
+      db.delete(session).where(eq(session.userId, targetId)), // natychmiastowe wylogowanie
+      db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
+        .where(and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"))),
+    );
+    return null;
   });
+  if (denied) return denied;
   return c.json(ban, 201);
 });
 
@@ -318,39 +314,25 @@ adminRouter.get("/media/pending", async (c) => {
 type PhotoStatus = (typeof photo.$inferSelect)["status"];
 
 /** Zapisuje decyzję tylko wtedy, gdy zdjęcie nadal ma status `from`. false = inny moderator był szybszy. */
-function setPhotoStatus(id: string, from: PhotoStatus, to: PhotoStatus, reviewReason: string | null): boolean {
-  return db.update(photo).set({ status: to, reviewReason })
-    .where(and(eq(photo.id, id), eq(photo.status, from))).run().changes > 0;
+async function setPhotoStatus(id: string, from: PhotoStatus, to: PhotoStatus, reviewReason: string | null): Promise<boolean> {
+  return (await db.update(photo).set({ status: to, reviewReason })
+    .where(and(eq(photo.id, id), eq(photo.status, from))).returning({ id: photo.id })).length > 0;
 }
 
 /** Odpowiedź, gdy zdjęcie zmieniło się (albo zniknęło z aparatem) po odczycie. */
-function photoConflict(c: Context<{ Variables: HonoVariables }>, id: string) {
-  const status = db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)).all()[0]?.status;
+async function photoConflict(c: Context<{ Variables: HonoVariables }>, id: string) {
+  const status = (await db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)))[0]?.status;
   if (!status) return fail(c, 404, "NOT_FOUND", "Not found");
   if (status === "deleted") return fail(c, 409, "MEDIA_ALREADY_DELETED", "This photo has already been deleted");
   return fail(c, 409, "ALREADY_REVIEWED", "This photo has already been reviewed", { status });
 }
 
-/** Zweryfikowany plik staje się publiczny (przenosimy z katalogu prywatnego). */
-async function publishPhoto(url: string): Promise<void> {
-  const parsed = parseStorageUrl(url);
-  if (!parsed) return;
-  try {
-    await setVisibility(parsed.bucket, parsed.key, "public");
-  } catch (err) {
-    // drugi moderator mógł przenieść ten sam plik w tej samej chwili
-    if ((await locateFile(parsed.bucket, parsed.key))?.visibility !== "public") throw err;
-    console.error("[media] photo already public, moving it failed:", err);
-  }
-}
-
 /**
- * Decyzja o zdjęciu, z opcjonalnym powodem (`reason`). "deleted" oznacza trwałe usunięcie pliku z dysku
+ * Decyzja o zdjęciu, z opcjonalnym powodem (`reason`). "deleted" oznacza trwałe usunięcie pliku
  * (wiersz zostaje w bazie ze statusem "deleted").
  *
- * Dwóch moderatorów naraz = jedna decyzja i jedno powiadomienie. Kolejność chroni plik:
- *  - usuwanie: najpierw status, potem plik, więc nikt już nie zatwierdzi kasowanego zdjęcia,
- *  - publikacja: najpierw plik, potem status; gdy w tym czasie zdjęcie usunięto, przeniesiony plik kasujemy.
+ * Dwóch moderatorów naraz = jedna decyzja i jedno powiadomienie. O tym, czy plik jest publiczny, decyduje sam status
+ * (routes/media.ts). Przy usuwaniu najpierw zmienia się status, potem znika plik, więc nikt już nie zatwierdzi kasowanego zdjęcia.
  */
 adminRouter.patch("/media/photos/:id", limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
@@ -371,35 +353,29 @@ adminRouter.patch("/media/photos/:id", limitUser("writes"), async (c) => {
 
   let changed: boolean;
   if (status === "deleted") {
-    changed = setPhotoStatus(id, current.status, "deleted", reason);
+    changed = await setPhotoStatus(id, current.status, "deleted", reason);
     if (!changed) return photoConflict(c, id);
     try {
       await deleteStoredObject(current.storageUrl);
     } catch (err) {
       console.error("[media] failed to delete photo from storage:", err);
-      setPhotoStatus(id, "deleted", current.status, current.reviewReason); // można spróbować ponownie
+      await setPhotoStatus(id, "deleted", current.status, current.reviewReason); // można spróbować ponownie
       return fail(c, 502, "STORAGE_ERROR", "Could not delete the file from storage");
     }
   } else {
-    let error: unknown = null;
-    try { await publishPhoto(current.storageUrl); } catch (err) { error = err; }
-
-    const now = db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)).all()[0]?.status;
-    if (!now || now === "deleted") {
-      await deleteStoredObject(current.storageUrl).catch((err) => console.error("[media] failed to delete photo from storage:", err));
-      return photoConflict(c, id);
-    }
-    if (error) {
-      console.error("[media] failed to publish photo:", error);
-      return fail(c, 502, "STORAGE_ERROR", "Could not publish the file");
+    if (current.status === "pending" && !(await fileExists(current.storageUrl))) {
+      return fail(c, 502, "STORAGE_ERROR", "The file is missing from storage");
     }
     // już zweryfikowane: nic się nie zmienia, więc bez nowego powodu i powiadomienia
-    changed = setPhotoStatus(id, "pending", "verified", reason);
+    changed = await setPhotoStatus(id, "pending", "verified", reason);
+    if (!changed && (await db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)))[0]?.status !== "verified") {
+      return photoConflict(c, id); // w międzyczasie usunięte
+    }
   }
 
   if (changed && current.uploaderId !== actingUser.id) {
-    notifyGrouped(current.uploaderId, "photo_reviewed", {
-      smartphoneId: currentPhoneId(current.smartphoneId), status, ...(reason !== null && { reason }),
+    await notifyGrouped(current.uploaderId, "photo_reviewed", {
+      smartphoneId: await currentPhoneId(current.smartphoneId), status, ...(reason !== null && { reason }),
     }, ["smartphoneId", "status", "reason"]); // inny powód = osobne powiadomienie, żeby żaden nie zginął
   }
   return c.json({ ok: true });

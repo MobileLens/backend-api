@@ -1,11 +1,11 @@
 # Mobilens API — instrukcja dla frontendu (dla AI/dewelopera)
 
-Base URL: `https://mobilens.duckdns.org` · wszystkie endpointy pod `/api/...` · JSON (poza uploadem) · `GET /health` → `{status:"ok"}`.
-Strona (frontend web): `https://mobilens.me`. Wersja dokumentu: 22.12.2026 (sekcje 11–19 to dziennik zmian; najnowsze w sekcji 19: limity, zgłoszenia i blokowanie, powody decyzji, koniec wysyłania filmów).
+Base URL: `https://api.mobilens.tech` · wszystkie endpointy pod `/api/...` · JSON (poza uploadem) · `GET /health` → `{status:"ok"}`.
+Strona (frontend web): `https://mobilens.tech`. Wersja dokumentu: 22.12.2026 (sekcje 11–20 to dziennik zmian; najnowsze w sekcji 20: przejście na Cloudflare i nowe adresy).
 
 ## 1. Zasady ogólne
 - **Auth:** Bearer token. Po logowaniu/rejestracji odpowiedź ma `token`; wysyłaj `Authorization: Bearer <token>`. Trzymaj token w pamięci/storage, nie polegaj na ciasteczkach.
-- **CORS/Origin:** backend akceptuje tylko originy z `ALLOWED_ORIGINS` na serwerze, dokładne dopasowanie (schemat + host, bez ścieżki i `/` na końcu). Teraz: `https://mobilens.me`, `https://www.mobilens.me`, `https://mobilens.github.io`, `http://localhost:5173`. Inny origin (np. `127.0.0.1`, inny port) → brak nagłówków CORS / `403 INVALID_ORIGIN` przy auth. Nowy origin dopisuje admin serwera. Aplikacje mobilne nie wysyłają `Origin`, więc ich to nie dotyczy.
+- **CORS/Origin:** backend akceptuje tylko originy z `ALLOWED_ORIGINS` na serwerze, dokładne dopasowanie (schemat + host, bez ścieżki i `/` na końcu). Teraz na produkcji tylko `https://mobilens.tech`; na staging także `http://localhost:5173`. Inny origin (np. `127.0.0.1`, inny port) → brak nagłówków CORS / `403 INVALID_ORIGIN` przy auth. Nowy origin dopisuje się w konfiguracji API i wdraża. Aplikacje mobilne nie wysyłają `Origin`, więc ich to nie dotyczy.
 - **Błędy:** zawsze `{ "error": "<komunikat>", "code": "<STAŁY_KOD>", ...extra }` (np. `field`). Frontend powinien opierać logikę na `code`, nie na tekście.
 - **Język komunikatów:** nagłówek `Accept-Language: pl` lub `en` (albo `?lang=pl|en`).
 - **Role:** `user < reviewer < moderator < admin`. Rolę zwraca `user.role` przy logowaniu. Rola nie jest ustawiana przy rejestracji.
@@ -16,7 +16,7 @@ Strona (frontend web): `https://mobilens.me`. Wersja dokumentu: 22.12.2026 (sekc
 - **EXIF:** frontend usuwa EXIF przed uploadem, ale wartości do pól `exif*` wysyłaj jawnie (patrz upload).
 
 ## 2. Auth (`/api/auth`, better-auth)
-- `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL}` → `{token: null, user}` — **weryfikacja e-maila jest WŁĄCZONA**: konto powstaje, ale token jest `null`, a na adres idzie mail z linkiem. `callbackURL` = **pełny adres** strony, na którą użytkownik wraca po kliknięciu (np. `https://mobilens.me/login?verified=1`), szczegóły w sekcji 14. Hasło: min. 8 znaków, mała i wielka litera, cyfra, znak specjalny (`PASSWORD_TOO_WEAK`).
+- `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL}` → `{token: null, user}` — **weryfikacja e-maila jest WŁĄCZONA**: konto powstaje, ale token jest `null`, a na adres idzie mail z linkiem. `callbackURL` = **pełny adres** strony, na którą użytkownik wraca po kliknięciu (np. `https://mobilens.tech/login?verified=1`), szczegóły w sekcji 14. Hasło: min. 8 znaków, mała i wielka litera, cyfra, znak specjalny (`PASSWORD_TOO_WEAK`).
 - `POST /api/auth/sign-in/email` `{email, password}` → `{token, user:{id,email,name,role,emailVerified,...}}`. Niepotwierdzony adres → `403 EMAIL_NOT_VERIFIED`.
 - `GET /api/auth/get-session` (Bearer) · `POST /api/auth/sign-out`.
 - Reset hasła, ponowne wysłanie maila, zmiana adresu e-mail: sekcja 14.
@@ -89,11 +89,11 @@ API filtruje po tych wartościach: `eq_focal_min`, `eq_focal_max`, `eq_aperture_
 - Ukryte recenzje: `GET /api/reviews/hidden`; usuwanie: `DELETE /api/reviews/:id`, marek/telefonów: `DELETE /api/brands|smartphones/:id` (usunięcie telefonu usuwa też jego aparaty i zdjęcia; `404 SMARTPHONE_NOT_FOUND`; marka z telefonami → `409 BRAND_IN_USE`).
 
 ## 7. Media
-- Publiczne pliki (zdjęcia urządzeń, zweryfikowane zdjęcia, opublikowane media recenzji) są pod `https://mobilens.duckdns.org/media/...`. Używaj pola `url`/`imageUrl` z odpowiedzi API — nie składaj adresów ręcznie.
+- Publiczne pliki (zdjęcia urządzeń, zweryfikowane zdjęcia, opublikowane media recenzji) są pod `https://api.mobilens.tech/media/...`. Używaj pola `url`/`imageUrl` z odpowiedzi API — nie składaj adresów ręcznie.
 - Prywatne pliki (przed weryfikacją) mają podpisane linki `/api/media/private/...?exp&sig` (ważne 1–2 h). Po wygaśnięciu pobierz zasób z API ponownie.
 
 ## 8. Najczęstsze kody błędów
-`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `UPLOADS_PAUSED`(503) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`/`NOTHING_TO_UPDATE`(400) · `USERNAME_TAKEN`(409) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, adres strony spoza `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
+`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `BUSY`(503, `Retry-After`) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`/`NOTHING_TO_UPDATE`(400) · `USERNAME_TAKEN`(409) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, adres strony spoza `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
 
 ## 9. Konto testowe (tylko dev)
 `admin@test.com` / `Test1234!Admin` (rola admin). Zmień/usuń przed oddaniem projektu.
@@ -180,8 +180,7 @@ type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<
 };   // odpowiedź: { data, page, limit, total }
 
 // ── recenzje ──
-// type: "video" tylko w dawnych recenzjach, nowych filmów nie można dodać (sekcja 19)
-type ReviewMedia = { id: string; reviewId: string; type: "photo" | "video"; storageUrl: string; displayOrder: number; url: string | null;
+type ReviewMedia = { id: string; reviewId: string; type: "photo"; storageUrl: string; displayOrder: number; url: string | null;
   thumbUrl: string | null;          // 480 px WebP (siatka); null -> url
   mediumUrl: string | null };       // 1280 px WebP (w treści recenzji); url = oryginał w pełnej rozdzielczości z EXIF aparatu
 type PhoneSummary = { id: string; modelName: string; brandName: string | null; imageUrl: string | null;
@@ -243,7 +242,7 @@ type Stats = { visitsLast24h: number; visitsLastWeek: number; activeUsers: numbe
   databaseSubmissions: number; pendingSubmissions: number; phonesInDatabase: number };
 // GET /admin/stats -> Stats ; GET /admin/dashboard -> {reviewSubmissions: Review-like[]; recentBans: Ban[]; hiddenReviews: Review-like[]; stats: Stats}
 // GET /admin/role-log -> {id,targetId,previousRole,newRole,changedAt,changedBy}[]
-// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, videos, reports, blocks}
+// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, reports, blocks}
 // proste potwierdzenia: {ok:true}   (DELETE-y, PATCH /smartphones/:id, PATCH /brands/:id)
 // POST /brands -> 201 Brand ; POST /smartphones -> 201|200 {id,brandId,addedBy,verifiedBy,modelName,imageUrl,imageThumbUrl,imageMediumUrl,imageSourceUrl,imageAuthor,imageLicence,buildModels,releaseDate,viewCount,createdAt,verified:boolean,existing:boolean}
 ```
@@ -298,8 +297,8 @@ Stare pola i parametry działają jak dotąd. Nowe:
 **Upload**
 - Typ pliku jest rozpoznawany po zawartości (nie po nagłówku). Zdjęcia: JPEG, PNG, WebP, GIF, HEIC, AVIF; inne (także filmy, od sekcji 19) → `400 UNSUPPORTED_MEDIA_TYPE`.
 - Backend sam usuwa metadane ze zdjęć bezstratnie; orientacja zostaje. Wartości `exif*` nadal wysyłaj w polach formularza. (Od wersji z sekcji 12 dane aparatu w EXIF zostają, znikają tylko prywatne.)
-- HEIC jest przyjmowany, ale bez miniatur (`thumbUrl:null`) i bez usuwania metadanych — iOS: najlepiej wysyłać JPEG.
-- ~~Obrazy w recenzjach: maks. 15 MB, zmniejszane do 2048 px.~~ (zmienione w sekcji 12: pełna rozdzielczość, maks. 60 MB). Zdjęcie telefonu: zmniejszane do 1600 px, HEIC odrzucany.
+- HEIC jest przyjmowany (miniatury: sekcja 20), ale bez usuwania metadanych — iOS: najlepiej wysyłać JPEG.
+- ~~Obrazy w recenzjach: maks. 15 MB, zmniejszane do 2048 px.~~ (zmienione w sekcji 12: pełna rozdzielczość, maks. 60 MB). Zdjęcie telefonu: zmniejszane do 1600 px, HEIC i AVIF odrzucane.
 
 **Recenzje**
 - Każda recenzja ma `phone {id, modelName, brandName, imageUrl, imageThumbUrl}`; media zdjęć mają `thumbUrl`.
@@ -352,7 +351,6 @@ Addytywne, z jednym wyjątkiem: **`ois` i `afZones` aparatu mogą być `null`** 
 - Telefony: nowe `imageMediumUrl` (1024 px) wszędzie, gdzie jest `imageThumbUrl` (lista, szczegóły, ulubione, `phone`/`phones` w recenzjach i aparatach).
 - Recenzje: `mediumUrl` (1280 px) w mediach.
 - Którego używać (ekran 3x): karta/komórka do ~170 pt → `imageThumbUrl`/`thumbUrl`; obraz na całą szerokość → `imageMediumUrl`/`mediumUrl`; pełny ekran z zoomem → `url`. Zawsze `null` → następny większy.
-- Miniatury dla starych plików tworzą się same w tle po wdrożeniu (kilkanaście sekund po starcie).
 
 **Aparaty**
 - `ois` i `afZones`: brak pola albo `null` = **nieznane**; `"none"` / `0` = na pewno brak. Stare dane mają dotychczasowe wartości. Filtr `ois=` pomija `null`.
@@ -385,24 +383,24 @@ Addytywne, z jednym wyjątkiem: **`ois` i `afZones` aparatu mogą być `null`** 
 
 
 ## 14. E-mail: weryfikacja, reset hasła, zmiana adresu (04–06.11.2026)
-Maile wysyła serwer (Resend, nadawca `Mobilens <no-reply@mobilens.me>`), treść PL + EN. Linki w mailach prowadzą najpierw do API (`mobilens.duckdns.org/api/auth/...`), API sprawdza token i **przekierowuje na adres podany przez klienta**. Ten adres musi być **pełny** (`https://...`) i mieć domenę z `ALLOWED_ORIGINS` — na stronie najprościej `` `${window.location.origin}/...` ``. Adres względny (`"/login"`) albo brak adresu (domyślnie `"/"`) kończy się na domenie API; od 06.11 API przekierowuje wtedy jeszcze raz na `https://mobilens.me` + ta sama ścieżka, ale bez komunikatu dla użytkownika — podawaj pełny adres.
+Maile wysyła serwer (nadawca `Mobilens <no-reply@mobilens.tech>`), treść PL + EN. Linki w mailach prowadzą najpierw do API (`api.mobilens.tech/api/auth/...`), API sprawdza token i **przekierowuje na adres podany przez klienta**. Ten adres musi być **pełny** (`https://...`) i mieć domenę z `ALLOWED_ORIGINS` — na stronie najprościej `` `${window.location.origin}/...` ``. Adres względny (`"/login"`) albo brak adresu (domyślnie `"/"`) kończy się na domenie API; od 06.11 API przekierowuje wtedy jeszcze raz na `https://mobilens.tech` + ta sama ścieżka, ale bez komunikatu dla użytkownika — podawaj pełny adres.
 
 **Rejestracja i weryfikacja**
-1. `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL: "https://mobilens.me/login?verified=1"}` → `{token: null, user: {emailVerified: false, ...}}`. Pokaż „Sprawdź skrzynkę i kliknij link”.
+1. `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL: "https://mobilens.tech/login?verified=1"}` → `{token: null, user: {emailVerified: false, ...}}`. Pokaż „Sprawdź skrzynkę i kliknij link”.
 2. Link z maila (ważny 24 h) → API potwierdza adres → przekierowanie na `callbackURL`. Przy błędzie: `callbackURL?error=TOKEN_EXPIRED` albo `?error=INVALID_TOKEN` — pokaż „Link wygasł, wyślij ponownie”.
 3. Logowanie przed potwierdzeniem → `403 EMAIL_NOT_VERIFIED`. Przycisk „Wyślij ponownie”: `POST /api/auth/send-verification-email` `{email, callbackURL}` → `{status: true}`.
 4. Po potwierdzeniu użytkownik loguje się normalnie (`sign-in/email` → token). API ustawia też ciasteczko sesji dla swojej domeny, ale strona i aplikacje używają tokenu, więc tego ciasteczka nie wykorzystują.
 
 **Reset hasła**
-1. „Nie pamiętam hasła”: `POST /api/auth/request-password-reset` `{email, redirectTo: "https://mobilens.me/reset-password"}` → zawsze `{status: true, message}` (także gdy konta nie ma — nie da się sprawdzić, czy adres jest zarejestrowany).
+1. „Nie pamiętam hasła”: `POST /api/auth/request-password-reset` `{email, redirectTo: "https://mobilens.tech/reset-password"}` → zawsze `{status: true, message}` (także gdy konta nie ma — nie da się sprawdzić, czy adres jest zarejestrowany).
 2. Link z maila (ważny 1 h, jednorazowy) → przekierowanie na `redirectTo?token=XYZ`; przy złym/wygasłym linku `redirectTo?error=INVALID_TOKEN`.
 3. Strona `/reset-password` czyta `token` z adresu i wysyła `POST /api/auth/reset-password` `{newPassword, token}` → `{status: true}`. Błędy: `INVALID_TOKEN` (400), `PASSWORD_TOO_WEAK` (400). Potem zwykłe logowanie.
 - Zmiana znanego hasła (zalogowany): `POST /api/auth/change-password` `{currentPassword, newPassword, revokeOtherSessions?}`.
 
 **Zmiana adresu e-mail (zalogowany)**
-- `POST /api/auth/change-email` `{newEmail, callbackURL: "https://mobilens.me/account"}`. Mail z potwierdzeniem idzie na **obecny** adres; adres zmienia się po kliknięciu linku (przekierowanie na `callbackURL`).
+- `POST /api/auth/change-email` `{newEmail, callbackURL: "https://mobilens.tech/account"}`. Mail z potwierdzeniem idzie na **obecny** adres; adres zmienia się po kliknięciu linku (przekierowanie na `callbackURL`).
 
-**Aplikacje mobilne** — linki z maili otwierają się w przeglądarce na stronie `mobilens.me` (formularz resetu, komunikat po weryfikacji); aplikacja nie musi obsługiwać tokenów z maili. Wystarczy: przycisk „Nie pamiętam hasła” (`request-password-reset` z `redirectTo` na stronę), obsługa `EMAIL_NOT_VERIFIED` z „Wyślij ponownie” i `callbackURL` na stronę przy rejestracji. (Otwieranie linków w aplikacji — App Links / Universal Links — nie jest skonfigurowane.)
+**Aplikacje mobilne** — linki z maili otwierają się w przeglądarce na stronie `mobilens.tech` (formularz resetu, komunikat po weryfikacji); aplikacja nie musi obsługiwać tokenów z maili. Wystarczy: przycisk „Nie pamiętam hasła” (`request-password-reset` z `redirectTo` na stronę), obsługa `EMAIL_NOT_VERIFIED` z „Wyślij ponownie” i `callbackURL` na stronę przy rejestracji. (Otwieranie linków w aplikacji — App Links / Universal Links — nie jest skonfigurowane.)
 
 **Strona na GitHub Pages** — routing `BrowserRouter` wymaga `404.html` (kopia `index.html`, np. `"build": "vite build && cp dist/index.html dist/404.html"`), inaczej przekierowanie na `/login` albo `/reset-password` daje 404 GitHuba.
 
@@ -412,7 +410,7 @@ Maile wysyła serwer (Resend, nadawca `Mobilens <no-reply@mobilens.me>`), treś�
 - Aparaty: `sensorModel`, `videoModes` edytowalne przez moderatora (PATCH), limit `fpsMax` 2000, `ois`/`afZones` mogą być `null`.
 - Zdjęcia w galerii i `/upload/photos/mine`: `exifFocalLength`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (1–100 albo `null`; ekwiwalent 35 mm klatki = ogniskowa × crop × zoom).
 - Liczby bez szumu float32 (6 cyfr znaczących; 2.4000000953 → 2.4).
-- Wejście przeglądarką na domenę API poza `/api` (np. `https://mobilens.duckdns.org/account`) → `302` na `https://mobilens.me/account`.
+- Wejście przeglądarką na domenę API poza `/api` (np. `https://api.mobilens.tech/account`) → `302` na `https://mobilens.tech/account`.
 
 
 ## 16. Rozmiar matrycy: wartość podana vs przybliżenie (08.11.2026)
@@ -531,11 +529,11 @@ Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpoi
 - Usunięte (→ `404`): `POST /api/upload/video/upload`, `GET /api/smartphones/:id/videos`, `PATCH /api/admin/media/videos/:id` i `…/metadata`.
 - `POST /api/upload/review-media/upload` przyjmuje tylko obrazy (JPEG, PNG, WebP, GIF, HEIC, AVIF, maks. 60 MB); film → `400 UNSUPPORTED_MEDIA_TYPE`. `type` w odpowiedzi to zawsze `"photo"`.
 - `mediaItems` z `type: "video"` albo kluczem filmu → `400 INVALID_MEDIA`.
-- `GET /api/admin/media/pending` nadal ma `videos: []`, a `DELETE /api/cameras/:id` nadal `deletedVideos`, dopóki panel WWW je czyta.
+- `GET /api/admin/media/pending` nadal ma `videos: []`, a `DELETE /api/cameras/:id` nadal `deletedVideos` (zawsze 0), dopóki panel WWW je czyta.
 
 **Obrazy**
 - Plik maks. 60 MB (całe żądanie 61 MB) → `413 FILE_TOO_LARGE`.
-- `thumbUrl` i `mediumUrl` są `null` dla HEIC i AVIF (poza zdjęciami telefonów) oraz dla bardzo dużych obrazów GIF, bezstratnych lub animowanych WebP, progresywnych JPEG i PNG z przeplotem. Zasada bez zmian: `null` → następny większy.
+- ~~`thumbUrl` i `mediumUrl` są `null` dla HEIC i bardzo dużych obrazów.~~ (zmienione w sekcji 20)
 - Obraz wysłany do recenzji, ale niezapisany w niej przez 7 dni, jest usuwany. Użycie go później → `409 UPLOAD_NOT_FOUND`: wyślij go ponownie (ważne dla szkiców trzymanych w aplikacji).
 - Podpisane linki nadal obsługują `Range` (np. odczyt samego EXIF z początku pliku).
 
@@ -565,7 +563,6 @@ Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpoi
 - Treść żądania poza `/api/upload`: maks. 1 MB → `413 BODY_TOO_LARGE`.
 - `q` w katalogu: maks. 100 znaków, id marki maks. 64 → `400 INVALID_FILTER` (`field: "q"` / `"brand_id"`). **Ustawcie w polu wyszukiwania limit 100 znaków.** Najwyżej 10 elementów `cameras[]`, licząc puste.
 - Recenzja: `title` maks. 256, `contentMarkdown` maks. 200 000 znaków → `400 INVALID_FIELD` + `field`.
-- Mało miejsca na serwerze: wysyłanie plików → `503 UPLOADS_PAUSED`. Pokaż „Wysyłanie zdjęć jest chwilowo wstrzymane” i pozwól spróbować później.
 
 **Zgłaszanie treści**
 - `POST /api/reports` (zalogowany) → `201 {id, status: "open"}`:
@@ -621,3 +618,21 @@ Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpoi
 - Najwyżej 3 maile z resetem i 3 z potwierdzeniem na godzinę na jeden adres. Odpowiedź jest wtedy taka sama jak zwykle, więc w interfejsie warto dodać „Nie ma maila? Sprawdź spam albo spróbuj za godzinę”.
 - Każde `429` z `/api/auth/*` ma teraz `code: "RATE_LIMITED"` i `Retry-After`.
 - Link z maila potwierdzającego może wrócić z `?error=USER_BANNED`.
+
+## 20. Przejście na Cloudflare
+
+**Adresy**
+- API: `https://api.mobilens.tech`, zdjęcia: `https://api.mobilens.tech/media/...`, strona: `https://mobilens.tech`. W dniu przełączenia **stary adres `mobilelens.duckdns.org` przestaje działać**, bez przekierowania, więc wersje aplikacji ze starym adresem też. Adresy zapisane w treści recenzji, komentarzy i powiadomień zostały zamienione.
+- Konta, hasła i sesje zostają: token sprzed przełączenia działa pod nowym adresem.
+- Linki aplikacji (telefon, porównanie, recenzja) mają używać domeny strony, nie API.
+
+**Miniatury**
+- `thumbUrl`, `mediumUrl`, `imageThumbUrl` i `imageMediumUrl` są podane dla każdego JPEG, PNG, WebP, GIF i HEIC, od razu po wysłaniu. Dopóki miniatura nie powstanie (zwykle kilka sekund) albo gdy nie może powstać (plik ponad 20 MB lub 100 megapikseli), **pod tym adresem jest oryginał**: może być duży i mieć inny typ niż WebP. Czytaj typ z `Content-Type`, nie z końcówki adresu.
+- Oryginał HEIC pod adresem miniatury otworzy się na iOS, ale nie w każdej przeglądarce i nie na każdym Androidzie: obsłużcie błąd wczytania obrazu.
+- `null` jest już tylko dla zdjęć AVIF użytkowników. Zasada bez zmian: `null` → następny większy.
+- Zdjęcie telefonu i logo marki (moderator): JPEG, PNG, WebP albo GIF. AVIF → `400 UNSUPPORTED_MEDIA_TYPE`.
+
+**Błędy i limity**
+- Nowy kod `503 BUSY` z `Retry-After: 1`: kilka osób zmieniało to samo naraz i nic nie zostało zapisane. Można ponowić to samo żądanie.
+- `503 UPLOADS_PAUSED` już nie występuje.
+- Limity na minutę są przybliżone, a ich `Retry-After` to zawsze 60. Limity dobowe, logowania i maili są dokładne, jak dotąd.

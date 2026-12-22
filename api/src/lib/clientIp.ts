@@ -1,8 +1,8 @@
 import { BlockList, isIP } from "node:net";
 import type { Context } from "hono";
 
-// Adresy sieci wewnętrznej: jeśli taki przychodzi od Caddy, to Docker ukrył prawdziwy adres i wszyscy
-// wyglądaliby jak jedna osoba. Lepiej wtedy nie limitować po adresie niż zablokować wszystkich naraz.
+// Adresy sieci wewnętrznej (praca lokalna, pośrednik): wszyscy wyglądaliby jak jedna osoba.
+// Lepiej wtedy nie limitować po adresie niż zablokować wszystkich naraz.
 const internal = new BlockList();
 internal.addSubnet("10.0.0.0", 8, "ipv4");
 internal.addSubnet("172.16.0.0", 12, "ipv4");
@@ -47,17 +47,17 @@ export function normalizeIp(raw: string): string | null {
 let warned = false;
 
 /**
- * Adres klienta z nagłówka X-Real-IP, który zawsze nadpisuje Caddy (infra/Caddyfile) - klient nie może go podrobić.
+ * Adres klienta z nagłówka CF-Connecting-IP, który zawsze ustawia Cloudflare - klient nie może go podrobić.
  * Jedyne miejsce, które czyta adres z nagłówków. null = nieznany (brak nagłówka albo adres sieci wewnętrznej).
  */
 export function clientIp(c: Context<any, any, any>): string | null {
-  const raw = c.req.header("x-real-ip");
+  const raw = c.req.header("cf-connecting-ip");
   const ip = raw ? normalizeIp(raw) : null;
   const usable = ip !== null && !internal.check(ip.replace("/64", ""), ip.includes(":") ? "ipv6" : "ipv4");
   if (usable) return ip;
   if (!warned && process.env["NODE_ENV"] === "production") {
     warned = true;
-    console.warn(`[limits] no usable client address (X-Real-IP: ${raw ?? "missing"}) - limits per address are not applied to such requests. Check the Caddyfile and Docker networking.`);
+    console.warn(`[limits] no usable client address (CF-Connecting-IP: ${raw ?? "missing"}) - limits per address are not applied to such requests.`);
   }
   return null;
 }

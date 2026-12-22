@@ -1,200 +1,99 @@
 # Wdrożenie i utrzymanie
 
-Polecenia działają na serwerze, w `/opt/mobilens/infra`, chyba że napisano inaczej. Wykonuj je po jednym i czytaj wynik.
-Jeśli Docker wymaga `sudo`, dodaj je także przed `sh`.
+API działa na Cloudflare: Worker `mobilens-api`, baza D1, zdjęcia w R2, miniatury z Cloudflare Images, poczta z Email Service.
+Polecenia uruchamiaj w katalogu `api`, na komputerze z Node 22, w **Git Bash** (PowerShell psuje cudzysłowy w JSON).
 
-- [Zmiana nazwy](#zmiana-nazwy)
-- [To wdrożenie](#to-wdrożenie)
-- [Usunięcie filmów](#usunięcie-filmów)
-- [Powrót do poprzedniej wersji](#powrót-do-poprzedniej-wersji)
-- [Przełączniki na później](#przełączniki-na-później)
-- [Kopie zapasowe](#kopie-zapasowe)
-- [Alarmy](#alarmy)
-- [Własne adresy](#własne-adresy)
+- [Pierwsza konfiguracja](#pierwsza-konfiguracja)
+- [Zwykłe wdrożenie](#zwykłe-wdrożenie)
+- [Przeniesienie danych z VPS](#przeniesienie-danych-z-vps)
+- [Dzień przełączenia](#dzień-przełączenia)
+- [Powrót](#powrót)
+- [Sprawdzenie](#sprawdzenie)
+- [Przełączniki](#przełączniki)
+- [Kopie i odtwarzanie](#kopie-i-odtwarzanie)
+- [Logi i alarmy](#logi-i-alarmy)
+- [Porządki po przeniesieniu](#porządki-po-przeniesieniu)
 
-## Zmiana nazwy
+Instrukcja starego serwera: `git show vps-last:DEPLOY.md`. Do końca przenosin **nie rób na nim `git pull`**: ta wersja tam nie działa.
 
-To wdrożenie zmienia też adresy z `mobilelens` na `mobilens`. Migracja `0010_mobilens_hosts` zamienia je w treści recenzji,
-komentarzy, powiadomień i w adresach zdjęć telefonów, więc **nowe adresy muszą działać, zanim uruchomisz krok 5**. Bez tego
-przestaną się otwierać zdjęcia w recenzjach.
+## Pierwsza konfiguracja
 
-**Zanim zaczniesz:**
+W panelu Cloudflare, na koncie z domeną `mobilens.tech`:
 
-```bash
-nslookup mobilens.duckdns.org       # adres tego serwera, taki sam jak dla mobilelens.duckdns.org
-nslookup mobilens.me                # adres hostingu strony
-```
+- [ ] **Workers Paid** (5 USD miesięcznie). Plan darmowy daje za mało czasu procesora na sprawdzanie haseł.
+- [ ] **R2**: włącz.
+- [ ] **Email Sending**: dodaj domenę `mobilens.tech` i poczekaj, aż będzie zweryfikowana. Nowe konto ma niski dzienny limit
+  maili, więc zrób to na początku.
 
-- [ ] Oba polecenia pokazują adres. Jeśli nie, najpierw załóż te nazwy; do tego czasu nie wdrażaj tej wersji.
-- [ ] Stare nazwy zostają w DNS. Zainstalowane aplikacje znają tylko `mobilelens.duckdns.org`, dlatego Caddy obsługuje oba adresy.
-- [ ] Strona działa pod `https://mobilens.me`, a stara przekierowuje na nową.
-- [ ] Dostawca poczty pozwala wysyłać z domeny `mobilens.me`. Do tego czasu zostaw w `MAIL_FROM` stary adres.
-
-**W kroku 3** zmień w `.env`: `API_BASE_URL`, `PUBLIC_MEDIA_URL`, `FRONTEND_URL` i `MAIL_FROM` na nowe adresy, a do
-`ALLOWED_ORIGINS` **dopisz** nowy adres strony i zostaw stary. Wartości są w `env.example`.
-
-**Katalog na serwerze.** Polecenia niżej używają `/opt/mobilens`. Jeśli repozytorium leży jeszcze w `/opt/mobilelens`, przenieś
-je zaraz po kroku 2 i nie rób przerwy przed krokiem 4: Caddy widzi swój plik pod starą ścieżką i bez odtworzenia kontenera nie
-wstałby po restarcie serwera. Do tego czasu zamieniaj w poleceniach `/opt/mobilens` na `/opt/mobilelens`.
+Potem:
 
 ```bash
-sudo mv /opt/mobilelens /opt/mobilens
-crontab -e                           # popraw ścieżki w istniejących liniach
+npm ci
+npx cf auth login
+npx cf auth whoami                                             # numer konta -> ACCOUNT_ID
+npx cf d1 create --name mobilens-staging --jurisdiction eu     # "uuid" -> DATABASE_ID.staging
+npx cf d1 create --name mobilens --jurisdiction eu             # "uuid" -> DATABASE_ID.production
 ```
 
-Baza i zdjęcia są w wolumenach Dockera o nazwach od katalogu `infra`, więc zostają na miejscu.
+Wpisz numery w `cloudflare.config.ts` i zapisz je w repozytorium (to nie są sekrety). Jurysdykcji nie da się zmienić później.
 
-## To wdrożenie
-
-Kolejność jest ważna: **najpierw kopie, potem Caddy, na końcu API**. API rozpoznaje klientów po nagłówku `X-Real-IP`, który
-dodaje Caddy, więc nowy Caddyfile musi działać wcześniej.
-
-### 1. Przygotowanie
-
-Na GitHubie testy dla wdrażanego commita muszą być zielone. Na serwerze:
+**Magazyn plików.** Dla staging powtórz to samo z `S=-staging`:
 
 ```bash
-cd /opt/mobilens
-git status --short          # linie z "M" lub "D" = ktoś zmieniał pliki na serwerze: zapisz "git diff" i wyjaśnij to przed dalszymi krokami
-git rev-parse HEAD          # zapisz: numer poprzedniej wersji
-df -h /                     # poniżej 5 GB wolnego API wstrzymuje wysyłanie zdjęć (MIN_FREE_DISK_GB)
-git pull --ff-only          # niczego jeszcze nie uruchamia
+S=
+npx cf r2 buckets create --name mobilens-media$S --cf-r2-jurisdiction eu
+npx cf r2 buckets create --name mobilens-backups$S --cf-r2-jurisdiction eu
+npx cf r2 buckets lifecycle replace mobilens-media$S --cf-r2-jurisdiction eu --rules '[
+  {"id":"tmp","enabled":true,"conditions":{"prefix":"tmp/"},
+   "deleteObjectsTransition":{"condition":{"type":"Age","maxAge":86400}},
+   "abortMultipartUploadsTransition":{"condition":{"type":"Age","maxAge":86400}}},
+  {"id":"trash","enabled":true,"conditions":{"prefix":"trash/"},
+   "deleteObjectsTransition":{"condition":{"type":"Age","maxAge":2419200}}}]'
+npx cf r2 buckets lifecycle replace mobilens-backups$S --cf-r2-jurisdiction eu --rules '[
+  {"id":"old","enabled":true,"conditions":{"prefix":""},
+   "deleteObjectsTransition":{"condition":{"type":"Age","maxAge":2419200}}}]'
 ```
 
-### 2. Kopie zapasowe
+Nie włączaj publicznego dostępu do bucketów. O tym, kto widzi zdjęcie, decyduje API.
+
+**Sekrety.** Utwórz `api/secrets.production.json` (git go pomija) i osobny `secrets.staging.json`:
+
+```json
+{ "BETTER_AUTH_SECRET": "…", "D1_REST_API_TOKEN": "…" }
+```
+
+- `BETTER_AUTH_SECRET` na produkcji: **ta sama wartość co w `.env` na VPS**. Inna wyloguje wszystkich. Na staging: `openssl rand -hex 32`.
+- `D1_REST_API_TOKEN`: token API z uprawnieniem *D1: Edit* tylko dla tego konta. Służy do nocnych kopii bazy.
+
+Podaje się je raz, przy pierwszym wdrożeniu; następne je zachowują:
 
 ```bash
-sh /opt/mobilens/backup.sh
-sh /opt/mobilens/backup-media.sh
+npx cf d1 migrations apply <DATABASE_ID.staging> --dir drizzle
+npm run deploy:staging -- --secrets-file secrets.staging.json
 ```
 
-Oba muszą się skończyć linią `Kopia …` i bez `BŁĄD`. Skopiuj powstałe pliki z `/opt/mobilens/backups` na inny komputer (`scp`), chyba że
-działają już [kopie poza serwerem](#kopie-zapasowe).
+Potem przenieś sekrety do menedżera haseł i usuń oba pliki.
 
-Gdy na dysku nie ma miejsca na archiwum zdjęć, zapisz je od razu na innym komputerze. W **Git Bash**, na Linuksie albo macOS, nie
-w PowerShellu, który psuje pliki binarne zapisywane przez `>`:
+## Zwykłe wdrożenie
+
+Testy na GitHubie dla wdrażanego commita muszą być zielone. Najpierw staging, potem to samo z `production`:
 
 ```bash
-ssh SERWER 'docker compose -f /opt/mobilens/infra/docker-compose.yml exec -T api tar cf - -C /app/storage files private' > media.tar
-tar tf media.tar > /dev/null && echo OK      # musi być OK
+npx cf d1 migrations apply <DATABASE_ID.staging> --dir drizzle      # tylko gdy są nowe pliki w drizzle/
+npm run deploy:staging
 ```
 
-### 3. Ustawienia
+Migracja działa, zanim wystartuje nowy kod, więc stary musi umieć na niej pracować: najpierw dodajemy, usuwamy w następnym
+wdrożeniu. Poprzednią wersję kodu przywraca się w panelu (Worker → Deployments → Rollback); bazy to nie cofa.
 
-Porównaj `/opt/mobilens/.env` z `env.example`. Dla tego wdrożenia:
+## Przeniesienie danych z VPS
 
-- `NEW_NOTIFICATION_TYPES` i `REQUIRE_IMAGE_SOURCE`: brak albo `false`.
-- `SMTP_*`, `MAIL_FROM`: ustawione. Bez nich maile trafiają tylko do logu.
-- Nowe adresy: [Zmiana nazwy](#zmiana-nazwy).
-- `EMAIL_VERIFICATION=true`, gdy SMTP działa. Jeśli dopiero to włączasz, konta z niepotwierdzonym adresem będą musiały
-  go potwierdzić przed następnym logowaniem. Ile ich jest:
+Zrób całość najpierw na **staging**, z prawdziwymi danymi, a w [dzień przełączenia](#dzień-przełączenia) drugi raz na produkcji.
+Dane użytkowników trafiają przy tym na Twój komputer: katalog `przenosiny` trzymaj poza repozytorium i usuń na końcu.
 
-  ```bash
-  docker compose exec -T api sqlite3 /app/data/db.sqlite "SELECT email_verified, count(*) FROM user GROUP BY email_verified;"
-  ```
+### Filmy
 
-### 4. Caddy
-
-```bash
-cd /opt/mobilens/infra
-docker compose exec -T caddy caddy version          # 2.7 lub nowszy; starszy: docker compose pull caddy
-docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
-```
-
-Dalej tylko, gdy na końcu jest `Valid configuration`.
-
-```bash
-docker compose up -d --no-deps --force-recreate caddy
-docker compose exec -T caddy grep "header_up X-Real-IP" /etc/caddy/Caddyfile
-```
-
-Ostatnie polecenie musi pokazać linię `header_up`: kontener widzi wtedy nowy plik. Otwórz stronę i jedno zdjęcie.
-
-Dlaczego nie `caddy reload`: do kontenera podłączony jest pojedynczy plik, a `git pull` zapisuje nowy plik w miejsce starego.
-Działający kontener nadal widzi stary, więc `reload` wczytałby poprzednią wersję. Nowy plik podłącza dopiero ponowne
-uruchomienie kontenera. `restart` też by to zrobił, ale nie wziąłby zmian z `docker-compose.yml` (rozmiar logów).
-`--no-deps` pilnuje, żeby Compose nie ruszył przy tym API.
-
-**Adresy klientów.** Limity liczą się na adres, więc jeszcze przed krokiem 5 sprawdź, czy Caddy widzi prawdziwe:
-
-1. Wejdź telefonem na `https://mobilens.duckdns.org/api/brands` przez Wi-Fi i od razu sprawdź połączenia, które widzi Caddy:
-
-   ```bash
-   docker compose exec -T caddy netstat -tn | grep ":443 "
-   ```
-
-   W przedostatniej kolumnie ma być publiczny adres telefonu (na telefonie pokaże go np. `ifconfig.me`).
-2. Wyłącz Wi-Fi i powtórz: adres ma być inny.
-
-Jeśli jest inaczej, najpierw zajrzyj do tabeli w [kroku 6](#6-adresy-klientów).
-
-### 5. API
-
-```bash
-docker compose build        # stara wersja cały czas działa
-docker compose up -d        # migracja, potem wymiana API; przerwa zwykle krótsza niż minuta
-docker compose ps -a        # migrate: Exited (0), api: healthy
-docker compose logs --tail 50 api
-```
-
-Jeśli `migrate` skończy się błędem, nowe API nie wystartuje: przeczytaj `docker compose logs migrate`.
-
-Docker czeka do 30 sekund, aż poprzednie API się zatrzyma. W tym czasie kończą się trwające żądania.
-Nowy kontener zaczyna z pustym logiem, starego już nie będzie.
-
-### 6. Adresy klientów
-
-Sprawdź, czy API dostaje adresy, które w kroku 4 widział Caddy:
-
-```bash
-docker compose logs api | grep "no usable client address"
-```
-
-Brak wyniku oznacza, że tak. Taki wpis pojawia się raz po starcie, gdy adresu nie ma albo jest wewnętrzny (`172.…`,
-`192.168.…`). Wywołasz go też sam, pytając `/api/…` z tego serwera.
-
-Co zrobić, gdy adresy się nie zgadzają:
-
-| Objaw | Znaczenie | Co zrobić |
-|---|---|---|
-| `X-Real-IP: missing` | Caddy działa ze starym plikiem | Powtórz krok 4 |
-| Wszyscy mają adres `172.…` | Docker zasłania adresy swoim własnym | Limity na adres nie działają wtedy poprawnie, także przy logowaniu. Napraw sieć Dockera |
-| Tylko część osób ma `172.…` | To osoby łączące się przez IPv6 | Patrz niżej |
-| Wszyscy mają ten sam adres publiczny | Przed serwerem stoi pośrednik | Ustaw `ADDRESS_LIMITS=false` w `.env`, wykonaj `docker compose up -d --no-deps api` i ustaw `trusted_proxies` w Caddyfile |
-
-**IPv6.** Sieć Dockera ma domyślnie tylko IPv4 i połączenia IPv6 przekazuje dalej ze swojego adresu. Dopóki domena nie ma
-rekordu AAAA (`nslookup -type=AAAA mobilens.duckdns.org`), wszyscy łączą się przez IPv4 i nie ma tego problemu. Przed
-dodaniem rekordu AAAA dopisz w `docker-compose.yml`, w `networks: internal:`, linię `enable_ipv6: true` (Docker 27 lub nowszy),
-utwórz sieć od nowa (`docker compose down`, potem `docker compose up -d`; **bez `-v`**, bo to usuwa dane) i powtórz sprawdzenie.
-
-### 7. Sprawdzenie
-
-- [ ] `https://mobilens.duckdns.org/health` i `https://mobilelens.duckdns.org/health` odpowiadają `"status":"ok"`.
-- [ ] Zdjęcie w starej recenzji otwiera się na stronie i w już zainstalowanej aplikacji.
-- [ ] Strona, aplikacja Android i iOS: lista telefonów, filtry, strona telefonu, zdjęcia.
-- [ ] Logowanie, a z nowego konta: mail z potwierdzeniem i mail z resetem hasła dochodzą.
-- [ ] Wysłanie dużego zdjęcia (ok. 50 MB) i recenzji ze zdjęciem.
-- [ ] Panel administratora: zakładka mediów i liczniki kolejek.
-- [ ] Adresy w logach nie mają parametrów. Oba wyniki powinny być zerem:
-
-  ```bash
-  docker compose logs api | grep -c "sig="
-  docker compose logs caddy | grep -c "sig="
-  ```
-
-- [ ] Przez pierwsze dni sprawdzaj, czy limity nie trafiają w zwykłych użytkowników (wartości są w `api/src/lib/limits.ts`):
-
-  ```bash
-  docker compose logs api | grep "\[limits\]"
-  ```
-
-- [ ] Ustaw crona, [kopie poza serwerem](#kopie-zapasowe) i [alarmy](#alarmy).
-
-## Usunięcie filmów
-
-Dotyczy filmów wgranych przez użytkowników. Tryby wideo aparatów (`camera_video_mode`) zostają.
-
-**Przed wdrożeniem** policz, co jest w bazie:
+Nowa wersja nie obsługuje filmów, a `prepare` zatrzyma się, jeśli jakieś są. Policz je na serwerze:
 
 ```bash
 docker compose exec -T api sqlite3 /app/data/db.sqlite \
@@ -203,228 +102,185 @@ docker compose exec -T api sqlite3 /app/data/db.sqlite \
    SELECT 'link in text', id, status FROM review WHERE content_markdown LIKE '%.mp4%' OR content_markdown LIKE '%.mov%' OR content_markdown LIKE '%.webm%';"
 ```
 
-Jeśli jest coś poza wierszami `deleted`, najpierw ustalcie w zespole, czy uprzedzić autorów. Zapisz wynik `link in text`.
+Jeśli jest coś poza wierszami `deleted`, ustalcie w zespole, czy uprzedzić autorów. Potem dodaj w kroku 3 na końcu
+`prepare` parametr `--drop-videos`: przeniesione dane będą bez filmów, a oryginał się nie zmieni.
+Recenzje z `link in text` popraw ręcznie po przeniesieniu.
 
-**Po wdrożeniu** (krok 5), gdy nowe filmy nie mogą już dojść, i po udanych kopiach z kroku 2:
+### 1. Skopiuj dane z serwera
 
-1. Wypisz pliki i **przeczytaj listę**. Mają na niej być tylko filmy:
-
-   ```bash
-   docker compose exec -T api find /app/storage/files /app/storage/private -type f \
-     \( -path '*/videos/*' -o -name '*.mp4' -o -name '*.mov' -o -name '*.webm' \)
-   ```
-
-2. Usuń te same pliki:
-
-   ```bash
-   docker compose exec -T api find /app/storage/files /app/storage/private -type f \
-     \( -path '*/videos/*' -o -name '*.mp4' -o -name '*.mov' -o -name '*.webm' \) -delete
-   ```
-
-3. Usuń wiersze:
-
-   ```bash
-   docker compose exec -T api sqlite3 -cmd ".timeout 5000" /app/data/db.sqlite \
-     "BEGIN; DELETE FROM review_media WHERE type = 'video'; DELETE FROM video; COMMIT;"
-   ```
-
-4. Powtórz liczenie: `video` i `review` nie mogą nic pokazać. Recenzje z `link in text` popraw ręcznie.
-
-**Drugie wdrożenie** to osobna zmiana, która usuwa tabelę `video`. Jest gotowa w `deploy-2-drop-video.patch`
-(`git apply deploy-2-drop-video.patch`, testy, commit bez pliku `.patch`). Nie łącz jej z tym wdrożeniem: migracja działa przed startem
-nowego API, a poprzednia wersja nie działałaby bez tej tabeli. Najpierw muszą być wykonane punkty 1-4 i kilka dni spokojnej pracy.
-
-W kopiach zapasowych filmy zostają jeszcze 28 dni ([dlaczego](#jak-długo-trzymamy-kopie)). Archiwa skopiowane ręcznie na inny
-komputer trzeba usunąć samemu.
-
-## Powrót do poprzedniej wersji
-
-Migracje z tego wdrożenia dodają tabele, kolumny i indeksy oraz zamieniają adresy w treściach ([Zmiana nazwy](#zmiana-nazwy)).
-Poprzednie API działa na nowej bazie, więc bazy nie trzeba cofać, a nowsze dane zostają. Zamienione adresy zostają nowe i działają,
-bo Caddy nadal obsługuje obie nazwy.
+Na serwerze sprawdź `du -sh` obu katalogów zdjęć: tyle miejsca potrzebujesz na komputerze. Potem na komputerze (`SERWER` = adres
+w `ssh`; jeśli repozytorium leży jeszcze w `/opt/mobilelens`, popraw ścieżki):
 
 ```bash
-cd /opt/mobilens
-git restore --source=NUMER_POPRZEDNIEJ_WERSJI --staged --worktree -- api
-cd infra
-docker compose build api
-docker compose up -d --no-deps api
+mkdir -p ~/przenosiny/storage && cd ~/przenosiny
+ssh SERWER 'sh /opt/mobilens/backup.sh'                                     # musi wypisać "Kopia bazy: …"
+scp SERWER:/opt/mobilens/backups/db-RRRR-MM-DD.sqlite db.sqlite
+ssh SERWER 'docker compose -f /opt/mobilens/infra/docker-compose.yml exec -T api tar cf - -C /app/storage files private' | tar xf - -C storage
 ```
 
-Cofa się tylko katalog `api`: Caddyfile, `docker-compose.yml` i skrypty kopii pasują do obu wersji. `--no-deps` pomija migrację
-i nie rusza Caddy. Przed następnym `git pull` przywróć katalog: `git restore --staged --worktree -- api` (w `/opt/mobilens`).
+### 2. Doprowadź kopię do ostatniej wersji z VPS
 
-Tak samo można wrócić po usunięciu filmów, ale nie po drugim wdrożeniu, tym bez tabeli `video`. Bazę z kopii przywracaj tylko
-wtedy, gdy jest uszkodzona: tracisz wszystko, co zapisano od jej zrobienia ([jak](#odtworzenie)).
+Stara wersja uzupełnia przy starcie brakujące dane i miniatury, także dużych zdjęć, których Cloudflare Images nie przyjmie.
 
-## Przełączniki na później
+```bash
+git -C <repozytorium> archive vps-last api | tar x
+cd api && npm ci
+export DATABASE_PATH=~/przenosiny/db.sqlite STORAGE_DIR=~/przenosiny/storage BETTER_AUTH_SECRET=lokalny PORT=3900
+npm run migrate
+npx tsx src/index.ts                  # poczekaj na wpis "[variants] backfill: …" i zatrzymaj (Ctrl+C)
+cd .. && unset DATABASE_PATH STORAGE_DIR BETTER_AUTH_SECRET PORT
+```
 
-Zmień w `/opt/mobilens/.env`, potem `docker compose up -d --no-deps api`. Samo `restart` nie wczytuje `.env`.
+Nie ustawiaj tu `SMTP_*`.
 
-| Zmienna | Włącz (`true`), gdy |
+### 3. Przygotuj i wczytaj bazę
+
+```bash
+(cd storage && find files private -type f) > pliki.txt
+cd <repozytorium>/api
+npm run data -- prepare ~/przenosiny/db.sqlite ~/przenosiny/pliki.txt ~/przenosiny/gotowa.sqlite
+npm run data -- sql ~/przenosiny/gotowa.sqlite ~/przenosiny/dane.sql
+```
+
+`prepare` wypisuje brakujące pliki. Wyjaśnij każdy: takie zdjęcie nie otworzy się też po przeniesieniu.
+
+Baza D1 musi być pusta, po samych migracjach. `import` wczytuje wszystko albo nic. Token to ten sam rodzaj co `D1_REST_API_TOKEN`:
+
+```bash
+export CLOUDFLARE_ACCOUNT_ID=…
+read -rs CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN      # wklej token i naciśnij Enter
+npx cf d1 migrations apply <DATABASE_ID> --dir drizzle
+npm run data -- import <DATABASE_ID> ~/przenosiny/dane.sql
+npm run data -- export <DATABASE_ID> ~/przenosiny/zrzut.sql
+npm run data -- compare ~/przenosiny/gotowa.sqlite ~/przenosiny/zrzut.sql      # musi być "Takie same dane"
+```
+
+Porównaj, zanim ktokolwiek użyje nowego API. Żeby zacząć od nowa, utwórz nową bazę i wpisz jej numer w konfiguracji.
+
+### 4. Skopiuj zdjęcia
+
+Potrzebny jest [rclone](https://rclone.org/downloads/) i token R2 (panel → R2 → *Manage API tokens*, *Object Read & Write* tylko dla
+tego bucketu). Raz ustaw połączenie `r2` przez `rclone config`: typ `s3`, dostawca `Cloudflare`, endpoint
+`https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com` (**z `.eu`**), `no_check_bucket = true`.
+
+```bash
+cd ~/przenosiny/storage
+SKIP='--exclude *.tmp --exclude *.mp4 --exclude *.mov --exclude *.webm --exclude videos/**'
+for d in files private; do rclone copy $d r2:mobilens-media $SKIP --progress; done       # staging: mobilens-media-staging
+for d in files private; do rclone check $d r2:mobilens-media $SKIP --one-way; done       # musi być "0 differences found"
+```
+
+## Dzień przełączenia
+
+Zainstalowane aplikacje znają tylko stary adres i **przestaną działać**, dopóki użytkownicy ich nie zaktualizują.
+
+**Wcześniej:**
+
+- [ ] Staging przeszedł całe [Sprawdzenie](#sprawdzenie) na prawdziwych danych, a testowy mail doszedł.
+- [ ] `EMAIL_VERIFICATION` w `cloudflare.config.ts` ma wartość `"true"`. Bez działającej poczty nikt nowy się nie zaloguje.
+- [ ] Gotowe do wydania: strona, Android i iOS z adresem `api.mobilens.tech`. Aplikacje mogą czekać w sklepach zatwierdzone, ale nieopublikowane.
+- [ ] Zdjęcia skopiowane do `mobilens-media` (krok 4). Drugi raz pójdą tylko nowe.
+- [ ] Użytkownicy wiedzą o przerwie.
+
+**Tego dnia:**
+
+1. Zamknij stare API. Kontener `api` zostaje włączony, żeby dało się z niego skopiować dane:
+
+   ```bash
+   cd /opt/mobilens/infra && docker compose stop caddy
+   ```
+
+2. Po minucie powtórz kroki 1-4 z produkcyjną bazą i bucketem. `compare` i `rclone check` muszą się zgadzać.
+3. `docker compose stop api`. Od teraz stary serwer niczego nie zmienia.
+4. `npm run deploy:production -- --secrets-file secrets.production.json`. To polecenie zakłada też adres `api.mobilens.tech`.
+5. Wykonaj [Sprawdzenie](#sprawdzenie) na produkcji, potem opublikuj stronę i aplikacje.
+6. Usuń `~/przenosiny` i pliki z sekretami. Unieważnij token R2 i token użyty do importu, jeśli był osobny.
+
+## Powrót
+
+Serwer VPS zostaje przez **14 dni** zatrzymany, ale nieusunięty. Do uruchomienia go z powrotem wystarczy na nim:
+
+```bash
+cd /opt/mobilens/infra && docker compose start api caddy
+```
+
+**Wszystko, co użytkownicy zapisali po przełączeniu, zostanie wtedy tylko na Cloudflare.** Strona i nowe aplikacje też muszą
+wrócić do starego adresu. Dlatego drobne błędy lepiej poprawiać na Cloudflare.
+
+## Sprawdzenie
+
+- [ ] `https://api.mobilens.tech/health` odpowiada `"status":"ok"`.
+- [ ] Logowanie na konto sprzed przeniesienia. Reset hasła: mail dochodzi (sprawdź też spam), a link działa.
+- [ ] Lista telefonów, filtry, wyszukiwarka, strona telefonu i zdjęcia, także te w treści starych recenzji.
+- [ ] Wysłanie JPEG 5 MB, JPEG 40 MB i HEIC. Po chwili są miniatury; przy zdjęciu ponad 20 MB zamiast miniatury jest oryginał.
+      Pobrany JPEG nie ma współrzędnych GPS.
+- [ ] Zatwierdzone zdjęcie otwiera się bez logowania. Po ukryciu recenzji jej zdjęcia od razu dają 404.
+- [ ] Panel administratora: kolejki, scalanie dwóch testowych telefonów, blokada konta testowego.
+- [ ] Kopia bazy: panel → Workflows → `mobilens-api-backup` → *Trigger*. W `mobilens-backups` pojawia się `d1/RRRR-MM-DD.sql`.
+- [ ] Następnego dnia: w logach są przebiegi `[cron]` bez błędów, a w buckecie nowa kopia.
+
+## Przełączniki
+
+Wartości są w `cloudflare.config.ts`, z opisem. Zmiana działa po wdrożeniu.
+
+| Przełącznik | Kiedy włączyć |
 |---|---|
-| `NEW_NOTIFICATION_TYPES` | wydane wersje aplikacji Android i iOS pokazują `photo_reviewed` i `review_comment` |
-| `REQUIRE_IMAGE_SOURCE` | panel WWW wysyła źródło, autora i licencję zdjęcia telefonu |
+| `EMAIL_VERIFICATION` | gdy testowy mail naprawdę dochodzi |
+| `NEW_NOTIFICATION_TYPES` | gdy obie aplikacje i strona obsługują `photo_reviewed` i `review_comment` |
+| `REQUIRE_IMAGE_SOURCE` | gdy panel WWW wysyła źródło, autora i licencję zdjęcia telefonu |
+| `AUTO_AGGREGATION` | gdy zgłoszenia aparatów ma zatwierdzać zgodność kilku osób zamiast moderatora |
 
-## Kopie zapasowe
+Limity na minutę (`api/src/lib/limits.ts`) Cloudflare liczy osobno w każdej lokalizacji i w przybliżeniu. Limity dobowe,
+logowania i maili są w bazie i są dokładne.
 
-| | Bez `backup.env` | Z `RESTIC_REPOSITORY` w `backup.env` |
+## Kopie i odtwarzanie
+
+| Co | Gdzie | Jak długo |
 |---|---|---|
-| `backup.sh` | `backups/db-DATA.sqlite`, 14 dni | to samo i zaszyfrowana kopia poza serwerem, 28 dni |
-| `backup-media.sh` | pełne `backups/media-DATA.tar`, 28 dni | zaszyfrowana kopia poza serwerem, tylko nowe pliki, 28 dni; bez `.tar` |
+| Stan bazy z dowolnej minuty | D1 Time Travel, samo | 30 dni |
+| Zrzut bazy, co noc o 2:40 UTC | `mobilens-backups/d1/` | 28 dni |
+| Usunięte zdjęcia | `mobilens-media/trash/` | 28 dni |
 
-Kopia na tym samym dysku nie chroni przed utratą serwera, a pełne archiwa z czasem zapełnią dysk. Włącz kopie poza serwerem
-przed startem aplikacji.
+Skasowane konta, recenzje i zdjęcia znikają więc ze wszystkich kopii **po 30 dniach** (na VPS było 28; sprawdź politykę prywatności).
+Kopie leżą na tym samym koncie Cloudflare co baza. Raz w miesiącu pobierz jedną na zaszyfrowany dysk i usuń poprzednią.
 
-Obie kopie powstają jako `.partial` i dostają właściwą nazwę dopiero po sprawdzeniu. Stare kopie są usuwane tylko po udanej nowej.
-
-### Włączenie kopii poza serwerem
-
-1. Załóż prywatny bucket (Cloudflare R2, Backblaze B2 lub inny zgodny z S3) i klucz dostępu tylko do niego. **Wyłącz
-   przechowywanie starych wersji plików** (w B2: „Keep only the last version”), inaczej skasowane dane zostaną tam na zawsze.
-2. Utwórz ustawienia i hasło:
-
-   ```bash
-   cd /opt/mobilens
-   cp backup.env.example backup.env
-   chmod 600 backup.env
-   (umask 077; openssl rand -base64 32 > restic-password)
-   nano backup.env
-   ```
-
-3. Zapisz w menedżerze haseł zawartość `restic-password`, `backup.env` i `.env`. **Bez hasła kopii nie da się odczytać**,
-   a tych trzech plików w kopii nie ma.
-4. Utwórz repozytorium (tylko raz) i zrób pierwsze kopie:
-
-   ```bash
-   sh /opt/mobilens/restic.sh init
-   sh /opt/mobilens/backup.sh
-   sh /opt/mobilens/backup-media.sh
-   sh /opt/mobilens/restic.sh snapshots
-   ```
-
-5. Zrób [próbę odtworzenia](#próba-odtworzenia).
-
-`restic.sh` uruchamia restic w kontenerze z limitem 256 MB pamięci, więc na serwerze z 1 GB RAM w razie braku pamięci przerwana
-zostanie kopia, a nie API. Zdjęcia widzi tylko do odczytu.
-
-### Cron
-
-Dopisz przez `crontab -e` na koncie, które może używać Dockera (gdy Docker wymaga `sudo`: `sudo crontab -e`; katalog
-`backups` należy wtedy do roota i pliki do skopiowania trzeba najpierw udostępnić). Jeśli kopie są już w cronie, zmień istniejące linie:
-
-```cron
-15 3 * * *   sh /opt/mobilens/backup.sh       >> /opt/mobilens/backups/backup.log 2>&1
-45 3 * * *   sh /opt/mobilens/backup-media.sh >> /opt/mobilens/backups/backup.log 2>&1
-*/5 * * * *  sh /opt/mobilens/monitor.sh      >> /opt/mobilens/backups/monitor.log 2>&1
-```
-
-Bez kopii poza serwerem uruchamiaj `backup-media.sh` raz w tygodniu (`45 3 * * 0`): każda kopia to pełne archiwum.
-
-### Jak długo trzymamy kopie
-
-Skasowane zdjęcia, filmy i konta mają zniknąć także z kopii, dlatego nie ma kopii miesięcznych ani rocznych:
-
-- `forget --keep-within 28d` usuwa migawki starsze niż 28 dni od najnowszej,
-- `--prune` usuwa dane, których żadna migawka już nie używa,
-- `--max-unused 0` usuwa także resztki, które restic domyślnie zostawia (do 5%).
-
-Plik skasowany dziś znika więc z kopii po 28 dniach, przy następnej udanej kopii. Gdy kopie przestaną działać, nic nie jest
-usuwane. Dawne archiwa `.tar` znikają po 28 dniach także po przejściu na restic.
-
-### Próba odtworzenia
-
-Po włączeniu kopii i potem co kilka miesięcy. Nie rusza działającej bazy ani zdjęć.
+**Cofnięcie bazy** (zła migracja, pomyłkowe skasowanie). Traci wszystko, co zapisano później; polecenie wypisze zakładkę, którą
+można to odwrócić:
 
 ```bash
-cd /opt/mobilens/infra
-mkdir -p ../backups/restore
-sh ../restic.sh check --read-data-subset=10%
-sh ../restic.sh restore latest --host mobilens --tag db --target /backups/restore
-sh ../restic.sh restore latest --host mobilens --tag media --include /media/files/device-images --target /backups/restore
+npx cf d1 time-travel restore <DATABASE_ID> --timestamp 2027-01-15T10:00:00Z
 ```
 
-Sprawdź odtworzoną bazę i porównaj z działającą. Liczby mają się zgadzać poza tym, co doszło od ostatniej kopii:
+Skasowane w tym czasie zdjęcia przenieś z `trash/<ścieżka>` z powrotem na `<ścieżka>`.
+
+**Odtworzenie zrzutu** do nowej bazy; ćwicz to raz na kwartał na osobnej bazie:
 
 ```bash
-docker compose run --rm --no-deps --user root -v /opt/mobilens/backups/restore:/r:z --entrypoint sh api -c \
-  'sqlite3 /r/backups/db-*.sqlite "PRAGMA integrity_check; SELECT count(*) FROM user; SELECT count(*) FROM smartphone; SELECT count(*) FROM photo;"; find /r/media/files/device-images -type f | wc -l'
-docker compose exec -T api sh -c \
-  'sqlite3 /app/data/db.sqlite "SELECT count(*) FROM user; SELECT count(*) FROM smartphone; SELECT count(*) FROM photo;"; find /app/storage/files/device-images -type f | wc -l'
+npx cf d1 create --name mobilens-2 --jurisdiction eu
+npx cf d1 migrations apply <NOWY_ID> --dir drizzle       # migracje z tej wersji kodu, z której jest zrzut
+npm run data -- sql zrzut.sql dane.sql
+npm run data -- import <NOWY_ID> dane.sql
 ```
 
-Zapisz datę próby i usuń odtworzone dane: `sudo rm -r /opt/mobilens/backups/restore`.
+Porównaj tak jak w [kroku 3](#3-przygotuj-i-wczytaj-bazę), wpisz `NOWY_ID` jako `DATABASE_ID.production` i wdróż.
 
-### Odtworzenie
-
-Na nowym serwerze: Docker, repozytorium w `/opt/mobilens`, z menedżera haseł `.env`, `backup.env` i `restic-password`,
-a domena wskazuje na nowy adres. Potem `docker compose build` i `docker compose up --no-start` (tworzy puste wolumeny).
-
-Na działającym serwerze: najpierw `docker compose stop api`.
-
-1. Odtwórz całość (na dysku musi się zmieścić drugi komplet zdjęć). Gdy uszkodzona jest tylko baza, pomiń drugie polecenie:
-
-   ```bash
-   cd /opt/mobilens/infra
-   mkdir -p ../backups/restore
-   sh ../restic.sh restore latest --host mobilens --tag db --target /backups/restore
-   sh ../restic.sh restore latest --host mobilens --tag media --target /backups/restore
-   ```
-
-2. Wstaw bazę. Pliki `-wal` i `-shm` należą do starej bazy i zepsułyby nową, więc muszą zniknąć razem z nią:
-
-   ```bash
-   docker compose run --rm --no-deps --user root -v /opt/mobilens/backups/restore:/r:z --entrypoint sh api -c \
-     'set -e; cp /r/backups/db-*.sqlite /app/data/new.sqlite; rm -f /app/data/db.sqlite-wal /app/data/db.sqlite-shm; mv /app/data/new.sqlite /app/data/db.sqlite; chown -R node:node /app/data'
-   ```
-
-   W `backups/restore/backups` musi być dokładnie jeden plik; przy kilku polecenie zatrzyma się i niczego nie zmieni.
-
-3. Wstaw zdjęcia:
-
-   ```bash
-   docker compose run --rm --no-deps --user root -v /opt/mobilens/backups/restore:/r:z --entrypoint sh api -c \
-     'set -e; cp -R /r/media/files /r/media/private /app/storage/; chown -R node:node /app/storage'
-   ```
-
-4. `docker compose up -d`, a potem [sprawdzenie](#7-sprawdzenie) i usunięcie `backups/restore`.
-
-Z kopii lokalnej (zamiast punktu 1):
+## Logi i alarmy
 
 ```bash
-cd /opt/mobilens
-mkdir -p backups/restore/backups backups/restore/media
-cp backups/db-DATA.sqlite backups/restore/backups/
-tar xf backups/media-DATA.tar -C backups/restore/media
-cd infra
+npx cf observability tail --worker mobilens-api
 ```
 
-## Alarmy
+Starsze wpisy są w panelu: Worker → Observability. Adresy w logach nie mają parametrów ani tokenów.
+Szukaj `[cron]` i `[variants]` (nieudane zadania) oraz `[limits]` (czy limity nie trafiają w zwykłych użytkowników).
 
-`monitor.sh` wysyła wiadomość na `ALERT_URL` z `backup.env`, gdy:
+Cloudflare sam nie powie, że API nie działa. Ustaw zewnętrzny monitor na `https://api.mobilens.tech/health` (503 = baza nie odpowiada),
+a w panelu, w *Notifications*, powiadomienie o kosztach. Raz w tygodniu sprawdź, czy w `mobilens-backups` są świeże pliki.
 
-- `/health` nie odpowiada pod publicznym adresem dwa razy z rzędu,
-- dysk jest zajęty w ponad 80%,
-- od 26 godzin nie udała się kopia bazy albo od 8 dni kopia zdjęć (liczone od pierwszej udanej).
+## Porządki po przeniesieniu
 
-Przychodzi jedna wiadomość na awarię i jedna po jej ustaniu. Najprościej użyć aplikacji [ntfy](https://ntfy.sh) i tematu o
-losowej nazwie, bo kto zna nazwę, ten czyta wiadomości. Treść to zwykły tekst w `POST`; Slack i Discord oczekują JSON-a,
-więc nie zadziałają bez pośrednika. Bez kopii poza serwerem `backup.env` może zawierać samo `ALERT_URL`.
+Po 14 dniach spokojnej pracy:
 
-Sprawdzenie: wpisz na chwilę w `backup.env` `HEALTH_URL=https://mobilens.duckdns.org/api/test` i uruchom
-`sh /opt/mobilens/monitor.sh` dwa razy. Przywróć ustawienie i uruchom jeszcze raz: przyjdzie wiadomość o powrocie.
-
-**Potrzebny jest też alarm z zewnątrz**, bo wyłączony serwer sam niczego nie wyśle. Dodaj
-`https://mobilens.duckdns.org/health` w usłudze typu UptimeRobot lub Better Stack, co 5 minut, z powiadomieniem dla co najmniej
-dwóch osób.
-
-## Własne adresy
-
-`mobilens.duckdns.org` i `mobilelens.duckdns.org` muszą działać dalej: używają ich zainstalowane aplikacje i linki do zdjęć w
-zapisanych recenzjach.
-
-1. Dodaj w DNS rekordy A dla `api.mobilens.me` i `media.mobilens.me` z adresem serwera. Poczekaj, aż `nslookup` go pokaże.
-2. Dopiero wtedy odkomentuj oba bloki na końcu `infra/Caddyfile`. Bez działającego DNS Caddy nie dostanie certyfikatów.
-   Zmianę zrób w repozytorium, a na serwerze wykonaj `git pull` i [krok 4](#4-caddy).
-3. Sprawdź `https://api.mobilens.me/health` i jedno zdjęcie pod `https://media.mobilens.me/...` (ta sama ścieżka co po `/media/`).
-4. `API_BASE_URL` i `PUBLIC_MEDIA_URL` zmień dopiero po uzgodnieniu z zespołami aplikacji i strony.
+- [ ] Usuń VPS, jego kopie (`/opt/mobilens/backups`, repozytorium restic, archiwa na komputerach) i nazwę w DuckDNS.
+- [ ] Usuń z repozytorium: `infra/`, `backup*.sh`, `restic.sh`, `monitor.sh`, `*.env.example`, `env.example`, `deploy-2-drop-video.patch`,
+      `api/Dockerfile`, `api/.dockerignore` i zadanie `infra` w `.github/workflows/test.yml`.
+- [ ] Usuń z tego pliku rozdziały o przeniesieniu, dniu przełączenia i powrocie.

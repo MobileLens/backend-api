@@ -1,12 +1,14 @@
 import { Hono } from "hono";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { camera, photo, report, review, reviewComment, smartphoneRedirect, user } from "../db/schema.js";
+import { camera, photo, report, review, reviewComment, user } from "../db/schema.js";
 import { requireRole } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
 import { clampPage } from "../lib/requests.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { mediaUrl, variantUrl } from "../lib/storage.js";
+import { currentPhoneIds } from "../services/phoneRedirects.js";
 import { phoneSummaries } from "../services/phones.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -28,19 +30,19 @@ async function targetsOf(rows: ReportRow[]) {
   const map = new Map<string, Record<string, unknown>>();
   const author = { id: user.id, name: user.name };
 
-  const reviews = db.select({ id: review.id, title: review.title, status: review.status, smartphoneId: review.smartphoneId, author })
-    .from(review).innerJoin(user, eq(review.authorId, user.id)).where(inArray(review.id, ids("review"))).all();
+  const reviews = await db.select({ id: review.id, title: review.title, status: review.status, smartphoneId: review.smartphoneId, author })
+    .from(review).innerJoin(user, eq(review.authorId, user.id)).where(inList(review.id, ids("review")));
   for (const r of reviews) map.set(`review:${r.id}`, r);
 
-  const comments = db.select({
+  const comments = await db.select({
     id: reviewComment.id, content: reviewComment.content, createdAt: reviewComment.createdAt, reviewId: reviewComment.reviewId, author,
-  }).from(reviewComment).innerJoin(user, eq(reviewComment.authorId, user.id)).where(inArray(reviewComment.id, ids("comment"))).all();
+  }).from(reviewComment).innerJoin(user, eq(reviewComment.authorId, user.id)).where(inList(reviewComment.id, ids("comment")));
   for (const r of comments) map.set(`comment:${r.id}`, r);
 
-  const photos = db.select({
+  const photos = await db.select({
     id: photo.id, status: photo.status, storageUrl: photo.storageUrl, cameraId: photo.cameraId, smartphoneId: camera.smartphoneId, uploader: author,
   }).from(photo).innerJoin(camera, eq(photo.cameraId, camera.id)).innerJoin(user, eq(photo.uploaderId, user.id))
-    .where(inArray(photo.id, ids("photo"))).all();
+    .where(inList(photo.id, ids("photo")));
   for (const { storageUrl, ...p } of photos) {
     if (p.status === "deleted") continue; // wiersz zostaje, ale pliku już nie ma
     const isPublic = p.status === "verified";
@@ -52,11 +54,10 @@ async function targetsOf(rows: ReportRow[]) {
 
   // telefon scalony po zgłoszeniu: pokazujemy ten, do którego trafił
   const phoneIds = ids("phone");
-  const movedTo = new Map(db.select().from(smartphoneRedirect).where(inArray(smartphoneRedirect.oldId, phoneIds)).all()
-    .map((r) => [r.oldId, r.smartphoneId]));
-  const phones = await phoneSummaries(phoneIds.map((id) => movedTo.get(id) ?? id));
-  for (const id of phoneIds) {
-    const phone = phones.get(movedTo.get(id) ?? id);
+  const current = await currentPhoneIds(phoneIds);
+  const phones = await phoneSummaries(current);
+  for (const [i, id] of phoneIds.entries()) {
+    const phone = phones.get(current[i]!);
     if (phone) map.set(`phone:${id}`, phone);
   }
   return map;
@@ -77,17 +78,17 @@ adminReportsRouter.get("/", async (c) => {
   }).from(report).where(eq(report.status, "open")).groupBy(report.targetType, report.targetId).as("open_reports");
   const reportCount = sql<number>`coalesce(${open.n}, 0)`;
 
-  const rows = db.select({ report, reportCount }).from(report)
+  const rows = await db.select({ report, reportCount }).from(report)
     .leftJoin(open, and(eq(open.targetType, report.targetType), eq(open.targetId, report.targetId)))
     .where(eq(report.status, status))
     .orderBy(desc(reportCount), asc(sql`coalesce(${open.since}, ${report.createdAt})`),
       asc(report.targetType), asc(report.targetId), asc(report.createdAt), asc(report.id))
-    .limit(limit).offset(offset).all();
-  const total = db.select({ n: sql<number>`count(*)` }).from(report).where(eq(report.status, status)).all()[0]?.n ?? 0;
+    .limit(limit).offset(offset);
+  const total = (await db.select({ n: sql<number>`count(*)` }).from(report).where(eq(report.status, status)))[0]?.n ?? 0;
 
   const targets = await targetsOf(rows.map((r) => r.report));
   const people = [...new Set(rows.flatMap((r) => [r.report.reporterId, r.report.resolvedBy]).filter((id) => id !== null))];
-  const names = new Map(db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, people)).all().map((u) => [u.id, u]));
+  const names = new Map((await db.select({ id: user.id, name: user.name }).from(user).where(inList(user.id, people))).map((u) => [u.id, u]));
 
   return c.json({
     data: rows.map(({ report: { reporterId, resolvedBy, ...r }, reportCount: n }) => ({
@@ -111,10 +112,10 @@ adminReportsRouter.patch("/:id", limitUser("writes"), async (c) => {
   }
 
   // warunek na status w samym zapisie: z dwóch moderatorów naraz zamyka tylko pierwszy
-  const closed = db.update(report).set({ status, resolvedBy: c.get("user").id, resolvedAt: new Date() })
-    .where(and(eq(report.id, id), eq(report.status, "open"))).returning({ id: report.id }).all();
+  const closed = await db.update(report).set({ status, resolvedBy: c.get("user").id, resolvedAt: new Date() })
+    .where(and(eq(report.id, id), eq(report.status, "open"))).returning({ id: report.id });
   if (closed.length === 0) {
-    const exists = db.select({ id: report.id }).from(report).where(eq(report.id, id)).all().length > 0;
+    const exists = (await db.select({ id: report.id }).from(report).where(eq(report.id, id))).length > 0;
     return exists
       ? fail(c, 409, "REPORT_ALREADY_CLOSED", "This report has already been closed")
       : fail(c, 404, "REPORT_NOT_FOUND", "Report not found");

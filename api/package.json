@@ -2,41 +2,43 @@
   "name": "api",
   "version": "1.0.0",
   "description": "Mobilens REST API",
-  "main": "dist/index.js",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc",
+    "dev": "cf dev --port 3000",
+    "migrate:local": "cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local --dir drizzle",
+    "build": "cf build",
+    "deploy:staging": "cf deploy --mode staging",
+    "deploy:production": "cf deploy --mode production",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
-    "test": "node --import tsx --test \"test/**/*.test.ts\"",
-    "dev": "tsx watch src/index.ts",
-    "start": "node dist/index.js",
-    "migrate": "drizzle-kit migrate",
-    "generate": "drizzle-kit generate"
+    "lint": "oxlint --type-aware src test scripts",
+    "test": "node --import tsx --import ./test/workers-stub.ts --test \"test/**/*.test.ts\"",
+    "generate": "drizzle-kit generate",
+    "data": "tsx scripts/migrate.ts"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "9.6.0",
+    "@cloudflare/workers-types": "5.20261217.1",
     "@types/busboy": "1.5.4",
     "@types/node": "22.20.1",
-    "@types/nodemailer": "8.0.2",
+    "cf": "1.3.0",
     "drizzle-kit": "0.31.10",
+    "miniflare": "5.20261217.1",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "sharp": "0.35.5",
     "tsx": "4.23.13",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "wrangler": "4.177.0"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.1",
-    "better-auth": "1.7.2",
-    "better-sqlite3": "12.11.1",
+    "better-auth": "1.7.31",
     "busboy": "1.6.0",
     "drizzle-orm": "0.45.2",
-    "hono": "4.13.7",
-    "nodemailer": "10.0.10",
-    "sharp": "0.34.5"
+    "hono": "4.13.28"
   },
   "allowScripts": {
-    "better-sqlite3@12.11.1": true,
     "esbuild@0.18.20": true,
     "esbuild@0.25.12": true,
     "esbuild@0.28.2": true

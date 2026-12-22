@@ -10,11 +10,11 @@ const { db, schema } = api;
 const mod = await api.createUser({ role: "moderator" });
 
 function photos(uploaderId: string, cameraId: string, n: number) {
-  return Array.from({ length: n }, () => {
+  return Promise.all(Array.from({ length: n }, async () => {
     const id = randomUUID();
-    db.insert(schema.photo).values({ id, uploaderId, cameraId, storageUrl: `https://example.com/${id}.jpg`, widthPx: 1, heightPx: 1 }).run();
+    await db.insert(schema.photo).values({ id, uploaderId, cameraId, storageUrl: `https://example.com/${id}.jpg`, widthPx: 1, heightPx: 1 });
     return id;
-  });
+  }));
 }
 async function decide(ids: string[], body: object) {
   for (const id of ids) {
@@ -25,9 +25,9 @@ const list = async (token: string) => (await api.request("GET", "/api/notificati
 
 test("30 approvals give one notification with count 30; deleted ones are separate", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id, { modelName: "Grouped" });
-  const camera = api.createCamera(phone.id, u.id);
-  const ids = photos(u.id, camera, 32);
+  const phone = await api.createPhone(mod.id, { modelName: "Grouped" });
+  const camera = await api.createCamera(phone.id, u.id);
+  const ids = await photos(u.id, camera, 32);
   await decide(ids.slice(0, 30), { status: "verified" });
   await decide(ids.slice(30), { status: "deleted", reason: "  Blurry " });
   const all = await list(u.token);
@@ -44,8 +44,8 @@ test("30 approvals give one notification with count 30; deleted ones are separat
 
 test("every reason reaches the user, and photos without one are counted apart", async () => {
   const u = await api.createUser();
-  const camera = api.createCamera(api.createPhone(mod.id).id, u.id);
-  const ids = photos(u.id, camera, 5);
+  const camera = await api.createCamera((await api.createPhone(mod.id)).id, u.id);
+  const ids = await photos(u.id, camera, 5);
   await decide(ids.slice(0, 2), { status: "deleted", reason: "Blurry" });
   await decide(ids.slice(2, 3), { status: "deleted", reason: "Wrong phone" });
   await decide(ids.slice(3), { status: "deleted" });
@@ -55,16 +55,16 @@ test("every reason reaches the user, and photos without one are counted apart", 
 
 test("each phone and each user has a separate notification", async () => {
   const a = await api.createUser(), b = await api.createUser();
-  const c1 = api.createCamera(api.createPhone(mod.id).id, a.id), c2 = api.createCamera(api.createPhone(mod.id).id, a.id);
-  await decide([...photos(a.id, c1, 2), ...photos(a.id, c2, 1), ...photos(b.id, c1, 1)], { status: "verified" });
+  const c1 = await api.createCamera((await api.createPhone(mod.id)).id, a.id), c2 = await api.createCamera((await api.createPhone(mod.id)).id, a.id);
+  await decide([...await photos(a.id, c1, 2), ...await photos(a.id, c2, 1), ...await photos(b.id, c1, 1)], { status: "verified" });
   assert.deepEqual((await list(a.token)).map((n) => n.payload.count).sort(), [1, 2]);
   assert.deepEqual((await list(b.token)).map((n) => n.payload.count), [1]);
 });
 
 test("a read notification is left alone and a new one starts from 1", async () => {
   const u = await api.createUser();
-  const camera = api.createCamera(api.createPhone(mod.id).id, u.id);
-  const ids = photos(u.id, camera, 3);
+  const camera = await api.createCamera((await api.createPhone(mod.id)).id, u.id);
+  const ids = await photos(u.id, camera, 3);
   await decide(ids.slice(0, 2), { status: "verified" });
   await api.request("POST", "/api/notifications/read-all", { token: u.token });
   await decide(ids.slice(2), { status: "verified" });
@@ -73,10 +73,10 @@ test("a read notification is left alone and a new one starts from 1", async () =
 
 test("nothing for one's own photo and for a decision that changes nothing", async () => {
   const u = await api.createUser();
-  const camera = api.createCamera(api.createPhone(mod.id).id, u.id);
-  await decide(photos(mod.id, camera, 1), { status: "verified" });
+  const camera = await api.createCamera((await api.createPhone(mod.id)).id, u.id);
+  await decide(await photos(mod.id, camera, 1), { status: "verified" });
   assert.deepEqual(await list(mod.token), []);
-  const [id] = photos(u.id, camera, 1);
+  const [id] = await photos(u.id, camera, 1);
   await decide([id!, id!], { status: "verified" });
   assert.deepEqual((await list(u.token)).map((n) => n.payload.count), [1]);
 });
@@ -85,11 +85,11 @@ test("two moderators at the same moment: one notification for each decision that
   const other = await api.createUser({ role: "moderator" });
   for (let i = 0; i < 10; i++) {
     const u = await api.createUser();
-    const [id] = photos(u.id, api.createCamera(api.createPhone(mod.id).id, u.id), 1);
+    const [id] = await photos(u.id, await api.createCamera((await api.createPhone(mod.id)).id, u.id), 1);
     const send = (token: string, status: string) => api.request("PATCH", `/api/admin/media/photos/${id}`, { token, body: { status } });
     const r = await Promise.all([send(mod.token, i % 2 ? "deleted" : "verified"), send(other.token, "verified")]);
     const all = await list(u.token);
-    const saved = db.select().from(schema.photo).all().find((p) => p.id === id)!.status;
+    const saved = (await db.select().from(schema.photo)).find((p) => p.id === id)!.status;
     // dwa tylko wtedy, gdy zatwierdzenie zdążyło się zakończyć przed usunięciem: to dwie prawdziwe decyzje
     const inTurn = saved === "deleted" && all.length === 2 && r.every((x) => x.status === 200);
     assert.deepEqual(all.map((n) => [n.payload.status, n.payload.count]).sort(), inTurn ? [["deleted", 1], ["verified", 1]] : [[saved, 1]]);

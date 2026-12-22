@@ -1,5 +1,6 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import { notification } from "../db/schema.js";
 
@@ -39,27 +40,27 @@ function parsePayload(text: string): Record<string, unknown> {
  * Powiadomienie grupowane: jeśli użytkownik ma nieprzeczytane tego samego typu z tymi samymi wartościami pól `groupBy`,
  * rośnie w nim `count` (reszta pól i data pochodzą z najnowszego zdarzenia), zamiast dodawać kolejne.
  */
-export function notifyGrouped(
+export async function notifyGrouped(
   userId: string, type: GroupedNotificationType, payload: Record<string, unknown>, groupBy: string[],
-): void {
+): Promise<void> {
   if (!newTypesOn()) return;
   try {
-    db.transaction((tx) => {
-      const same = tx.select().from(notification)
+    await atomically(["notifications"], async (w) => {
+      const same = (await db.select().from(notification)
         .where(and(eq(notification.userId, userId), eq(notification.type, type), isNull(notification.readAt)))
-        .orderBy(desc(notification.createdAt)).all()
+        .orderBy(desc(notification.createdAt)))
         .map((n) => ({ id: n.id, payload: parsePayload(n.payload) }))
         .find((n) => groupBy.every((k) => n.payload[k] === payload[k]));
       if (!same) {
-        tx.insert(notification).values({
+        w.add(db.insert(notification).values({
           id: randomUUID(), userId, type, payload: JSON.stringify({ ...payload, count: 1 }), createdAt: new Date(),
-        }).run();
+        }));
         return;
       }
       const count = (typeof same.payload["count"] === "number" ? same.payload["count"] : 1) + 1;
-      tx.update(notification)
+      w.add(db.update(notification)
         .set({ payload: JSON.stringify({ ...payload, count }), createdAt: new Date() })
-        .where(eq(notification.id, same.id)).run();
+        .where(eq(notification.id, same.id)));
     });
   } catch (err) {
     console.error("[notify] failed:", err);

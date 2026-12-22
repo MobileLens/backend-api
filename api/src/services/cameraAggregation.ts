@@ -1,9 +1,9 @@
+import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import { camera } from "../db/schema.js";
 import { and, eq } from "drizzle-orm";
 import { approvedTwin, approvedSameLens } from "./cameraTwins.js";
-import { refreshSensorApprox } from "./sensorApproxService.js";
-import { catalogueChanged } from "./catalogueCache.js";
+import { sensorApproxFields } from "../lib/sensorApprox.js";
 import { activeResolutionOf } from "../lib/cameraSpec.js";
 
 const MIN_SUBMISSIONS = 3;
@@ -76,13 +76,12 @@ async function aggregateGroup(rows: CameraRow[]) {
   const outlierIds = findOutliers(rows);
   const cleanRows = rows.filter(r => !outlierIds.has(r.id));
 
-  // better-sqlite3: transakcja musi być synchroniczna (bez async/await), stąd .run()
-  db.transaction((tx) => {
+  await atomically(["catalogue"], async (w) => {
     // tylko nadal oczekujące: moderator mógł rozpatrzyć zgłoszenie po odczycie listy
     for (const id of outlierIds) {
-      tx.update(camera)
+      w.add(db.update(camera)
         .set({ status: "rejected", reviewedAt: new Date(), reviewedBy: null })
-        .where(and(eq(camera.id, id), eq(camera.status, "pending"))).run();
+        .where(and(eq(camera.id, id), eq(camera.status, "pending"))));
     }
 
     if (cleanRows.length < MIN_SUBMISSIONS) return;
@@ -111,27 +110,27 @@ async function aggregateGroup(rows: CameraRow[]) {
     const activeResolutionMp = activeResolutionOf(photoResolutionsMp, res);
 
     // Taki aparat jest już zatwierdzony (np. moderator zrobił to ręcznie) - zgłoszenia są zbędne.
-    const candidate = { ...winner, ...consensusNumeric } as Parameters<typeof approvedTwin>[1];
-    const twin = approvedTwin(tx, candidate);
+    const candidate = { ...winner, ...consensusNumeric } as Parameters<typeof approvedTwin>[0];
+    const twin = await approvedTwin(candidate);
     // Ten sam obiektyw jest zatwierdzony, ale z inną wartością: to zmiana istniejących danych,
     // więc decyduje moderator (zgłoszenia zostają w kolejce), a nie automatyczne zatwierdzanie.
-    if (!twin && approvedSameLens(tx, candidate)) return;
-    const changed = twin ? 0 : tx.update(camera)
-      .set({
+    if (!twin && await approvedSameLens(candidate)) return;
+    const pending = twin ? undefined : (await db.select().from(camera)
+      .where(and(eq(camera.id, winner.id), eq(camera.status, "pending"))))[0];
+    if (pending) {
+      const data = { ...consensusNumeric, ...consensusDiscrete, photoResolutionsMp, activeResolutionMp };
+      w.add(db.update(camera).set({
         status: "approved", reviewedAt: new Date(), reviewedBy: null,
-        ...consensusNumeric, ...consensusDiscrete, photoResolutionsMp, activeResolutionMp,
-      })
-      .where(and(eq(camera.id, winner.id), eq(camera.status, "pending"))).run().changes;
-
-    if (changed) refreshSensorApprox(tx, winner.id); // dane po konsensusie -> nowe przybliżenie matrycy
-    const losers = changed ? sorted.filter(r => r.id !== winner.id) : sorted;
+        ...data, ...sensorApproxFields({ ...pending, ...data }), // dane po konsensusie -> nowe przybliżenie matrycy
+      }).where(eq(camera.id, winner.id)));
+    }
+    const losers = pending ? sorted.filter(r => r.id !== winner.id) : sorted;
     for (const row of losers) {
-      tx.update(camera)
+      w.add(db.update(camera)
         .set({ status: "rejected", reviewedAt: new Date(), reviewedBy: null })
-        .where(and(eq(camera.id, row.id), eq(camera.status, "pending"))).run();
+        .where(and(eq(camera.id, row.id), eq(camera.status, "pending"))));
     }
   });
-  catalogueChanged();
 }
 
 export async function runAggregationPipeline() {
@@ -152,23 +151,4 @@ export async function runAggregationPipeline() {
   }
 
   console.log(`[aggregation] processed ${groups.size} groups from ${pendingRows.length} pending rows`);
-}
-
-export function startAggregationScheduler(intervalMs = 10 * 60 * 1000) {
-  console.log("[aggregation] scheduler started, interval:", intervalMs / 1000, "s");
-
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const tick = async () => {
-    try { await runAggregationPipeline(); }
-    catch (err) { console.error("[aggregation] pipeline error:", err); }
-    finally { if (!stopped) timer = setTimeout(tick, intervalMs); }
-  };
-
-  void tick();
-  return () => {
-    stopped = true;
-    if (timer) clearTimeout(timer);
-  };
 }

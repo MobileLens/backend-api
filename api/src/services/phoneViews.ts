@@ -1,26 +1,23 @@
-import { eq, sql } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { smartphone } from "../db/schema.js";
+import { phoneViewPending, smartphone } from "../db/schema.js";
 
-// Wyświetlenia zbierane w pamięci i zapisywane co 5 minut (index.ts) oraz przy zatrzymaniu serwera. Każdy zapis zmienia
+// Wyświetlenia czekają w phone_view_pending i co 5 minut (index.ts) trafiają do smartphone.view_count. Każdy zapis zmienia
 // viewCount, a z nim ETag telefonu i list, więc zapisywanie na bieżąco psułoby odpowiedzi 304.
 
-const pending = new Map<string, number>();
-
 /** Wołać tylko dla istniejącego telefonu. */
-export function addView(smartphoneId: string): void {
-  pending.set(smartphoneId, (pending.get(smartphoneId) ?? 0) + 1);
+export async function addView(smartphoneId: string): Promise<void> {
+  await db.insert(phoneViewPending).values({ smartphoneId, n: 1 })
+    .onConflictDoUpdate({ target: phoneViewPending.smartphoneId, set: { n: sql`${phoneViewPending.n} + 1` } });
 }
 
-/** Zapisuje zebrane wyświetlenia. Przy błędzie zostają w pamięci do następnego razu. */
-export function flushViews(): number {
-  if (pending.size === 0) return 0;
-  const batch = [...pending];
-  db.transaction((tx) => {
-    for (const [id, n] of batch) {
-      tx.update(smartphone).set({ viewCount: sql`${smartphone.viewCount} + ${n}` }).where(eq(smartphone.id, id)).run();
-    }
-  });
-  pending.clear(); // synchronicznie po transakcji, więc nic nie mogło dojść w międzyczasie
-  return batch.length;
+/** Dopisuje czekające wyświetlenia; zwraca liczbę telefonów. Oba zapytania są jednym zapisem, więc nic nie zginie ani się nie powtórzy. */
+export async function flushViews(): Promise<number> {
+  const [, flushed] = await db.batch([
+    db.update(smartphone)
+      .set({ viewCount: sql`${smartphone.viewCount} + (SELECT p.n FROM ${phoneViewPending} p WHERE p.smartphone_id = ${smartphone.id})` })
+      .where(inArray(smartphone.id, db.select({ id: phoneViewPending.smartphoneId }).from(phoneViewPending))),
+    db.delete(phoneViewPending).returning({ id: phoneViewPending.smartphoneId }),
+  ]);
+  return flushed.length;
 }

@@ -1,4 +1,5 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
+import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { photo } from "../db/schema.js";
 import { tidyNumber } from "./numbers.js";
@@ -305,7 +306,7 @@ export async function sampleCoverageMany<T extends { id: string; variableApertur
   const byCam = new Map<string, SampleRow[]>();
   if (cams.length > 0) {
     const rows = await db.select({ cameraId: photo.cameraId, a: photo.exifAperture, f: photo.exifFocalLength })
-      .from(photo).where(and(inArray(photo.cameraId, cams.map((c) => c.id)), ne(photo.status, "deleted")));
+      .from(photo).where(and(inList(photo.cameraId, cams.map((c) => c.id)), ne(photo.status, "deleted")));
     for (const r of rows) byCam.set(r.cameraId, [...(byCam.get(r.cameraId) ?? []), r]);
   }
   return new Map(cams.map((c) => [c.id, coverageOf(byCam.get(c.id) ?? [], c)]));

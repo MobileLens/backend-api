@@ -1,12 +1,13 @@
 import { Hono, type Context } from "hono";
 import { etag } from "hono/etag";
+import { atomically, type Writes } from "../db/atomically.js";
+import { inList, insertRows } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { review, reviewMedia, reviewComment, reviewLike, smartphone, user } from "../db/schema.js";
-import { eq, and, ne, desc, asc, inArray, sql, type SQL } from "drizzle-orm";
+import { review, reviewMedia, reviewComment, reviewLike, reviewUpload, user } from "../db/schema.js";
+import { eq, and, desc, asc, inArray, sql, type SQL } from "drizzle-orm";
 import { requireAuth, requireRole, hasRole, optionalUser } from "../middleware/requireAuth.js";
 import {
-  storageUrl, objectExists, mediaUrl, deleteStoredObject, setVisibility, parseStorageUrl, BUCKETS, variantUrl, storedObjectExistsSync,
-  VARIANTS,
+  storageUrl, mediaUrl, BUCKETS, variantUrl, VARIANTS,
 } from "../lib/storage.js";
 import { phoneSummaries } from "../services/phones.js";
 import {
@@ -18,7 +19,8 @@ import { limitUser } from "../lib/rateLimit.js";
 import { clampPage } from "../lib/requests.js";
 import { limitDaily } from "../services/dailyUsage.js";
 import { hasBlocked, notBlockedBy } from "../services/blocks.js";
-import { currentPhoneId } from "../services/phoneRedirects.js";
+import { deleteFiles } from "../services/cameraDeletion.js";
+import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -26,43 +28,11 @@ const reviewsRouter = new Hono<{ Variables: HonoVariables }>();
 
 const REVIEW_STATUSES = ["draft", "pending", "published", "hidden"] as const;
 type ReviewStatus = (typeof REVIEW_STATUSES)[number];
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const COMMENT_MAX = 2000;
 const TITLE_MAX = 256;
 const CONTENT_MAX = 200_000;
 const REASON_MAX = 500;
-
-/**
- * Media recenzji są publiczne tylko, gdy recenzja jest opublikowana; w pozostałych stanach leżą w katalogu prywatnym.
- * Status jest czytany z bazy przed każdym plikiem i po ostatnim: gdy ktoś zmieni go w trakcie przenoszenia,
- * zaczynamy od nowa, więc na dysku zawsze wygrywa stan z bazy.
- */
-async function syncMediaVisibility(reviewId: string) {
-  const isPublished = () => {
-    const row = db.select({ status: review.status }).from(review).where(eq(review.id, reviewId)).all()[0];
-    return row && row.status === "published";
-  };
-  for (;;) {
-    const published = isPublished();
-    const media = db.select({ storageUrl: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.reviewId, reviewId)).all();
-    for (const m of media) {
-      if (isPublished() !== published) break;
-      const p = parseStorageUrl(m.storageUrl);
-      if (!p) continue;
-      try {
-        await setVisibility(p.bucket, p.key, published ? "public" : "private");
-      } catch (err) {
-        console.error("[review-media] visibility change failed:", err);
-      }
-      // recenzja albo to medium usunięte w trakcie: przeniesiony plik mógł ominąć tamto kasowanie
-      if (!db.select({ id: reviewMedia.id }).from(reviewMedia).where(eq(reviewMedia.storageUrl, m.storageUrl)).limit(1).all()[0]) {
-        await deleteStoredObject(m.storageUrl).catch((err) => console.error("[review-media] cleanup failed:", err));
-      }
-    }
-    if (isPublished() === published) return;
-  }
-}
 
 type ReviewRow = typeof review.$inferSelect;
 type Viewer = { id: string; role?: string } | null;
@@ -101,27 +71,23 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
   const isMod = hasRole(viewer?.role, "moderator");
   const ids = rows.map((r) => r.id);
 
-  const authors = new Map(
-    (await db.select({ id: user.id, name: user.name }).from(user)
-      .where(inArray(user.id, [...new Set(rows.map((r) => r.authorId))]))).map((u) => [u.id, u.name]),
-  );
-  const likes = new Map(
-    (await db.select({ id: reviewLike.reviewId, n: sql<number>`count(*)` }).from(reviewLike)
-      .where(inArray(reviewLike.reviewId, ids)).groupBy(reviewLike.reviewId)).map((r) => [r.id, r.n]),
-  );
-  const comments = new Map(
-    (await db.select({ id: reviewComment.reviewId, n: sql<number>`count(*)` }).from(reviewComment)
-      .where(and(inArray(reviewComment.reviewId, ids), opts.withBlocked ? undefined : notBlockedBy(viewerId, reviewComment.authorId)))
-      .groupBy(reviewComment.reviewId)).map((r) => [r.id, r.n]),
-  );
-  const liked = new Set(
+  const [authorRows, likeRows, commentRows, likedRows, media, phoneLists] = await Promise.all([
+    db.select({ id: user.id, name: user.name }).from(user).where(inList(user.id, [...new Set(rows.map((r) => r.authorId))])),
+    db.select({ id: reviewLike.reviewId, n: sql<number>`count(*)` }).from(reviewLike)
+      .where(inList(reviewLike.reviewId, ids)).groupBy(reviewLike.reviewId),
+    db.select({ id: reviewComment.reviewId, n: sql<number>`count(*)` }).from(reviewComment)
+      .where(and(inList(reviewComment.reviewId, ids), opts.withBlocked ? undefined : notBlockedBy(viewerId, reviewComment.authorId)))
+      .groupBy(reviewComment.reviewId),
     viewerId
-      ? (await db.select({ id: reviewLike.reviewId }).from(reviewLike)
-          .where(and(eq(reviewLike.userId, viewerId), inArray(reviewLike.reviewId, ids)))).map((r) => r.id)
+      ? db.select({ id: reviewLike.reviewId }).from(reviewLike).where(and(eq(reviewLike.userId, viewerId), inList(reviewLike.reviewId, ids)))
       : [],
-  );
-  const media = await db.select().from(reviewMedia).where(inArray(reviewMedia.reviewId, ids));
-  const phoneLists = phonesOfReviews(ids);
+    db.select().from(reviewMedia).where(inList(reviewMedia.reviewId, ids)),
+    phonesOfReviews(ids),
+  ]);
+  const authors = new Map(authorRows.map((u) => [u.id, u.name]));
+  const likes = new Map(likeRows.map((r) => [r.id, r.n]));
+  const comments = new Map(commentRows.map((r) => [r.id, r.n]));
+  const liked = new Set(likedRows.map((r) => r.id));
   const listOf = (r: ReviewRow) => {
     const l = phoneLists.get(r.id) ?? [];
     return l[0] === r.smartphoneId ? l : [r.smartphoneId, ...l.filter((x) => x !== r.smartphoneId)];
@@ -135,8 +101,8 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
       .map((m) => ({
         ...m,
         url: mediaUrl(m.storageUrl, isPublic),
-        thumbUrl: m.type === "photo" ? variantUrl(m.storageUrl, "w480", isPublic) : null,
-        mediumUrl: m.type === "photo" ? variantUrl(m.storageUrl, "w1280", isPublic) : null,
+        thumbUrl: variantUrl(m.storageUrl, "w480", isPublic),
+        mediumUrl: variantUrl(m.storageUrl, "w1280", isPublic),
       }));
     const smartphoneIds = listOf(r);
     const { statusReason, ...row } = r;
@@ -155,7 +121,7 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
     };
     if (!opts.summary) return { ...base, media: items };
     const { contentMarkdown, ...rest } = base;
-    const cover = items.find((m) => m.type === "photo");
+    const cover = items[0];
     return {
       ...rest,
       excerpt:    markdownExcerpt(contentMarkdown),
@@ -227,7 +193,7 @@ reviewsRouter.get("/", async (c) => {
   // ?comparison=only - tylko porównawcze, ?comparison=exclude - bez porównawczych.
   const cmp = c.req.query("comparison");
   // Telefon scalony z innym: recenzje są już przy telefonie docelowym.
-  const conds: SQL[] = [reviewMentionsPhone(currentPhoneId(smartphoneId)), eq(review.status, "published")];
+  const conds: SQL[] = [reviewMentionsPhone(await currentPhoneId(smartphoneId)), eq(review.status, "published")];
   const multi = sql`(SELECT count(*) FROM review_smartphone rs WHERE rs.review_id = ${review.id}) > 1`;
   if (cmp === "only") conds.push(multi);
   else if (cmp === "exclude") conds.push(sql`NOT ${multi}`);
@@ -308,24 +274,24 @@ reviewsRouter.post("/:id/comments", requireAuth, limitUser("comments"), limitDai
 
   // Odczyt i zapis razem, dopiero po odebraniu treści: w tym czasie recenzja mogła zniknąć, a komentujący usunąć konto.
   const comment = { id: randomUUID(), reviewId: id, authorId: u.id, content, createdAt: new Date() };
-  const row = db.transaction((tx) => {
-    const found = tx.select({ status: review.status, authorId: review.authorId, authorDeleted: user.isDeletedUser })
-      .from(review).innerJoin(user, eq(review.authorId, user.id)).where(eq(review.id, id)).all()[0];
+  const row = await atomically(["reviews", "accounts"], async (w) => {
+    const found = (await db.select({ status: review.status, authorId: review.authorId, authorDeleted: user.isDeletedUser })
+      .from(review).innerJoin(user, eq(review.authorId, user.id)).where(eq(review.id, id)))[0];
     if (!found) return fail(c, 404, "REVIEW_NOT_FOUND", "Review not found");
     if (found.status !== "published") return fail(c, 409, "REVIEW_NOT_PUBLISHED", "Review is not published");
     if (!content || content.length > COMMENT_MAX) {
       return fail(c, 400, "INVALID_FIELD", `content must have 1-${COMMENT_MAX} characters`, { field: "content" });
     }
-    if (tx.select({ gone: user.isDeletedUser }).from(user).where(eq(user.id, u.id)).all()[0]?.gone !== false) {
+    if ((await db.select({ gone: user.isDeletedUser }).from(user).where(eq(user.id, u.id)))[0]?.gone !== false) {
       return fail(c, 401, "UNAUTHORIZED", "Unauthorized");
     }
-    tx.insert(reviewComment).values(comment).run();
+    w.add(db.insert(reviewComment).values(comment));
     return found;
-  }, { behavior: "immediate" });
+  });
   if (row instanceof Response) return row;
-  if (row.authorId !== u.id && !row.authorDeleted && !hasBlocked(row.authorId, u.id)) {
+  if (row.authorId !== u.id && !row.authorDeleted && !(await hasBlocked(row.authorId, u.id))) {
     // authorId pozwala usunąć nazwę z powiadomień, gdy komentujący usunie konto (services/userDeletion.ts)
-    notifyGrouped(row.authorId, "review_comment",
+    await notifyGrouped(row.authorId, "review_comment",
       { reviewId: id, commentId: comment.id, authorId: u.id, authorName: u.name }, ["reviewId"]);
   }
   return c.json({ ...comment, authorName: u.name }, 201);
@@ -367,7 +333,7 @@ const VARIANT_KEY_RE = new RegExp(`\\.(${VARIANTS.join("|")})\\.webp$`, "i");
 /** Ten sam plik w obu zapisach adresu (dawne wiersze mają minio://). */
 const bothUrls = (url: string) => [url, url.replace(/^storage:/, "minio:")];
 
-type MediaPlanItem = { id: string; type: "photo" | "video"; storageUrl: string; displayOrder: number; isNew: boolean };
+type MediaPlanItem = { id: string; type: "photo"; storageUrl: string; displayOrder: number; isNew: boolean };
 type MediaPlan = { ok: true; items: MediaPlanItem[] } | { ok: false; status: 400 | 409; code: string; message: string };
 
 /**
@@ -375,7 +341,7 @@ type MediaPlan = { ok: true; items: MediaPlanItem[] } | { ok: false; status: 400
  *  - istniejące medium tej recenzji: { id } albo { objectKey } pliku już podpiętego,
  *  - nowy plik z /api/upload/review-media/upload: { objectKey, type? } - zawsze zdjęcie.
  * `displayOrder` jest opcjonalne (domyślnie kolejność w tablicy); wynik jest numerowany od 0.
- * Plik nie może należeć do innej recenzji i musi istnieć na dysku.
+ * Czy nowy plik istnieje i jest wolny, sprawdza dopiero mediaProblem, razem z zapisem.
  */
 async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPlan> {
   const bad = (message: string): MediaPlan => ({ ok: false, status: 400, code: "INVALID_MEDIA", message });
@@ -396,7 +362,7 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
     if (o.displayOrder !== undefined && (typeof o.displayOrder !== "number" || !Number.isFinite(o.displayOrder))) {
       return bad(`mediaItems[${index}].displayOrder must be a number`);
     }
-    if (o.type !== undefined && o.type !== "photo" && o.type !== "video") return bad(`mediaItems[${index}].type must be photo`);
+    if (o.type !== undefined && o.type !== "photo") return bad(`mediaItems[${index}].type must be photo`);
     const sortKey = typeof o.displayOrder === "number" ? o.displayOrder : index;
 
     let existing = typeof o.id === "string" ? byId.get(o.id) : undefined;
@@ -413,18 +379,11 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
     seen.add(url);
 
     if (existing) {
-      if (o.type === "video" && existing.type !== "video") return bad(`mediaItems[${index}].type must be photo`);
       planned.push({ id: existing.id, type: existing.type, storageUrl: url, displayOrder: 0, isNew: false, sortKey, index });
       continue;
     }
     const key = o.objectKey as string;
-    if (o.type === "video" || VIDEO_KEY_RE.test(key)) return bad(`mediaItems[${index}]: videos are not accepted`);
-    if (!(await objectExists(BUCKETS.reviewMedia, key))) {
-      return { ok: false, status: 409, code: "UPLOAD_NOT_FOUND", message: `Uploaded object not found: ${key}` };
-    }
-    const taken = await db.select({ id: reviewMedia.id }).from(reviewMedia)
-      .where(and(inArray(reviewMedia.storageUrl, bothUrls(url)), reviewId ? ne(reviewMedia.reviewId, reviewId) : undefined));
-    if (taken[0]) return { ok: false, status: 409, code: "INVALID_MEDIA", message: `Object already used by another review: ${key}` };
+    if (VIDEO_KEY_RE.test(key)) return bad(`mediaItems[${index}]: videos are not accepted`);
     planned.push({ id: randomUUID(), type: "photo", storageUrl: url, displayOrder: 0, isNew: true, sortKey, index });
   }
   planned.sort((a, b) => a.sortKey - b.sortKey || a.index - b.index);
@@ -432,36 +391,43 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
 }
 
 /**
- * Ostatnie sprawdzenie, już w transakcji zapisu: w czasie planMedia (odczyty z dysku) nowy plik mógł trafić do innej
- * recenzji albo zniknąć (codzienne sprzątanie), a dotychczasowe medium mógł usunąć równoległy zapis autora, razem
- * z plikiem. Wywoływać przed pierwszym zapisem.
+ * Sprawdzenie w atomically: nowy plik musi czekać w review_upload (wysłany i w żadnej recenzji), a dotychczasowe medium
+ * mógł przed chwilą usunąć równoległy zapis autora, razem z plikiem.
  */
-function mediaProblem(tx: Tx, items: MediaPlanItem[]): { code: string; message: string } | null {
-  for (const m of items) {
-    if (!m.isNew) {
-      if (tx.select({ id: reviewMedia.id }).from(reviewMedia).where(eq(reviewMedia.id, m.id)).all()[0]) continue;
-      return { code: "UPLOAD_NOT_FOUND", message: "This image has just been removed from the review" };
-    }
-    if (tx.select({ id: reviewMedia.id }).from(reviewMedia).where(inArray(reviewMedia.storageUrl, bothUrls(m.storageUrl))).limit(1).all()[0]) {
-      return { code: "INVALID_MEDIA", message: "Object already used by another review" };
-    }
-    if (!storedObjectExistsSync(m.storageUrl)) return { code: "UPLOAD_NOT_FOUND", message: "Uploaded object not found" };
+async function mediaProblem(items: MediaPlanItem[]): Promise<{ code: string; message: string } | null> {
+  const added = items.filter((m) => m.isNew).map((m) => m.storageUrl), kept = items.filter((m) => !m.isNew).map((m) => m.id);
+  const keptRows = await db.select({ id: reviewMedia.id }).from(reviewMedia).where(inArray(reviewMedia.id, kept));
+  if (keptRows.length < kept.length) {
+    return { code: "UPLOAD_NOT_FOUND", message: "This image has just been removed from the review" };
   }
-  return null;
+  if (added.length === 0) return null;
+  const used = await db.select({ id: reviewMedia.id }).from(reviewMedia).where(inArray(reviewMedia.storageUrl, added.flatMap(bothUrls))).limit(1);
+  if (used[0]) return { code: "INVALID_MEDIA", message: "Object already used by another review" };
+  const waiting = new Set((await db.select({ url: reviewUpload.storageUrl }).from(reviewUpload)
+    .where(inArray(reviewUpload.storageUrl, added))).map((r) => r.url));
+  const missing = added.find((url) => !waiting.has(url));
+  return missing ? { code: "UPLOAD_NOT_FOUND", message: `Uploaded object not found: ${missing.slice(missing.lastIndexOf("/") + 1)}` } : null;
 }
 
-/** Telefony recenzji tuż przed zapisem (w transakcji): scalone w międzyczasie zamienione na docelowe. null = któryś zniknął. */
-function currentPhones(ids: string[]): string[] | null {
-  const now = [...new Set(ids.map(currentPhoneId))];
-  return missingPhones(now).length ? null : now;
+/** Zapisuje media recenzji; nowe pliki przestają czekać w review_upload. */
+function saveMedia(w: Writes, reviewId: string, items: MediaPlanItem[]): void {
+  w.add(...insertRows(reviewMedia, items.map(({ isNew: _new, ...m }) => ({ reviewId, ...m }))));
+  const added = items.filter((m) => m.isNew).map((m) => m.storageUrl);
+  if (added.length) w.add(db.delete(reviewUpload).where(inArray(reviewUpload.storageUrl, added)));
+}
+
+/** Telefony recenzji tuż przed zapisem (w atomically): scalone w międzyczasie zamienione na docelowe. null = któryś zniknął. */
+async function currentPhones(ids: string[]): Promise<string[] | null> {
+  const now = [...new Set(await currentPhoneIds(ids))];
+  return (await missingPhones(now)).length ? null : now;
 }
 
 /** Wszystko, co moderator zatwierdza: po zmianie którejkolwiek z tych rzeczy musi obejrzeć recenzję ponownie. */
-function reviewContent(tx: Tx | typeof db, id: string): string {
-  const row = tx.select({ title: review.title, text: review.contentMarkdown, at: review.updatedAt })
-    .from(review).where(eq(review.id, id)).all()[0];
-  const media = tx.select({ url: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.reviewId, id))
-    .orderBy(asc(reviewMedia.displayOrder), asc(reviewMedia.id)).all().map((m) => m.url);
+async function reviewContent(id: string): Promise<string> {
+  const row = (await db.select({ title: review.title, text: review.contentMarkdown, at: review.updatedAt })
+    .from(review).where(eq(review.id, id)))[0];
+  const media = (await db.select({ url: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.reviewId, id))
+    .orderBy(asc(reviewMedia.displayOrder), asc(reviewMedia.id))).map((m) => m.url);
   return JSON.stringify([row, media]);
 }
 
@@ -476,13 +442,14 @@ function lengthError(c: Ctx, title: string | undefined, contentMarkdown: string 
   return null;
 }
 
-function phonesError(c: Ctx, ids: string[] | null) {
+async function phonesError(c: Ctx, ids: string[] | null) {
   if (ids === null || ids.length === 0) {
     return fail(c, 400, "INVALID_SMARTPHONES",
       `Provide smartphoneId or smartphoneIds (1-${MAX_REVIEW_PHONES} distinct ids, the first is the main phone)`,
       { field: "smartphoneIds" });
   }
-  const missing = missingPhones(ids);
+  let missing = await missingPhones(ids);
+  if (missing.length) missing = await missingPhones(await currentPhoneIds(ids)); // scalone już po odczytaniu id z żądania
   if (missing.length) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found", { missing });
   return null;
 }
@@ -514,12 +481,10 @@ reviewsRouter.post("/", requireAuth, limitDaily("review"), async (c) => {
   const tooLong = lengthError(c, title, body.contentMarkdown);
   if (tooLong) return tooLong;
 
-  const phoneIds = parseReviewPhones(body.smartphoneId, body.smartphoneIds);
-  const phoneErr = phonesError(c, phoneIds);
+  const phoneIds = await parseReviewPhones(body.smartphoneId, body.smartphoneIds);
+  const phoneErr = await phonesError(c, phoneIds);
   if (phoneErr) return phoneErr;
 
-  // Nie ufamy ślepo objectKey od klienta - sprawdzamy, że plik naprawdę jest w magazynie
-  // i nie jest podpięty do innej recenzji, zanim zapiszemy na niego wskaźnik w bazie.
   const plan = body.mediaItems === undefined || body.mediaItems === null
     ? { ok: true as const, items: [] }
     : await planMedia(body.mediaItems, null);
@@ -539,23 +504,18 @@ reviewsRouter.post("/", requireAuth, limitDaily("review"), async (c) => {
     updatedAt:       new Date(),
   };
 
-  const saved = db.transaction((tx) => {
-    const problem = mediaProblem(tx, plan.items);
+  const saved = await atomically(["catalogue", "reviews"], async (w) => {
+    const problem = await mediaProblem(plan.items);
     if (problem) return fail(c, 409, problem.code, problem.message, { field: "mediaItems" });
-    const ids = currentPhones(phoneIds!);
+    const ids = await currentPhones(phoneIds!);
     if (!ids) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
     newReview.smartphoneId = ids[0]!;
-    tx.insert(review).values(newReview).run();
-    setReviewPhones(tx, newReview.id, ids);
-    if (plan.items.length) {
-      tx.insert(reviewMedia).values(plan.items.map((m) => ({
-        id: m.id, reviewId: newReview.id, type: m.type, storageUrl: m.storageUrl, displayOrder: m.displayOrder,
-      }))).run();
-    }
+    w.add(db.insert(review).values(newReview));
+    setReviewPhones(w, newReview.id, ids);
+    saveMedia(w, newReview.id, plan.items);
     return ids;
-  }, { behavior: "immediate" });
+  });
   if (saved instanceof Response) return saved;
-  if (plan.items.length) await syncMediaVisibility(newReview.id);
 
   return c.json({ ...newReview, smartphoneIds: saved, isComparison: saved.length > 1 }, 201);
 });
@@ -582,7 +542,7 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   if (!rows[0]) return fail(c, 404, "NOT_FOUND", "Not found");
 
   const current = rows[0];
-  const contentAtStart = reviewContent(db, id);
+  const contentAtStart = await reviewContent(id);
   const isAdmin = hasRole(u.role, "admin");
   const isMod   = hasRole(u.role, "moderator");
   const isOwner = u.id === current.authorId;
@@ -631,8 +591,8 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   // Telefony: pełna nowa lista (pierwszy = główny). Media: pełna nowa lista (dodanie, usunięcie, kolejność).
   let phoneIds: string[] | null = null;
   if (phonesGiven) {
-    phoneIds = parseReviewPhones(body.smartphoneId, body.smartphoneIds);
-    const phoneErr = phonesError(c, phoneIds);
+    phoneIds = await parseReviewPhones(body.smartphoneId, body.smartphoneIds);
+    const phoneErr = await phonesError(c, phoneIds);
     if (phoneErr) return phoneErr;
   }
   let plan: MediaPlanItem[] | null = null;
@@ -679,44 +639,32 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   if (statusChanged && finalStatus === "published") updates.statusReason = null;
   else if (statusChanged && !isOwner) updates.statusReason = reason;
 
-  const removedFiles: string[] = [];
   const reloadFirst = () => fail(c, 409, "ALREADY_REVIEWED", "This review has just changed. Reload it and try again.");
-  const denied = db.transaction((tx) => {
+  // wynik: odmowa albo pliki usunięte z recenzji
+  const removedFiles = await atomically(["catalogue", "reviews"], async (w): Promise<Response | string[]> => {
     // Autor mógł zmienić recenzję w trakcie zatwierdzania: nie publikujemy treści, której moderator nie widział.
-    if (!isOwner && statusChanged && finalStatus === "published" && reviewContent(tx, id) !== contentAtStart) return reloadFirst();
-    const problem = plan && mediaProblem(tx, plan);
+    if (!isOwner && statusChanged && finalStatus === "published" && await reviewContent(id) !== contentAtStart) return reloadFirst();
+    const problem = plan && await mediaProblem(plan);
     if (problem) return fail(c, 409, problem.code, problem.message, { field: "mediaItems" });
-    if (phoneIds) phoneIds = currentPhones(phoneIds);
-    if (phonesGiven && !phoneIds) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
+    const ids = phoneIds && await currentPhones(phoneIds);
+    if (phonesGiven && !ids) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
     // Status mógł się zmienić w trakcie żądania. Bez tego warunku edycja recenzji zatwierdzonej przed chwilą
     // zostawiłaby opublikowaną treść, której moderator nie widział.
-    const changed = tx.update(review).set(updates).where(and(eq(review.id, id), eq(review.status, current.status))).run().changes;
-    if (changed === 0) return reloadFirst();
-    if (phoneIds) setReviewPhones(tx, id, phoneIds);
-    if (plan) {
-      const keep = new Set(plan.map((m) => m.storageUrl));
-      for (const m of tx.select().from(reviewMedia).where(eq(reviewMedia.reviewId, id)).all()) {
-        if (!keep.has(m.storageUrl)) removedFiles.push(m.storageUrl);
-      }
-      tx.delete(reviewMedia).where(eq(reviewMedia.reviewId, id)).run();
-      if (plan.length) {
-        tx.insert(reviewMedia).values(plan.map((m) => ({
-          id: m.id, reviewId: id, type: m.type, storageUrl: m.storageUrl, displayOrder: m.displayOrder,
-        }))).run();
-      }
-    }
-    return null;
-  }, { behavior: "immediate" });
-  if (denied) return denied;
+    const now = (await db.select({ status: review.status }).from(review).where(eq(review.id, id)))[0];
+    if (now?.status !== current.status) return reloadFirst();
 
-  // Usunięte z recenzji pliki znikają z dysku; błąd sprzątania nie cofa zmiany.
-  for (const r of await Promise.allSettled(removedFiles.map((u) => deleteStoredObject(u)))) {
-    if (r.status === "rejected") console.error("[review-media] cleanup failed:", r.reason);
-  }
+    w.add(db.update(review).set(updates).where(eq(review.id, id)));
+    if (ids) setReviewPhones(w, id, ids);
+    if (!plan) return [];
+    const keep = new Set(plan.map((m) => m.storageUrl));
+    const before = await db.select({ url: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.reviewId, id));
+    w.add(db.delete(reviewMedia).where(eq(reviewMedia.reviewId, id)));
+    saveMedia(w, id, plan);
+    return before.map((m) => m.url).filter((url) => !keep.has(url));
+  });
+  if (removedFiles instanceof Response) return removedFiles;
+  await deleteFiles(removedFiles); // błąd sprzątania nie cofa zmiany
 
-  if (statusChanged || (plan && plan.some((m) => m.isNew))) {
-    await syncMediaVisibility(id);
-  }
   if (statusChanged && !isOwner) {
     await notify(current.authorId, "review_status", { reviewId: id, status: finalStatus, ...(reason ? { reason } : {}) });
   }
@@ -736,16 +684,12 @@ reviewsRouter.delete("/:id", requireAuth, limitUser("writes"), async (c) => {
 
   if (!hasRole(u.role, "admin") && u.id !== rows[0].authorId) return fail(c, 403, "FORBIDDEN", "Forbidden");
 
-  const media = await db.select({ storageUrl: reviewMedia.storageUrl })
-    .from(reviewMedia).where(eq(reviewMedia.reviewId, id));
-
-  await db.delete(review).where(eq(review.id, id)); // media, komentarze i lajki usuwają się kaskadowo
-
-  // Pliki recenzji znikają z dysku; błąd sprzątania nie cofa usunięcia recenzji.
-  const results = await Promise.allSettled(media.map((m) => deleteStoredObject(m.storageUrl)));
-  for (const r of results) {
-    if (r.status === "rejected") console.error("[review-delete] storage cleanup failed:", r.reason);
-  }
+  const files = await atomically(["reviews"], async (w) => {
+    const media = await db.select({ url: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.reviewId, id));
+    w.add(db.delete(review).where(eq(review.id, id))); // media, komentarze i lajki usuwają się kaskadowo
+    return media.map((m) => m.url);
+  });
+  await deleteFiles(files); // błąd sprzątania nie cofa usunięcia recenzji
 
   return c.json({ ok: true });
 });

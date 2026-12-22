@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, index, uniqueIndex, primaryKey } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, index, uniqueIndex, primaryKey, check } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
 export const user = sqliteTable("user", {
@@ -31,7 +31,6 @@ export const account = sqliteTable("account", {
   id: text("id").primaryKey(),
   accountId: text("account_id").notNull(),
   providerId: text("provider_id").notNull(),
-  issuer: text("issuer").notNull(),
   userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
   accessToken: text("access_token"),
   refreshToken: text("refresh_token"),
@@ -43,7 +42,7 @@ export const account = sqliteTable("account", {
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
 }, (t) => [
-  uniqueIndex("idx_account_issuer_account_id").on(t.issuer, t.accountId),
+  uniqueIndex("idx_account_provider_account_id").on(t.providerId, t.accountId),
   index("idx_account_user").on(t.userId),
 ]);
 
@@ -63,6 +62,7 @@ export const jwks = sqliteTable("jwks", {
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   alg: text("alg"),
   crv: text("crv"),
+  expiresAt: integer("expires_at", { mode: "timestamp" }),
 });
 
 export const roleChangeLog = sqliteTable("role_change_log", {
@@ -79,11 +79,13 @@ export const brand = sqliteTable("brand", {
   name: text("name", { length: 128 }).notNull().unique(),
   logoUrl: text("logo_url", { length: 512 }),
   // Klucz do porównywania nazw (lib/names.ts: brandKey): bez wielkości liter i niewidocznych znaków.
-  // null = wiersz sprzed tej kolumny, uzupełniany przy starcie.
+  // null = duplikat innej marki sprzed wprowadzenia klucza (do scalenia ręcznie).
   nameKey: text("name_key", { length: 128 }),
   // Kto i kiedy dodał markę (null = nieznane). Nie zwracać w publicznych odpowiedziach.
   addedBy: text("added_by").references(() => user.id, { onDelete: "set null" }),
   createdAt: integer("created_at", { mode: "timestamp" }),
+  // naturalKey(name), zapisywany przy dodaniu i zmianie nazwy
+  sortKey: text("sort_key"),
 }, (t) => [uniqueIndex("idx_brand_name_key").on(t.nameKey)]);
 
 export const smartphone = sqliteTable("smartphone", {
@@ -96,7 +98,7 @@ export const smartphone = sqliteTable("smartphone", {
   releaseDate: text("release_date"),
   viewCount: integer("view_count").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
-  // naturalKey(modelName) zapisany przy dodaniu i zmianie nazwy (null = wiersz sprzed tej kolumny, uzupełniany przy starcie)
+  // naturalKey(modelName) zapisany przy dodaniu i zmianie nazwy
   sortKey: text("sort_key"),
   // Skąd jest zdjęcie telefonu: adres źródła, autor i licencja (na wypadek zgłoszenia praw autorskich).
   imageSourceUrl: text("image_source_url", { length: 512 }),
@@ -212,23 +214,8 @@ export const photo = sqliteTable("photo", {
   index("idx_photo_status_date").on(t.status, t.uploadDate),
   index("idx_photo_camera").on(t.cameraId),
   index("idx_photo_uploader").on(t.uploaderId),
+  index("idx_photo_storage_url").on(t.storageUrl), // GET /media: czy ten plik jest publiczny
   index("idx_photo_camera_status_date").on(t.cameraId, t.status, sql`${t.uploadDate} DESC`),
-]);
-
-export const video = sqliteTable("video", {
-  id: text("id").primaryKey(),
-  uploaderId: text("uploader_id").notNull().references(() => user.id, { onDelete: "restrict" }),
-  cameraId: text("camera_id").notNull().references(() => camera.id, { onDelete: "restrict" }),
-  storageUrl: text("storage_url", { length: 512 }).notNull(),
-  widthPx: integer("width_px").notNull(),
-  heightPx: integer("height_px").notNull(),
-  fps: real("fps").notNull(),
-  uploadDate: integer("upload_date", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
-  status: text("status", { enum: ["pending", "verified", "deleted"] }).notNull().default("pending"),
-}, (t) => [
-  index("idx_video_camera").on(t.cameraId),
-  index("idx_video_uploader").on(t.uploaderId),
-  index("idx_video_camera_status_date").on(t.cameraId, t.status, sql`${t.uploadDate} DESC`),
 ]);
 
 export const review = sqliteTable("review", {
@@ -264,7 +251,7 @@ export const reviewSmartphone = sqliteTable("review_smartphone", {
 export const reviewMedia = sqliteTable("review_media", {
   id: text("id").primaryKey(),
   reviewId: text("review_id").notNull().references(() => review.id, { onDelete: "cascade" }),
-  type: text("type", { enum: ["photo", "video"] }).notNull(),
+  type: text("type", { enum: ["photo"] }).notNull(),
   storageUrl: text("storage_url", { length: 512 }).notNull(),
   displayOrder: integer("display_order").notNull(),
 }, (t) => [
@@ -381,3 +368,44 @@ export const userBlock = sqliteTable("user_block", {
   primaryKey({ columns: [t.blockerId, t.blockedId] }),
   index("idx_user_block_blocked").on(t.blockedId),
 ]);
+
+// ── Tabele techniczne (Cloudflare) ───────────────────────────────────────────
+
+// Numery wersji grup tabel. Zwiększają je wyzwalacze z migracji 0012 (drizzle ich nie zna); opis w db/atomically.ts.
+export const revision = sqliteTable("revision", {
+  scope: text("scope").primaryKey(),
+  n: integer("n").notNull().default(0),
+});
+
+// Zawsze pusta: próba wstawienia 0 łamie CHECK i cofa cały batch (db/atomically.ts).
+export const writeGuard = sqliteTable("write_guard", {
+  ok: integer("ok").notNull(),
+}, () => [check("write_guard_ok", sql`ok = 1`)]);
+
+// Liczniki okien czasowych (lib/counter.ts). key to skrót, bo zawiera adres IP albo e-mail.
+export const counter = sqliteTable("counter", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  resetAt: integer("reset_at").notNull(), // ms
+}, (t) => [index("idx_counter_reset").on(t.resetAt)]);
+
+// Wyświetlenia czekające na dopisanie do smartphone.view_count (services/phoneViews.ts).
+export const phoneViewPending = sqliteTable("phone_view_pending", {
+  smartphoneId: text("smartphone_id").primaryKey().references(() => smartphone.id, { onDelete: "cascade" }),
+  n: integer("n").notNull(),
+});
+
+// Obrazy wysłane do recenzji, ale w żadnej niezapisane. Zapis w recenzji usuwa wiersz, a wyjęcie z niej go przywraca;
+// pliki starsze niż 7 dni usuwa services/reviewImageCleanup.ts.
+export const reviewUpload = sqliteTable("review_upload", {
+  storageUrl: text("storage_url").primaryKey(),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+}, (t) => [index("idx_review_upload_created").on(t.createdAt)]);
+
+// Miniatury, których nie udało się zrobić przy wysyłaniu (services/mediaVariants.ts).
+export const variantJob = sqliteTable("variant_job", {
+  storageUrl: text("storage_url").primaryKey(),
+  kind: text("kind", { enum: ["photo", "review", "device"] }).notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  nextAt: integer("next_at", { mode: "timestamp" }).notNull(),
+}, (t) => [index("idx_variant_job_next").on(t.nextAt)]);
