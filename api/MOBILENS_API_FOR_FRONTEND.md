@@ -1,34 +1,35 @@
-# MobileLens API — instrukcja dla frontendu (dla AI/dewelopera)
+# Mobilens API — instrukcja dla frontendu (dla AI/dewelopera)
 
-Base URL: `https://mobilelens.duckdns.org` · wszystkie endpointy pod `/api/...` · JSON (poza uploadem) · `GET /health` → `{status:"ok"}`.
-Strona (frontend web): `https://mobilelens.me`. Wersja dokumentu: 07.11.2026 (sekcje 11–14 to dziennik zmian; najnowsze: e-mail i reset hasła w sekcji 14).
+Base URL: `https://mobilens.duckdns.org` · wszystkie endpointy pod `/api/...` · JSON (poza uploadem) · `GET /health` → `{status:"ok"}`.
+Strona (frontend web): `https://mobilens.me`. Wersja dokumentu: 22.12.2026 (sekcje 11–19 to dziennik zmian; najnowsze w sekcji 19: limity, zgłoszenia i blokowanie, powody decyzji, koniec wysyłania filmów).
 
 ## 1. Zasady ogólne
 - **Auth:** Bearer token. Po logowaniu/rejestracji odpowiedź ma `token`; wysyłaj `Authorization: Bearer <token>`. Trzymaj token w pamięci/storage, nie polegaj na ciasteczkach.
-- **CORS/Origin:** backend akceptuje tylko originy z `ALLOWED_ORIGINS` na serwerze, dokładne dopasowanie (schemat + host, bez ścieżki i `/` na końcu). Teraz: `https://mobilelens.me`, `https://www.mobilelens.me`, `https://mobilelens.github.io`, `http://localhost:5173`. Inny origin (np. `127.0.0.1`, inny port) → brak nagłówków CORS / `403 INVALID_ORIGIN` przy auth. Nowy origin dopisuje admin serwera. Aplikacje mobilne nie wysyłają `Origin`, więc ich to nie dotyczy.
+- **CORS/Origin:** backend akceptuje tylko originy z `ALLOWED_ORIGINS` na serwerze, dokładne dopasowanie (schemat + host, bez ścieżki i `/` na końcu). Teraz: `https://mobilens.me`, `https://www.mobilens.me`, `https://mobilens.github.io`, `http://localhost:5173`. Inny origin (np. `127.0.0.1`, inny port) → brak nagłówków CORS / `403 INVALID_ORIGIN` przy auth. Nowy origin dopisuje admin serwera. Aplikacje mobilne nie wysyłają `Origin`, więc ich to nie dotyczy.
 - **Błędy:** zawsze `{ "error": "<komunikat>", "code": "<STAŁY_KOD>", ...extra }` (np. `field`). Frontend powinien opierać logikę na `code`, nie na tekście.
 - **Język komunikatów:** nagłówek `Accept-Language: pl` lub `en` (albo `?lang=pl|en`).
 - **Role:** `user < reviewer < moderator < admin`. Rolę zwraca `user.role` przy logowaniu. Rola nie jest ustawiana przy rejestracji.
-- **Banned:** `403 USER_BANNED` na dowolnym endponcie z auth; logowanie zbanowanego jest odrzucone.
+- **Banned:** ban kasuje sesje, więc stary token dostaje `401 UNAUTHORIZED`, a logowanie `403 USER_BANNED` (powód i termin: sekcja 19).
 - **Paginacja:** `?page=1&limit=20` → `{data:[...], page, limit}`.
 - **Statystyki:** przy starcie aplikacji wywołaj raz `POST /api/stats/visit` (bez auth, zwraca `{counted}`).
+- **Limity:** każdy endpoint może odpowiedzieć `429 RATE_LIMITED` z nagłówkiem `Retry-After` (sekundy). Treść JSON maks. 1 MB (`413 BODY_TOO_LARGE`). Szczegóły w sekcji 19.
 - **EXIF:** frontend usuwa EXIF przed uploadem, ale wartości do pól `exif*` wysyłaj jawnie (patrz upload).
 
 ## 2. Auth (`/api/auth`, better-auth)
-- `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL}` → `{token: null, user}` — **weryfikacja e-maila jest WŁĄCZONA**: konto powstaje, ale token jest `null`, a na adres idzie mail z linkiem. `callbackURL` = **pełny adres** strony, na którą użytkownik wraca po kliknięciu (np. `https://mobilelens.me/login?verified=1`), szczegóły w sekcji 14. Hasło: min. 8 znaków, mała i wielka litera, cyfra, znak specjalny (`PASSWORD_TOO_WEAK`).
+- `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL}` → `{token: null, user}` — **weryfikacja e-maila jest WŁĄCZONA**: konto powstaje, ale token jest `null`, a na adres idzie mail z linkiem. `callbackURL` = **pełny adres** strony, na którą użytkownik wraca po kliknięciu (np. `https://mobilens.me/login?verified=1`), szczegóły w sekcji 14. Hasło: min. 8 znaków, mała i wielka litera, cyfra, znak specjalny (`PASSWORD_TOO_WEAK`).
 - `POST /api/auth/sign-in/email` `{email, password}` → `{token, user:{id,email,name,role,emailVerified,...}}`. Niepotwierdzony adres → `403 EMAIL_NOT_VERIFIED`.
 - `GET /api/auth/get-session` (Bearer) · `POST /api/auth/sign-out`.
 - Reset hasła, ponowne wysłanie maila, zmiana adresu e-mail: sekcja 14.
 - Konto: `GET /api/account/export` (eksport danych), `DELETE /api/account` (usunięcie konta), `GET /api/account/promotion` (oferta awansu), `POST /api/account/promotion/:id/accept|reject`.
 
 ## 3. Dane publiczne (bez auth)
-- `GET /api/brands`, `GET /api/brands/:id`
+- `GET /api/brands`, `GET /api/brands/:id` → `Brand` z liczbą telefonów (`phoneCount`, `verifiedPhoneCount`)
 - `GET /api/smartphones?q=&brand_id=&sort=&page=&limit=` (+ filtry: `verified`, `variable_aperture`, `optical_zoom`, `video_min_width`, `video_min_fps` — pełna lista w sekcji 11) → lista z `brandName`, `verified`. `sort`: `name` (domyślnie, nazwa modelu) | `brand` (marka, potem model) | `trending` | `new`; inna wartość → `400 INVALID_SORT`
 - `GET /api/smartphones/facets[?verified=true|false]` → zakresy filtrów z wartości w katalogu (typ `Facets` w sekcji 10); `Cache-Control: public, max-age=300` + `ETag`
 - `GET /api/smartphones/names` → `{names: string[]}` — nazwy marek (tylko z co najmniej jednym telefonem) i modeli wszystkich telefonów (także niezweryfikowanych), każda raz, dokładnie jak zapisane, posortowane rosnąco. Słownik do poprawiania literówek w wyszukiwarce („smasnug” → „Samsung”). `Cache-Control: public, max-age=300` + słaby `ETag` (`If-None-Match` → `304`).
-- `GET /api/smartphones/:id` (szczegóły + zatwierdzone aparaty z `videoModes`)
+- `GET /api/smartphones/:id` (szczegóły + zatwierdzone aparaty z `videoModes`). Id telefonu scalonego z innym działa dalej: przychodzi telefon docelowy, z **nowym** `id` w odpowiedzi.
 - `GET /api/smartphones/compare?ids=a,b,c` (2–4 id; więcej → `TOO_MANY_IDS`)
-- `GET /api/smartphones/:id/photos`, `/videos` (tylko zweryfikowane), `POST /api/smartphones/:id/view`
+- `GET /api/smartphones/:id/photos` (tylko zweryfikowane), `POST /api/smartphones/:id/view`
 - `GET /api/cameras?smartphone_id=<id>` (wymagane; zatwierdzone aparaty)
 - `GET /api/reviews?smartphone_id=<id>` (opublikowane), `GET /api/reviews/:id`, `GET /api/reviews/:id/comments`
 
@@ -57,18 +58,18 @@ API filtruje po tych wartościach: `eq_focal_min`, `eq_focal_max`, `eq_aperture_
 - `GET /api/cameras/mine` — własne zgłoszenia z statusem.
 - **Upload (multipart/form-data, jedno pole pliku o nazwie `file`; pola tekstowe wysyłaj PRZED `file`):**
   - `POST /api/upload/photo/upload` — pola: `cameraId`, `widthPx`, `heightPx`, opcjonalnie `exifFocalLength`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (zoom cyfrowy klatki: liczba 1–100, `1` = bez zoomu, `2` = wycinek 2×; inna/pusta wartość jest zapisywana jako `null` i nie przerywa uploadu) → `{id, status:"pending", objectKey, thumbUrl, mediumUrl}`. Wszystkie pola wysyłaj przed częścią `file`. Zdjęcie jest prywatne do weryfikacji moderatora.
-  - `POST /api/upload/video/upload` — pola: `cameraId`, `widthPx`, `heightPx`, `fps` (przed `file`).
-  - `POST /api/upload/review-media/upload` — tylko `file` → `{objectKey, storageUrl, url}`; `url` to podpisany link ważny 1 h (podgląd dla autora).
+  - `POST /api/upload/review-media/upload` — tylko `file`, tylko obraz → `{objectKey, storageUrl, url}`; `url` to podpisany link ważny 1 h (podgląd dla autora).
   - `POST /api/upload/device-image/upload` (moderator+) — tylko `file`.
   - Wysyłaj czyste pliki (za duży plik → `413 FILE_TOO_LARGE`).
-- **Recenzje:** `POST /api/reviews` `{smartphoneId,title,contentMarkdown,mediaItems?:[{objectKey,type:"photo"|"video",displayOrder}]}` (najpierw upload review-media, potem `objectKey` tutaj). `reviewer`+ publikuje od razu, zwykły użytkownik trafia do `pending`. `GET /api/reviews/mine`, `PATCH /api/reviews/:id` `{title?,contentMarkdown?,status?}` (status: `draft|pending|published|hidden`), `DELETE /api/reviews/:id`.
-- **Polubienia/komentarze (tylko opublikowane recenzje):** `POST|DELETE /api/reviews/:id/like`, `POST /api/reviews/:id/comments` `{content}`, `DELETE /api/reviews/comments/:commentId`. Recenzje zwracają `likeCount`, `commentCount`, `likedByMe`, `authorName`.
-- **Powiadomienia:** `GET /api/notifications?unread=1&page=&limit=`, `GET /api/notifications/unread-count`, `POST /api/notifications/read-all`, `PATCH /api/notifications/:id/read`. Typy m.in. `camera_reviewed`, oferta awansu.
+- **Recenzje:** `POST /api/reviews` `{smartphoneId,title,contentMarkdown,mediaItems?:[{objectKey,type?:"photo",displayOrder}]}` (najpierw upload review-media, potem `objectKey` tutaj). `reviewer`+ publikuje od razu, zwykły użytkownik trafia do `pending`. `GET /api/reviews/mine`, `PATCH /api/reviews/:id` `{title?,contentMarkdown?,status?}` (status: `draft|pending|published|hidden`), `DELETE /api/reviews/:id`. Tytuł maks. 256 znaków, treść maks. 200 000.
+- **Polubienia/komentarze (tylko opublikowane recenzje):** `POST|DELETE /api/reviews/:id/like`, `POST /api/reviews/:id/comments` `{content}`, `DELETE /api/reviews/comments/:commentId` (autor albo moderator+). Recenzje zwracają `likeCount`, `commentCount`, `likedByMe`, `authorName`.
+- **Powiadomienia:** `GET /api/notifications?unread=1&page=&limit=`, `GET /api/notifications/unread-count`, `POST /api/notifications/read-all`, `PATCH /api/notifications/:id/read`. Typy i payload: sekcja 10. Każde ma też `phone` i `review` do pokazania nazwy.
+- **Zgłaszanie treści i blokowanie użytkowników:** `POST /api/reports`, `/api/account/blocks` — sekcja 19.
 
 ## 5. Moderator (`moderator`+)
 - `POST|PATCH /api/brands`, `PATCH /api/smartphones/:id` (edycja telefonu; `PATCH` ustawia telefon jako zweryfikowany). Telefon dodany przez moderatora (`POST`) jest od razu zweryfikowany i tylko moderator może ustawić mu `imageUrl`.
-- `GET /api/cameras/pending` (każde zgłoszenie ma `videoModes`, `samples`, `phone`), `DELETE /api/cameras/:id` (usunięcie aparatu razem z jego zdjęciami, filmami i trybami wideo → `{ok, deletedPhotos, deletedVideos}`; `404 CAMERA_NOT_FOUND`).
-- `PATCH /api/cameras/:id` — edycja specyfikacji bez zmiany statusu; `PATCH /api/cameras/:id/review` `{status:"approved"|"rejected", ...poprawki}` — rozpatrzenie zgłoszenia `pending` (inaczej `409 ALREADY_REVIEWED`; aparat identyczny z zatwierdzonym → `409 CAMERA_EXISTS`). Zdjęcia próbne nie są wymagane, `samples` to tylko informacja.
+- `GET /api/cameras/pending` (każde zgłoszenie ma `videoModes`, `samples`, `phone`), `DELETE /api/cameras/:id` (usunięcie aparatu razem z jego zdjęciami i trybami wideo → `{ok, deletedPhotos, deletedVideos}`; `deletedVideos` zostaje tylko dla zgodności i zniknie; `404 CAMERA_NOT_FOUND`).
+- `PATCH /api/cameras/:id` — edycja specyfikacji bez zmiany statusu; `PATCH /api/cameras/:id/review` `{status:"approved"|"rejected", reason?, ...poprawki}` — rozpatrzenie zgłoszenia `pending` (inaczej `409 ALREADY_REVIEWED`; aparat identyczny z zatwierdzonym → `409 CAMERA_EXISTS`). Zdjęcia próbne nie są wymagane, `samples` to tylko informacja.
   Obie ścieżki zwracają `{ok:true, camera: Camera & {videoModes: VideoMode[]}}`.
 - **Tryby wideo** (np. dopisanie 4K 60 fps albo 1080p 960 fps, których telefon nie zgłosił): opcjonalne pole `videoModes: [{widthPx, heightPx, fpsMax, note?}]` w obu PATCH.
   - To **pełna docelowa lista**: brak pola = bez zmian, `[]` usuwa wszystkie tryby. Same `videoModes` wystarczą (bez `NOTHING_TO_UPDATE`).
@@ -77,21 +78,22 @@ API filtruje po tych wartościach: `eq_focal_min`, `eq_focal_max`, `eq_aperture_
   - Zapis aparatu, statusu i trybów w jednej transakcji.
   - Panel: w karcie zgłoszenia / aparatu lista `videoModes` z polami szer. × wys. × fps + notatka, „Dodaj tryb”, „×” przy trybie; „Zapisz” → `PATCH /api/cameras/:id {videoModes:[...]}`, „Approve” → `PATCH /api/cameras/:id/review {status:"approved", videoModes:[...]}`. Wysyłaj całą listę, także niezmienione tryby.
 - Porządki w `sensorFormat` (wartości wyliczone dawniej przez aplikację): `GET /api/cameras/sensor-format-review`, `POST /api/cameras/:id/sensor-format-review` — sekcja 16.
-- `GET /api/reviews/pending`; zatwierdzanie recenzji: `PATCH /api/reviews/:id` `{status:"published"|"draft"}` (tylko z `pending`).
-- Media: `GET /api/admin/media/pending`, `PATCH /api/admin/media/photos|videos/:id` `{status:"verified"|"deleted"}`, `PATCH …/:id/metadata`.
+- `GET /api/reviews/pending`; zatwierdzanie recenzji: `PATCH /api/reviews/:id` `{status:"published"|"draft", reason?}` (tylko z `pending`).
+- Media: `GET /api/admin/media/pending`, `PATCH /api/admin/media/photos/:id` `{status:"verified"|"deleted", reason?}`, `PATCH …/:id/metadata`.
+- Zgłoszenia od użytkowników: `GET /api/admin/reports`, `PATCH /api/admin/reports/:id`; kody modelu: `GET /api/admin/build-models`, `DELETE /api/admin/build-models/:key` — sekcja 19.
 - Statystyki: `GET /api/admin/stats`, `GET /api/admin/dashboard`.
 
 ## 6. Admin (`admin`)
 - `GET /api/admin/users`, `PATCH /api/admin/users/:id/role` `{role}` (awans do `reviewer` = oferta, `202 pending`; użytkownik akceptuje w `/api/account/promotion`), `GET|DELETE /api/admin/promotions…`, `DELETE /api/admin/users/:id`, `GET /api/admin/role-log`.
 - Bany: `POST /api/admin/users/:id/ban` `{reason (≤500), expiresAt?: ISO przyszła data}`, `DELETE /api/admin/users/:id/ban`, `GET /api/admin/bans`.
-- Ukryte recenzje: `GET /api/reviews/hidden`; usuwanie: `DELETE /api/reviews/:id`, marek/telefonów: `DELETE /api/brands|smartphones/:id` (usunięcie telefonu usuwa też jego aparaty, zdjęcia i filmy; `404 SMARTPHONE_NOT_FOUND`).
+- Ukryte recenzje: `GET /api/reviews/hidden`; usuwanie: `DELETE /api/reviews/:id`, marek/telefonów: `DELETE /api/brands|smartphones/:id` (usunięcie telefonu usuwa też jego aparaty i zdjęcia; `404 SMARTPHONE_NOT_FOUND`; marka z telefonami → `409 BRAND_IN_USE`).
 
 ## 7. Media
-- Publiczne pliki (zdjęcia urządzeń, zweryfikowane zdjęcia/wideo, opublikowane media recenzji) są pod `https://mobilelens.duckdns.org/media/...`. Używaj pola `url`/`imageUrl` z odpowiedzi API — nie składaj adresów ręcznie.
-- Prywatne pliki (przed weryfikacją) mają podpisane linki `/api/media/private/...?exp&sig` (ważne 1–2 h, wideo z Range). Po wygaśnięciu pobierz zasób z API ponownie.
+- Publiczne pliki (zdjęcia urządzeń, zweryfikowane zdjęcia, opublikowane media recenzji) są pod `https://mobilens.duckdns.org/media/...`. Używaj pola `url`/`imageUrl` z odpowiedzi API — nie składaj adresów ręcznie.
+- Prywatne pliki (przed weryfikacją) mają podpisane linki `/api/media/private/...?exp&sig` (ważne 1–2 h). Po wygaśnięciu pobierz zasób z API ponownie.
 
 ## 8. Najczęstsze kody błędów
-`UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
+`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `UPLOADS_PAUSED`(503) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`(400) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, adres strony spoza `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
 
 ## 9. Konto testowe (tylko dev)
 `admin@test.com` / `Test1234!Admin` (rola admin). Zmień/usuń przed oddaniem projektu.
@@ -104,7 +106,8 @@ type Role = "user" | "reviewer" | "moderator" | "admin";
 type Paged<T> = { data: T[]; page: number; limit: number };
 
 // ── katalog ──
-type Brand = { id: string; name: string; logoUrl: string | null };
+type Brand = { id: string; name: string; logoUrl: string | null;
+  phoneCount: number; verifiedPhoneCount: number };   // wszystkie telefony marki / tylko zweryfikowane
 type PhoneListItem = {              // GET /api/smartphones -> Paged<PhoneListItem> & {total:number; sort:string}
   id: string; modelName: string; imageUrl: string | null; releaseDate: string | null; // "YYYY-MM-DD"
   viewCount: number; brandId: string; brandName: string | null; createdAt: string; verified: boolean;
@@ -149,6 +152,7 @@ type Camera = {                     // GET /api/cameras?smartphone_id, elementy 
   photoWidthPx: number | null; photoHeightPx: number | null; // maks. wymiary zdjęcia, zawsze szerokość ≥ wysokość
   aspectRatio: string | null;       // "4:3" | "3:2" | "1:1" | ...
   note: string | null;              // notatka moderatora (tylko moderator ją ustawia) -> przypis pod specyfikacją
+  reviewReason?: string | null;     // powód decyzji moderatora; tylko w /cameras/mine, /cameras/pending i odpowiedziach PATCH
   videoModes?: VideoMode[];         // jest w GET /cameras?smartphone_id, detalu telefonu, /cameras/pending, /cameras/mine i w odpowiedzi PATCH
   samples?: CameraSamples;          // jest w POST /cameras, GET /cameras/mine, GET /cameras/pending
 };
@@ -159,6 +163,7 @@ type PhoneDetail = {                // GET /api/smartphones/:id ; /compare?ids= 
   imageThumbUrl: string | null;     // miniatura 512 px
   imageMediumUrl: string | null;    // 1024 px
   buildModels: string[];            // kody modelu z urządzeń, np. ["SM-S928B","SM-S928U"]
+  imageSourceUrl: string | null; imageAuthor: string | null; imageLicence: string | null; // skąd jest zdjęcie telefonu
   cameras: Camera[];                // tylko status "approved", z videoModes
 };
 type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<PhotoItem> (tylko zweryfikowane)
@@ -173,12 +178,12 @@ type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<
   exifDigitalZoom: number | null;   // zoom cyfrowy zapisanej klatki względem pola widzenia aparatu: 1 = bez zoomu, 2 = wycinek 2x, null = nieznany
                                     // ekwiwalent 35 mm klatki = exifFocalLength * cropFactor aparatu * exifDigitalZoom
 };   // odpowiedź: { data, page, limit, total }
-type VideoItem = Omit<PhotoItem, "exifFocalLength" | "exifAperture" | "exifIso" | "exifShutterSpeed" | "exifDigitalZoom"> & { fps: number };   // GET /api/smartphones/:id/videos
 
 // ── recenzje ──
+// type: "video" tylko w dawnych recenzjach, nowych filmów nie można dodać (sekcja 19)
 type ReviewMedia = { id: string; reviewId: string; type: "photo" | "video"; storageUrl: string; displayOrder: number; url: string | null;
-  thumbUrl: string | null;          // 480 px WebP dla zdjęć (siatka); null dla filmów
-  mediumUrl: string | null };       // 1280 px WebP dla zdjęć (w treści recenzji); url = oryginał w pełnej rozdzielczości z EXIF aparatu
+  thumbUrl: string | null;          // 480 px WebP (siatka); null -> url
+  mediumUrl: string | null };       // 1280 px WebP (w treści recenzji); url = oryginał w pełnej rozdzielczości z EXIF aparatu
 type PhoneSummary = { id: string; modelName: string; brandName: string | null; imageUrl: string | null;
   imageThumbUrl: string | null; imageMediumUrl: string | null };
 type Review = {                     // GET /reviews?smartphone_id (tablica), /reviews/:id, /mine, /pending, /hidden
@@ -189,6 +194,7 @@ type Review = {                     // GET /reviews?smartphone_id (tablica), /re
   smartphoneIds: string[];          // wszystkie telefony recenzji, główny pierwszy (zwykła recenzja: 1 element)
   phones: PhoneSummary[];           // to samo z nazwami i zdjęciami, w tej samej kolejności
   isComparison: boolean;            // smartphoneIds.length > 1
+  statusReason?: string | null;     // powód ostatniej decyzji moderatora; pole przychodzi tylko do autora i moderatorów
 };   // listy: tablica Review[]; z ?page/&limit -> { data, page, limit, total }
 type ReviewSummary = Omit<Review, "contentMarkdown" | "media"> & {   // listy z ?summary=1
   excerpt: string; coverUrl: string | null; mediaCount: number;
@@ -203,29 +209,31 @@ type Favorite = { smartphoneId: string; addedAt: string; modelName: string | nul
   brandId: string | null; releaseDate: string | null; verified: boolean; imageThumbUrl: string | null; imageMediumUrl: string | null };
 // GET /api/favorites -> Favorite[] (najnowsze pierwsze)
 type Notification = {               // GET /api/notifications -> Paged<Notification> ; /unread-count -> {unread:number}
-  id: string; type: "camera_reviewed" | "promotion_offer" | "promotion_decision" | "review_status" | "role_changed";
+  id: string; type: "camera_reviewed" | "promotion_offer" | "promotion_decision" | "review_status" | "role_changed"
+    | "photo_reviewed" | "review_comment";   // dwa ostatnie wyłączone, dopóki aplikacje ich nie obsłużą; nieznany typ pomijaj
   payload: Record<string, unknown>; read: boolean; createdAt: string;
+  phone: PhoneSummary | null;       // telefon, którego dotyczy (aktualna nazwa); null = nie dotyczy albo już nie istnieje
+  review: { id: string; title: string } | null; // jw. dla recenzji
 };
-// payload: camera_reviewed {cameraId,smartphoneId,status} · review_status {reviewId,status} ·
-//          promotion_offer {offerId,offeredBy} · promotion_decision {offerId,userId,decision:"accepted"|"rejected"} · role_changed {previousRole,newRole}
+// payload: camera_reviewed {cameraId,smartphoneId,status,reason?} · review_status {reviewId,status,reason?} ·
+//          promotion_offer {offerId,offeredBy} · promotion_decision {offerId,userId,decision:"accepted"|"rejected"} · role_changed {previousRole,newRole} ·
+//          photo_reviewed {smartphoneId,status:"verified"|"deleted",count,reason?} · review_comment {reviewId,commentId,authorId,authorName,count}
 type PromotionOffer = { id: string; userId: string; offeredBy: string | null; status: "pending" | "accepted" | "rejected" | "cancelled"; createdAt: string; respondedAt: string | null };
-// GET /api/account/promotion -> PromotionOffer | null ; POST .../accept|reject -> {ok:true; status:"accepted"|"rejected"}
+// GET /api/account/promotion -> (PromotionOffer & {targetRole}) | null ; POST .../accept|reject -> {ok:true; status:"accepted"|"rejected"}
 
 // ── upload ──
 // POST /upload/photo/upload   -> 201 {id; status:"pending"; objectKey; thumbUrl; mediumUrl}
 // GET  /upload/photos/mine    -> {data: MyPhoto[]; page; limit; total}   (sekcja 12)
-// POST /upload/video/upload   -> 201 {id; status:"pending"; objectKey}
-// POST /upload/review-media/upload -> 201 {objectKey; storageUrl; url; type:"photo"|"video"; widthPx; heightPx; thumbUrl; mediumUrl}
-//      (objectKey wstaw do mediaItems recenzji; widthPx/heightPx oryginału po uwzględnieniu orientacji, null dla filmów)
+// POST /upload/review-media/upload -> 201 {objectKey; storageUrl; url; type:"photo"; widthPx; heightPx; thumbUrl; mediumUrl}
+//      (objectKey wstaw do mediaItems recenzji; widthPx/heightPx oryginału po uwzględnieniu orientacji)
 // POST /upload/device-image/upload -> 201 {objectKey; storageUrl; url; imageThumbUrl; imageMediumUrl}   (storageUrl wstaw jako imageUrl telefonu lub logoUrl marki)
 
 // ── moderator / admin ──
-// GET /admin/media/pending -> {photos: (PhotoRow & {url})[]; videos: (VideoRow & {url})[]}
-//   PhotoRow = {id,uploaderId,cameraId,storageUrl,exifFocalLength,exifAperture,exifIso,exifShutterSpeed,exifDigitalZoom,widthPx,heightPx,uploadDate,status}
-//   VideoRow = {id,uploaderId,cameraId,storageUrl,widthPx,heightPx,fps,uploadDate,status}  ; url = podpisany link 1 h
-// PATCH /admin/media/photos|videos/:id -> {ok:true} ; .../metadata body: foto {cameraId?,exifFocalLength?,exifAperture?,exifIso?,exifShutterSpeed?,exifDigitalZoom? (1–100 albo null, inaczej 400),widthPx?,heightPx?} wideo {cameraId?,widthPx?,heightPx?,fps?}
+// GET /admin/media/pending -> {photos: (PhotoRow & {url; thumbUrl})[]; videos: []}   (videos zawsze puste, zniknie; ?page/&limit: sekcja 19)
+//   PhotoRow = {id,uploaderId,cameraId,storageUrl,exifFocalLength,exifAperture,exifIso,exifShutterSpeed,exifDigitalZoom,widthPx,heightPx,uploadDate,status,reviewReason}  ; url = podpisany link 1 h
+// PATCH /admin/media/photos/:id -> {ok:true} ; .../metadata body: {cameraId?,exifFocalLength?,exifAperture?,exifIso?,exifShutterSpeed?,exifDigitalZoom? (1–100 albo null, inaczej 400),widthPx?,heightPx?}
 type AdminUser = { id: string; name: string; email: string; username: string | null; role: Role; createdAt: string; isDeleted: boolean };
-// GET /admin/users -> AdminUser[]
+// GET /admin/users -> AdminUser[] ; z ?page, ?limit albo ?q -> Paged<AdminUser> & {total:number}   (sekcja 19)
 // PATCH /admin/users/:id/role {role} -> 200 {ok;previousRole;newRole}  ALBO 202 {ok;status:"pending";offerId} (awans user->reviewer = oferta)
 // GET /admin/promotions -> (PromotionOffer & {userName:string})[] ; DELETE /admin/promotions/:id -> {ok:true}
 type Ban = { id: string; userId: string; userName?: string; reason: string; bannedBy: string; createdAt: string; expiresAt: string | null; revokedAt?: string | null; active?: boolean };
@@ -235,13 +243,13 @@ type Stats = { visitsLast24h: number; visitsLastWeek: number; activeUsers: numbe
   databaseSubmissions: number; pendingSubmissions: number; phonesInDatabase: number };
 // GET /admin/stats -> Stats ; GET /admin/dashboard -> {reviewSubmissions: Review-like[]; recentBans: Ban[]; hiddenReviews: Review-like[]; stats: Stats}
 // GET /admin/role-log -> {id,targetId,previousRole,newRole,changedAt,changedBy}[]
-// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, videos}
-// proste potwierdzenia: {ok:true}   (DELETE-y, PATCH /cameras/:id/review, PATCH /smartphones/:id, PATCH /brands/:id)
-// POST /brands -> 201 {id,name,logoUrl} ; POST /smartphones -> 201|200 {id,brandId,addedBy,verifiedBy,modelName,imageUrl,releaseDate,viewCount,createdAt,verified:boolean,existing:boolean}
+// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, videos, reports, blocks}
+// proste potwierdzenia: {ok:true}   (DELETE-y, PATCH /smartphones/:id, PATCH /brands/:id)
+// POST /brands -> 201 Brand ; POST /smartphones -> 201|200 {id,brandId,addedBy,verifiedBy,modelName,imageUrl,imageThumbUrl,imageMediumUrl,imageSourceUrl,imageAuthor,imageLicence,buildModels,releaseDate,viewCount,createdAt,verified:boolean,existing:boolean}
 ```
 
 Uwagi:
-- `GET /api/smartphones/:id` **nie** liczy wyświetleń. Liczenie robi `POST /api/smartphones/:id/view` (raz przy wejściu na ekran szczegółów) → `{counted:boolean}`. Bez tego "Trending" się nie zmienia.
+- `GET /api/smartphones/:id` **nie** liczy wyświetleń. Liczenie robi `POST /api/smartphones/:id/view` (raz przy wejściu na ekran szczegółów) → `{counted:boolean}`. Bez tego "Trending" się nie zmienia. `viewCount` w odpowiedziach rośnie z opóźnieniem do 5 minut.
 - Błąd zawsze ma kształt `{error:string; code:string; field?:string}` (pkt 1). Walidacja aparatu: `code:"INVALID_FIELD"` + `field`.
 - Pole `verified` telefonu = `verifiedBy !== null` (moderator robi `PATCH /smartphones/:id`).
 
@@ -285,10 +293,10 @@ Stare pola i parametry działają jak dotąd. Nowe:
 - Moderator: `POST /api/smartphones/:id/merge {sourceId}` — scala duplikat `sourceId` z telefonem `:id` (aparaty ze zdjęciami, recenzje, ulubione, kody, wyświetlenia; nazwa duplikatu trafia do kodów) i usuwa duplikat → `{ok, moved:{cameras,reviews,favorites,buildModels}, smartphone: PhoneDetail}`.
 
 **Galeria**
-- `GET /api/smartphones/:id/photos|videos`: `total`, filtry `camera_id`, `facing`; tylko zdjęcia zatwierdzonych aparatów. Zdjęcia mają `thumbUrl` (480 px) i `mediumUrl` (1280 px), `null` → `url`.
+- `GET /api/smartphones/:id/photos`: `total`, filtry `camera_id`, `facing`; tylko zdjęcia zatwierdzonych aparatów. Zdjęcia mają `thumbUrl` (480 px) i `mediumUrl` (1280 px), `null` → `url`.
 
 **Upload**
-- Typ pliku jest rozpoznawany po zawartości (nie po nagłówku). Zdjęcia: JPEG, PNG, WebP, GIF, HEIC, AVIF; filmy: MP4, MOV, WebM; inne → `400 UNSUPPORTED_MEDIA_TYPE`.
+- Typ pliku jest rozpoznawany po zawartości (nie po nagłówku). Zdjęcia: JPEG, PNG, WebP, GIF, HEIC, AVIF; inne (także filmy, od sekcji 19) → `400 UNSUPPORTED_MEDIA_TYPE`.
 - Backend sam usuwa metadane ze zdjęć bezstratnie; orientacja zostaje. Wartości `exif*` nadal wysyłaj w polach formularza. (Od wersji z sekcji 12 dane aparatu w EXIF zostają, znikają tylko prywatne.)
 - HEIC jest przyjmowany, ale bez miniatur (`thumbUrl:null`) i bez usuwania metadanych — iOS: najlepiej wysyłać JPEG.
 - ~~Obrazy w recenzjach: maks. 15 MB, zmniejszane do 2048 px.~~ (zmienione w sekcji 12: pełna rozdzielczość, maks. 60 MB). Zdjęcie telefonu: zmniejszane do 1600 px, HEIC odrzucany.
@@ -326,7 +334,7 @@ Addytywne, z jednym wyjątkiem: **`ois` i `afZones` aparatu mogą być `null`** 
 **Edycja mediów recenzji: `PATCH /api/reviews/:id {mediaItems:[...]}`** (tylko autor)
 - `mediaItems` to **pełna docelowa lista** (dodanie, usunięcie, kolejność w jednym żądaniu). Element:
   - istniejące medium: `{ "id": "<id z media[]>" }` albo `{ "objectKey": "<klucz już podpiętego pliku>" }`,
-  - nowy plik z `/api/upload/review-media/upload`: `{ "objectKey": "...", "type"?: "photo"|"video" }` (typ domyślnie z rozszerzenia),
+  - nowy plik z `/api/upload/review-media/upload`: `{ "objectKey": "...", "type"?: "photo" }` (`"video"` → `400 INVALID_MEDIA`),
   - opcjonalnie `displayOrder` (liczba) — sortowanie; bez niego kolejność tablicy. Backend numeruje od 0.
 - Media, których nie ma na liście, są usuwane (także pliki z dysku). `[]` usuwa wszystko. Bez pola `mediaItems` media się nie zmieniają.
 - Maks. 30 elementów. Błędy: `400 INVALID_MEDIA` (zły element, obce `id`, duplikat, zły `objectKey`), `409 UPLOAD_NOT_FOUND`, `409 INVALID_MEDIA` (plik należy do innej recenzji).
@@ -377,24 +385,24 @@ Addytywne, z jednym wyjątkiem: **`ois` i `afZones` aparatu mogą być `null`** 
 
 
 ## 14. E-mail: weryfikacja, reset hasła, zmiana adresu (04–06.11.2026)
-Maile wysyła serwer (Resend, nadawca `MobileLens <no-reply@mobilelens.me>`), treść PL + EN. Linki w mailach prowadzą najpierw do API (`mobilelens.duckdns.org/api/auth/...`), API sprawdza token i **przekierowuje na adres podany przez klienta**. Ten adres musi być **pełny** (`https://...`) i mieć domenę z `ALLOWED_ORIGINS` — na stronie najprościej `` `${window.location.origin}/...` ``. Adres względny (`"/login"`) albo brak adresu (domyślnie `"/"`) kończy się na domenie API; od 06.11 API przekierowuje wtedy jeszcze raz na `https://mobilelens.me` + ta sama ścieżka, ale bez komunikatu dla użytkownika — podawaj pełny adres.
+Maile wysyła serwer (Resend, nadawca `Mobilens <no-reply@mobilens.me>`), treść PL + EN. Linki w mailach prowadzą najpierw do API (`mobilens.duckdns.org/api/auth/...`), API sprawdza token i **przekierowuje na adres podany przez klienta**. Ten adres musi być **pełny** (`https://...`) i mieć domenę z `ALLOWED_ORIGINS` — na stronie najprościej `` `${window.location.origin}/...` ``. Adres względny (`"/login"`) albo brak adresu (domyślnie `"/"`) kończy się na domenie API; od 06.11 API przekierowuje wtedy jeszcze raz na `https://mobilens.me` + ta sama ścieżka, ale bez komunikatu dla użytkownika — podawaj pełny adres.
 
 **Rejestracja i weryfikacja**
-1. `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL: "https://mobilelens.me/login?verified=1"}` → `{token: null, user: {emailVerified: false, ...}}`. Pokaż „Sprawdź skrzynkę i kliknij link”.
+1. `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL: "https://mobilens.me/login?verified=1"}` → `{token: null, user: {emailVerified: false, ...}}`. Pokaż „Sprawdź skrzynkę i kliknij link”.
 2. Link z maila (ważny 24 h) → API potwierdza adres → przekierowanie na `callbackURL`. Przy błędzie: `callbackURL?error=TOKEN_EXPIRED` albo `?error=INVALID_TOKEN` — pokaż „Link wygasł, wyślij ponownie”.
 3. Logowanie przed potwierdzeniem → `403 EMAIL_NOT_VERIFIED`. Przycisk „Wyślij ponownie”: `POST /api/auth/send-verification-email` `{email, callbackURL}` → `{status: true}`.
 4. Po potwierdzeniu użytkownik loguje się normalnie (`sign-in/email` → token). API ustawia też ciasteczko sesji dla swojej domeny, ale strona i aplikacje używają tokenu, więc tego ciasteczka nie wykorzystują.
 
 **Reset hasła**
-1. „Nie pamiętam hasła”: `POST /api/auth/request-password-reset` `{email, redirectTo: "https://mobilelens.me/reset-password"}` → zawsze `{status: true, message}` (także gdy konta nie ma — nie da się sprawdzić, czy adres jest zarejestrowany).
+1. „Nie pamiętam hasła”: `POST /api/auth/request-password-reset` `{email, redirectTo: "https://mobilens.me/reset-password"}` → zawsze `{status: true, message}` (także gdy konta nie ma — nie da się sprawdzić, czy adres jest zarejestrowany).
 2. Link z maila (ważny 1 h, jednorazowy) → przekierowanie na `redirectTo?token=XYZ`; przy złym/wygasłym linku `redirectTo?error=INVALID_TOKEN`.
 3. Strona `/reset-password` czyta `token` z adresu i wysyła `POST /api/auth/reset-password` `{newPassword, token}` → `{status: true}`. Błędy: `INVALID_TOKEN` (400), `PASSWORD_TOO_WEAK` (400). Potem zwykłe logowanie.
 - Zmiana znanego hasła (zalogowany): `POST /api/auth/change-password` `{currentPassword, newPassword, revokeOtherSessions?}`.
 
 **Zmiana adresu e-mail (zalogowany)**
-- `POST /api/auth/change-email` `{newEmail, callbackURL: "https://mobilelens.me/account"}`. Mail z potwierdzeniem idzie na **obecny** adres; adres zmienia się po kliknięciu linku (przekierowanie na `callbackURL`).
+- `POST /api/auth/change-email` `{newEmail, callbackURL: "https://mobilens.me/account"}`. Mail z potwierdzeniem idzie na **obecny** adres; adres zmienia się po kliknięciu linku (przekierowanie na `callbackURL`).
 
-**Aplikacje mobilne** — linki z maili otwierają się w przeglądarce na stronie `mobilelens.me` (formularz resetu, komunikat po weryfikacji); aplikacja nie musi obsługiwać tokenów z maili. Wystarczy: przycisk „Nie pamiętam hasła” (`request-password-reset` z `redirectTo` na stronę), obsługa `EMAIL_NOT_VERIFIED` z „Wyślij ponownie” i `callbackURL` na stronę przy rejestracji. (Otwieranie linków w aplikacji — App Links / Universal Links — nie jest skonfigurowane.)
+**Aplikacje mobilne** — linki z maili otwierają się w przeglądarce na stronie `mobilens.me` (formularz resetu, komunikat po weryfikacji); aplikacja nie musi obsługiwać tokenów z maili. Wystarczy: przycisk „Nie pamiętam hasła” (`request-password-reset` z `redirectTo` na stronę), obsługa `EMAIL_NOT_VERIFIED` z „Wyślij ponownie” i `callbackURL` na stronę przy rejestracji. (Otwieranie linków w aplikacji — App Links / Universal Links — nie jest skonfigurowane.)
 
 **Strona na GitHub Pages** — routing `BrowserRouter` wymaga `404.html` (kopia `index.html`, np. `"build": "vite build && cp dist/index.html dist/404.html"`), inaczej przekierowanie na `/login` albo `/reset-password` daje 404 GitHuba.
 
@@ -404,7 +412,7 @@ Maile wysyła serwer (Resend, nadawca `MobileLens <no-reply@mobilelens.me>`), tr
 - Aparaty: `sensorModel`, `videoModes` edytowalne przez moderatora (PATCH), limit `fpsMax` 2000, `ois`/`afZones` mogą być `null`.
 - Zdjęcia w galerii i `/upload/photos/mine`: `exifFocalLength`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (1–100 albo `null`; ekwiwalent 35 mm klatki = ogniskowa × crop × zoom).
 - Liczby bez szumu float32 (6 cyfr znaczących; 2.4000000953 → 2.4).
-- Wejście przeglądarką na domenę API poza `/api` (np. `https://mobilelens.duckdns.org/account`) → `302` na `https://mobilelens.me/account`.
+- Wejście przeglądarką na domenę API poza `/api` (np. `https://mobilens.duckdns.org/account`) → `302` na `https://mobilens.me/account`.
 
 
 ## 16. Rozmiar matrycy: wartość podana vs przybliżenie (08.11.2026)
@@ -514,3 +522,101 @@ Przykłady:
 - **`GET /api/smartphones/names`** (nowy, publiczny) → `{"names": ["Galaxy S24 Ultra", "Google", "Pixel 9 Pro", "Samsung"]}`. Zastępuje przeglądanie całej listy telefonów przy poprawianiu literówek. Opis w sekcji 3.
 - Galeria `GET /api/smartphones/:id/photos` zwraca dane zdjęcia (`exifFocalLength` — ogniskowa rzeczywista w mm, `exifAperture`, `exifIso`, `exifShutterSpeed` w sekundach, `exifDigitalZoom`) od 06.11 (sekcja 15); `null` = nieznane.
 - Upload do galerii (`/api/upload/photo/upload`): pola liczbowe `exif*` przyjmują też ułamek, np. `exifShutterSpeed=1/731` → `0.00137`. Wcześniej taka wartość była zapisywana jako `null`.
+
+
+## 19. Zmiany 22.12.2026: limity, zgłoszenia i blokowanie, powody decyzji, koniec wysyłania filmów
+Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpointami filmów. Tryby wideo aparatów (`videoModes`) i filtry wideo są bez zmian.
+
+**Koniec wysyłania filmów**
+- Usunięte (→ `404`): `POST /api/upload/video/upload`, `GET /api/smartphones/:id/videos`, `PATCH /api/admin/media/videos/:id` i `…/metadata`.
+- `POST /api/upload/review-media/upload` przyjmuje tylko obrazy (JPEG, PNG, WebP, GIF, HEIC, AVIF, maks. 60 MB); film → `400 UNSUPPORTED_MEDIA_TYPE`. `type` w odpowiedzi to zawsze `"photo"`.
+- `mediaItems` z `type: "video"` albo kluczem filmu → `400 INVALID_MEDIA`.
+- `GET /api/admin/media/pending` nadal ma `videos: []`, a `DELETE /api/cameras/:id` nadal `deletedVideos`, dopóki panel WWW je czyta.
+
+**Obrazy**
+- Plik maks. 60 MB (całe żądanie 61 MB) → `413 FILE_TOO_LARGE`.
+- `thumbUrl` i `mediumUrl` mogą być `null` nie tylko dla HEIC, ale też dla bardzo dużych obrazów AVIF, GIF, progresywnych JPEG i PNG z przeplotem. Zasada bez zmian: `null` → następny większy.
+- Obraz wysłany do recenzji, ale niezapisany w niej przez 7 dni, jest usuwany. Użycie go później → `409 UPLOAD_NOT_FOUND`: wyślij go ponownie (ważne dla szkiców trzymanych w aplikacji).
+- Podpisane linki nadal obsługują `Range` (np. odczyt samego EXIF z początku pliku).
+
+**Limity** — `429 RATE_LIMITED` + nagłówek `Retry-After` (sekundy, dostępny też dla strony przez CORS). Pokaż „Zbyt wiele żądań, spróbuj ponownie za …” i nie ponawiaj wcześniej.
+
+| Na adres IP | Limit |
+|---|---|
+| Listy, wyszukiwanie i strony telefonów, marki | 300 na minutę |
+| Wyszukiwanie z filtrami aparatu | 60 na minutę |
+| Liczenie wyświetleń i wizyt | 60 na minutę |
+| Nowe konta | 20 na godzinę |
+| Wszystko pod `/api` razem (bez podpisanych linków do plików) | 600 na minutę |
+
+| Na użytkownika (moderator i admin: 10× więcej) | Limit |
+|---|---|
+| Zdjęcia do galerii i recenzji razem | 100 plików i 2 GB na dobę (nieudane też się liczą) |
+| Nowe recenzje | 10 na dobę |
+| Komentarze | 5 na minutę i 100 na dobę |
+| Zgłoszenia aparatów | 30 na dobę |
+| Nowe kody modelu przy istniejących telefonach | 5 na dobę (kolejne są pomijane, bez błędu) |
+| Polubienia, edycje, zgłoszenia treści i blokady razem | 60 na minutę |
+| Ulubione (dodawanie i usuwanie) | 300 na minutę |
+
+- 10× większe limity moderatora i admina dotyczą tylko tej drugiej tabeli.
+- Kilka ulubionych naraz: `POST /api/favorites/bulk` i `/bulk-delete` (do 200 id) to jedno żądanie i jedno użycie limitu. Po `429` poczekajcie `Retry-After` i ponówcie, zamiast cofać zmianę.
+- Doba liczy się w UTC. Nowe telefony: jak dotąd 10 na 24 h; dochodzi limit nowych **marek** (2 na dobę na użytkownika i wspólny limit dla wszystkich). Oba → `429 PHONE_LIMIT_REACHED`. Telefon, który już jest w katalogu, zwraca `200` także po limicie.
+- Treść żądania poza `/api/upload`: maks. 1 MB → `413 BODY_TOO_LARGE`.
+- `q` w katalogu: maks. 100 znaków, id marki maks. 64 → `400 INVALID_FILTER` (`field: "q"` / `"brand_id"`). **Ustawcie w polu wyszukiwania limit 100 znaków.** Najwyżej 10 elementów `cameras[]`, licząc puste.
+- Recenzja: `title` maks. 256, `contentMarkdown` maks. 200 000 znaków → `400 INVALID_FIELD` + `field`.
+- Mało miejsca na serwerze: wysyłanie plików → `503 UPLOADS_PAUSED`. Pokaż „Wysyłanie zdjęć jest chwilowo wstrzymane” i pozwól spróbować później.
+
+**Zgłaszanie treści**
+- `POST /api/reports` (zalogowany) → `201 {id, status: "open"}`:
+  ```ts
+  { targetType: "review" | "comment" | "photo" | "phone"; targetId: string;
+    reason: "spam" | "offensive" | "wrong_data" | "copyright" | "privacy" | "other"; details?: string }
+  ```
+  Błędy: `400 INVALID_FIELD` + `field`, `409 ALREADY_REPORTED` (ta osoba ma już otwarte zgłoszenie tej rzeczy), `404` `REVIEW_NOT_FOUND` / `COMMENT_NOT_FOUND` / `SMARTPHONE_NOT_FOUND` / `NOT_FOUND` (zdjęcie).
+- Moderator: `GET /api/admin/reports?status=open|resolved|dismissed&page=&limit=` (domyślnie `open`, limit 20, większy niż 100 działa jak 100) → `Paged<Report> & {total}`; najczęściej zgłaszane pierwsze, zgłoszenia tej samej rzeczy obok siebie.
+  ```ts
+  type Report = { id: string; targetType: "review" | "comment" | "photo" | "phone"; targetId: string; reason: string; details: string | null;
+    status: "open" | "resolved" | "dismissed"; createdAt: string; resolvedAt: string | null;
+    reportCount: number;            // ile otwartych zgłoszeń ma ta rzecz
+    reporter: { id: string; name: string }; resolvedBy: { id: string; name: string } | null;
+    target:                         // null = już nie istnieje
+      | { id; title; status; smartphoneId; author: { id; name } }                          // review
+      | { id; content; createdAt; reviewId; author: { id; name } }                         // comment
+      | { id; status; cameraId; smartphoneId; uploader: { id; name }; url; thumbUrl; mediumUrl } // photo
+      | PhoneSummary                                                                       // phone
+      | null };
+  ```
+- `PATCH /api/admin/reports/:id {status: "resolved" | "dismissed"}` → `{ok, status}`; `404 REPORT_NOT_FOUND`, `409 REPORT_ALREADY_CLOSED`. Zamyka jedno zgłoszenie, nie wszystkie dotyczące tej rzeczy.
+- Komentarz może teraz usunąć także moderator (wcześniej autor albo admin) — pokażcie mu przycisk.
+
+**Blokowanie użytkowników**
+- `GET /api/account/blocks` → `{userId, name, createdAt}[]` (najnowsze pierwsze), `POST` / `DELETE /api/account/blocks/:userId` → `{ok: true}`. Błędy: `400 CANNOT_BLOCK` (np. siebie), `404 USER_NOT_FOUND`.
+- Recenzje i komentarze zablokowanych osób znikają z list tego użytkownika, więc **wysyłaj token także** w `GET /api/reviews?smartphone_id=` i `GET /api/reviews/:id/comments`. Bezpośredni link do recenzji działa dalej.
+
+**Powody decyzji**
+- Moderator może dodać `reason` (maks. 500 znaków) w `PATCH /api/cameras/:id/review`, `PATCH /api/reviews/:id` i `PATCH /api/admin/media/photos/:id`. Za długi → `400 INVALID_FIELD`, `field: "reason"`.
+- Użytkownik dostaje go w `payload.reason` powiadomienia oraz w `reviewReason` (`GET /api/cameras/mine`) i `statusReason` (jego recenzje). Przy publikacji recenzji powód jest tylko w powiadomieniu.
+- Gdy ktoś inny rozpatrzył to samo wcześniej albo autor zmienił recenzję w trakcie zatwierdzania: `409 ALREADY_REVIEWED` (aparaty, zdjęcia i recenzje) — odśwież. Zdjęcie już usunięte → `409 MEDIA_ALREADY_DELETED`; ponowne zatwierdzenie zatwierdzonego → `200`.
+
+**Powiadomienia**
+- Nowe pola `phone` i `review` w `GET /api/notifications`: pokażcie nazwę, np. „Twój aparat w Pixel 9 został zatwierdzony”.
+- Nowe typy `photo_reviewed` i `review_comment` włączymy, gdy aplikacje je obsłużą. `count` = ile zdarzeń zebrano w jednym powiadomieniu.
+- Przeczytane znikają po 90 dniach, nieprzeczytane po roku.
+
+**Katalog i marki**
+- `GET /api/brands`: `phoneCount` i `verifiedPhoneCount` — do list marek z licznikami nie trzeba już pobierać wszystkich telefonów.
+- Marki są rozpoznawane bez względu na wielkość liter, nadmiarowe spacje i niewidoczne znaki. `POST` / `PATCH /api/brands` z zajętą nazwą → `409 BRAND_EXISTS` (`field: "name"`); `DELETE` marki z telefonami → `409 BRAND_IN_USE`. Marka bez logo znika razem ze swoim ostatnim telefonem.
+- Id scalonego telefonu działa dalej w szczegółach, porównaniu, galerii, ulubionych, recenzjach i aparatach. W odpowiedzi jest już nowe `id` — zapamiętajcie je.
+- Zdjęcie telefonu ma źródło: `imageSourceUrl` (http(s), maks. 512), `imageAuthor` (256), `imageLicence` (128) w `POST` / `PATCH /api/smartphones` (moderator) i w szczegółach telefonu. Gdy serwer ma włączone `REQUIRE_IMAGE_SOURCE`, nowe zdjęcie bez kompletu → `400 MISSING_FIELDS` + `field`.
+
+**Panel: strony i kody modelu**
+- `GET /api/admin/users?page=&limit=&q=` (`q`: nazwa, e-mail albo nazwa użytkownika, maks. 100 znaków) i `GET /api/cameras/pending?page=&limit=` → `{data, page, limit, total}`; `GET /api/admin/media/pending?page=&limit=` → `{photos, videos: [], page, limit, total}`. Limit 1–100, domyślnie 50; zła wartość → `400 INVALID_PAGE`. Bez parametrów stary kształt (cała lista).
+- `GET /api/admin/build-models?page=&limit=` (moderator) — ostatnio dodane kody: `{data: {key, buildModel, createdAt, phone: PhoneSummary | null, addedBy: {id, name} | null}[], page, limit, total}`. `DELETE /api/admin/build-models/:key` (z `encodeURIComponent(key)`) → `{ok: true}` albo `404 BUILD_MODEL_NOT_FOUND`.
+
+**Logowanie i maile**
+- Ban: `POST /api/auth/sign-in/email` z poprawnym hasłem → `403 USER_BANNED` + `reason` i `expiresAt` (ISO albo `null` = bezterminowo). Pokażcie powód i termin. Przy złym haśle przychodzi zwykłe `INVALID_EMAIL_OR_PASSWORD`.
+- Po 10 złych hasłach do jednego adresu w ciągu 15 minut logowanie na ten adres jest wstrzymane do końca tego czasu (`429 RATE_LIMITED`). Otwarte sesje i reset hasła działają, a udany reset odblokowuje logowanie.
+- Najwyżej 3 maile z resetem i 3 z potwierdzeniem na godzinę na jeden adres. Odpowiedź jest wtedy taka sama jak zwykle, więc w interfejsie warto dodać „Nie ma maila? Sprawdź spam albo spróbuj za godzinę”.
+- Każde `429` z `/api/auth/*` ma teraz `code: "RATE_LIMITED"` i `Retry-After`.
+- Link z maila potwierdzającego może wrócić z `?error=USER_BANNED`.

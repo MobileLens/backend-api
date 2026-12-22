@@ -1,7 +1,7 @@
 import type { Context, Next } from "hono";
 import { auth } from "../lib/auth.js";
 import { fail } from "../lib/errors.js";
-import { getActiveBan } from "../lib/bans.js";
+import { banDetails, getActiveBan } from "../lib/bans.js";
 import type { HonoVariables, Role } from "../types/honoTypes.js";
 
 export type { Role };
@@ -26,12 +26,7 @@ async function authenticate(c: Ctx): Promise<Response | null> {
   if (!session) return fail(c, 401, "UNAUTHORIZED", "Unauthorized");
 
   const ban = await getActiveBan(session.user.id);
-  if (ban) {
-    return fail(c, 403, "USER_BANNED", "Your account has been banned", {
-      reason: ban.reason,
-      expiresAt: ban.expiresAt ? ban.expiresAt.toISOString() : null,
-    });
-  }
+  if (ban) return fail(c, 403, "USER_BANNED", "Your account has been banned", banDetails(ban));
 
   c.set("session", session.session);
   c.set("user", session.user as HonoVariables["user"]);

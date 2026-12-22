@@ -7,7 +7,7 @@ import { fail } from "../lib/errors.js";
 import { BUCKETS, locateFile, verifySignature, type BucketName } from "../lib/storage.js";
 
 /**
- * Pliki prywatne (niezweryfikowane zdjęcia/wideo, media nieopublikowanych recenzji).
+ * Pliki prywatne (niezweryfikowane zdjęcia, obrazy nieopublikowanych recenzji).
  * Dostęp wyłącznie przez podpisany link wydany przez API komuś, kto ma do tego uprawnienia
  * (patrz mediaUrl() w lib/storage.ts). Pliki publiczne serwuje bezpośrednio Caddy pod /media/*.
  */
@@ -15,7 +15,6 @@ const mediaRouter = new Hono();
 
 const MIME: Record<string, string> = {
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
-  ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
 };
 
 mediaRouter.get("/private/:bucket/*", async (c) => {
@@ -46,6 +45,10 @@ mediaRouter.get("/private/:bucket/*", async (c) => {
     "Content-Security-Policy": "default-src 'none'",
   };
 
+  // Hono obsługuje HEAD jak GET i porzuca treść; otwarty strumień zostawiłby niezamknięty plik
+  if (c.req.method === "HEAD") return new Response(null, { status: 200, headers: { ...headers, "Content-Length": String(size) } });
+
+  // Aplikacje (Android i iOS) pobierają tylko pierwsze 128 KB zdjęcia, żeby odczytać EXIF.
   const range = /^bytes=(\d*)-(\d*)$/.exec(c.req.header("range") ?? "");
   if (range && (range[1] || range[2])) {
     let start = range[1] ? parseInt(range[1], 10) : size - parseInt(range[2]!, 10);

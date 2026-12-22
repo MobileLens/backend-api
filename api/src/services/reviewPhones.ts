@@ -1,6 +1,7 @@
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { review, reviewMedia, reviewSmartphone, smartphone } from "../db/schema.js";
+import { currentPhoneId } from "./phoneRedirects.js";
 
 // Recenzja porównawcza dotyczy kilku telefonów. Telefon główny (pierwszy) jest też w review.smartphone_id,
 // więc stare zapytania i klienci, którzy znają tylko `smartphoneId`, działają bez zmian.
@@ -12,6 +13,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /**
  * Lista telefonów z treści żądania: `smartphoneIds` (pierwszy = główny) i/lub `smartphoneId`.
  * Gdy podane oba, `smartphoneId` jest głównym, a reszta listy dochodzi za nim. Bez duplikatów.
+ * Telefon scalony z innym (np. w szkicu zapisanym w aplikacji) jest zastępowany tym, do którego trafił.
  * Zwraca null, gdy lista jest niepoprawna; [] gdy nie podano żadnego telefonu.
  */
 export function parseReviewPhones(smartphoneId: unknown, smartphoneIds: unknown): string[] | null {
@@ -24,9 +26,10 @@ export function parseReviewPhones(smartphoneId: unknown, smartphoneIds: unknown)
   if (smartphoneId !== undefined && smartphoneId !== null && !add(smartphoneId)) return null;
   if (smartphoneIds !== undefined && smartphoneIds !== null) {
     if (!Array.isArray(smartphoneIds) || smartphoneIds.length === 0) return null;
-    for (const v of smartphoneIds) if (!add(v)) return null;
+    // koniec od razu po przekroczeniu limitu
+    for (const v of smartphoneIds) if (!add(v) || out.length > MAX_REVIEW_PHONES) return null;
   }
-  return out.length > MAX_REVIEW_PHONES ? null : out;
+  return out.length > MAX_REVIEW_PHONES ? null : [...new Set(out.map(currentPhoneId))];
 }
 
 /** Które z podanych telefonów nie istnieją. */
@@ -92,25 +95,23 @@ export function mergeReviewPhones(tx: Tx, targetId: string, sourceId: string): v
  * główny (następny z listy) i zostają. Zwraca pliki recenzji, które znikną razem z telefonem
  * (recenzje tylko o nim), żeby można je było usunąć z dysku.
  */
-export function detachPhoneFromReviews(phoneId: string): string[] {
-  return db.transaction((tx) => {
-    const mains = tx.select({ id: review.id }).from(review).where(eq(review.smartphoneId, phoneId)).all().map((r) => r.id);
-    const doomed: string[] = [];
-    const lists = new Map<string, string[]>();
-    if (mains.length) {
-      for (const r of tx.select().from(reviewSmartphone).where(inArray(reviewSmartphone.reviewId, mains))
-        .orderBy(asc(reviewSmartphone.position)).all()) {
-        lists.set(r.reviewId, [...(lists.get(r.reviewId) ?? []), r.smartphoneId]);
-      }
+export function detachPhoneFromReviews(tx: Tx, phoneId: string): string[] {
+  const mains = tx.select({ id: review.id }).from(review).where(eq(review.smartphoneId, phoneId)).all().map((r) => r.id);
+  const doomed: string[] = [];
+  const lists = new Map<string, string[]>();
+  if (mains.length) {
+    for (const r of tx.select().from(reviewSmartphone).where(inArray(reviewSmartphone.reviewId, mains))
+      .orderBy(asc(reviewSmartphone.position)).all()) {
+      lists.set(r.reviewId, [...(lists.get(r.reviewId) ?? []), r.smartphoneId]);
     }
-    for (const id of mains) {
-      const rest = (lists.get(id) ?? []).filter((p) => p !== phoneId);
-      if (rest.length === 0) doomed.push(id);
-      else setReviewPhones(tx, id, rest);
-    }
-    if (doomed.length === 0) return [];
-    return tx.select({ u: reviewMedia.storageUrl }).from(reviewMedia).where(inArray(reviewMedia.reviewId, doomed)).all().map((r) => r.u);
-  });
+  }
+  for (const id of mains) {
+    const rest = (lists.get(id) ?? []).filter((p) => p !== phoneId);
+    if (rest.length === 0) doomed.push(id);
+    else setReviewPhones(tx, id, rest);
+  }
+  if (doomed.length === 0) return [];
+  return tx.select({ u: reviewMedia.storageUrl }).from(reviewMedia).where(inArray(reviewMedia.reviewId, doomed)).all().map((r) => r.u);
 }
 
 /** Recenzje sprzed tej wersji: każda dostaje wiersz ze swoim telefonem głównym. Bezpieczne przy każdym starcie. */

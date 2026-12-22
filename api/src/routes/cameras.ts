@@ -1,15 +1,20 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { db } from "../db/index.js";
 import { camera, cameraVideoMode, smartphone } from "../db/schema.js";
-import { eq, and, desc, asc } from "drizzle-orm";
+import { eq, and, desc, asc, sql } from "drizzle-orm";
 import { requireAuth, requireRole, hasRole } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
 import { notify } from "../lib/notifications.js";
+import { limitUser } from "../lib/rateLimit.js";
+import { parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
 import { validateCameraSpec, validateVideoModes, sampleCoverage, sampleCoverageMany } from "../lib/cameraSpec.js";
 import { phoneSummaries, videoModesOf } from "../services/phones.js";
 import { deleteCamerasWithMedia } from "../services/cameraDeletion.js";
 import { approvedTwin, approvedSameLens, bringsNewData, mergeSubmissionIntoLens } from "../services/cameraTwins.js";
 import { sensorFormatCandidates } from "../services/sensorApproxService.js";
+import { catalogueChanged } from "../services/catalogueCache.js";
+import { limitDaily } from "../services/dailyUsage.js";
+import { currentPhoneId } from "../services/phoneRedirects.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -92,10 +97,11 @@ camerasRouter.get("/", async (c) => {
   if (!smartphoneId) return fail(c, 400, "SMARTPHONE_ID_REQUIRED", "smartphone_id is required");
 
   const rows = await db.select().from(camera)
-    .where(and(eq(camera.smartphoneId, smartphoneId), eq(camera.status, "approved")));
+    .where(and(eq(camera.smartphoneId, currentPhoneId(smartphoneId)), eq(camera.status, "approved")));
 
   const modes = await videoModesOf(rows.map((r) => r.id));
-  return c.json(rows.map((cam) => ({ ...cam, videoModes: modes.get(cam.id) ?? [] })));
+  // powód decyzji jest tylko dla zgłaszającego (/mine) i moderatorów
+  return c.json(rows.map(({ reviewReason: _r, ...cam }) => ({ ...cam, videoModes: modes.get(cam.id) ?? [] })));
 });
 
 // Zgłoszenia zalogowanego użytkownika wraz ze statusem rozpatrzenia (BPMN 2.4).
@@ -121,7 +127,7 @@ camerasRouter.get("/sensor-format-review", requireRole("moderator"), async (c) =
  * Decyzja moderatora: {action:"confirm"} - sensorFormat zostaje jako podany fakt (oznaczony jako sprawdzony),
  * {action:"clear"} - sensorFormat = null (aplikacje pokażą wtedy "≈" + przybliżenie).
  */
-camerasRouter.post("/:id/sensor-format-review", requireRole("moderator"), async (c) => {
+camerasRouter.post("/:id/sensor-format-review", requireRole("moderator"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
   const body = await c.req.json<{ action?: unknown }>().catch(() => null);
   const action = body?.action;
@@ -133,23 +139,31 @@ camerasRouter.post("/:id/sensor-format-review", requireRole("moderator"), async 
   await db.update(camera).set(action === "clear"
     ? { sensorFormat: null, sensorDenominator: null, sensorFormatReviewedAt: new Date() }
     : { sensorFormatReviewedAt: new Date() }).where(eq(camera.id, id));
+  catalogueChanged();
   return c.json({ ok: true, camera: await cameraWithModes(id) });
 });
 
+// Bez parametrów cała kolejka jako tablica; z ?page= albo ?limit= strona {data, page, limit, total}.
 camerasRouter.get("/pending", requireRole("moderator"), async (c) => {
-  const rows = await db.select().from(camera).where(eq(camera.status, "pending"))
-    .orderBy(asc(camera.submittedAt), asc(camera.id));
-  return c.json(await decorateList(rows));
+  const pending = eq(camera.status, "pending");
+  const query = db.select().from(camera).where(pending).orderBy(asc(camera.submittedAt), asc(camera.id));
+  if (!wantsPage(c)) return c.json(await decorateList(await query));
+
+  const p = parsePage(c);
+  if (!p) return fail(c, 400, "INVALID_PAGE", "page must be >= 1 and limit between 1 and 100");
+  const rows = await query.limit(p.limit).offset(p.offset);
+  const total = (await db.select({ n: sql<number>`count(*)` }).from(camera).where(pending))[0]?.n ?? 0;
+  return c.json({ data: await decorateList(rows), page: p.page, limit: p.limit, total });
 });
 
-camerasRouter.post("/", requireAuth, async (c) => {
+camerasRouter.post("/", requireAuth, limitDaily("camera"), async (c) => {
   const user = c.get("user");
 
   const body = await c.req.json<Record<string, unknown>>().catch(() => null);
   if (!body || typeof body !== "object") return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
 
-  const smartphoneId = body["smartphoneId"];
-  if (typeof smartphoneId !== "string" || !smartphoneId || !body["type"] || !body["facing"]) {
+  const requestedPhone = body["smartphoneId"];
+  if (typeof requestedPhone !== "string" || !requestedPhone || !body["type"] || !body["facing"]) {
     return fail(c, 400, "MISSING_FIELDS", "smartphoneId, type and facing are required");
   }
 
@@ -161,6 +175,7 @@ camerasRouter.post("/", requireAuth, async (c) => {
   const modes = validateVideoModes(body["videoModes"]);
   if (!modes.ok) return fail(c, 400, "INVALID_FIELD", modes.message, { field: modes.field });
 
+  const smartphoneId = currentPhoneId(requestedPhone); // urządzenie może pamiętać id telefonu sprzed scalenia
   const phone = await db.select({ id: smartphone.id }).from(smartphone).where(eq(smartphone.id, smartphoneId));
   if (!phone[0]) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
 
@@ -207,6 +222,7 @@ camerasRouter.post("/", requireAuth, async (c) => {
   if (conflict?.code === "CAMERA_EXISTS") {
     return fail(c, 409, "CAMERA_EXISTS", "This camera is already in the catalogue", { cameraId: conflict.id });
   }
+  catalogueChanged();
 
   return c.json(await withSamples(newCamera), 201);
 });
@@ -216,11 +232,8 @@ camerasRouter.post("/", requireAuth, async (c) => {
  * bez zmiany statusu zgłoszenia. Wszystkie pola opcjonalne; wynik jest walidowany w całości.
  * `videoModes` - pełna nowa lista trybów wideo (np. dopisanie 4K 60 fps, którego telefon nie zgłosił).
  */
-camerasRouter.patch("/:id", requireRole("moderator"), async (c) => {
+camerasRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
-  const existing = (await db.select().from(camera).where(eq(camera.id, id)))[0];
-  if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
-
   const body = await c.req.json<Record<string, unknown>>().catch(() => null);
   if (!body || typeof body !== "object") return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
 
@@ -230,30 +243,34 @@ camerasRouter.patch("/:id", requireRole("moderator"), async (c) => {
     return fail(c, 400, "NOTHING_TO_UPDATE", "Provide at least one field to update");
   }
 
-  const spec = validateCameraSpec(mergeSpec(existing, changes));
-  if (!spec.ok) return fail(c, 400, "INVALID_FIELD", spec.message, { field: spec.field });
   const modes = parseVideoModesPatch(body);
-  if (!modes.ok) return fail(c, 400, "INVALID_FIELD", modes.message, { field: modes.field });
-
   // moderator podał / zmienił / wyczyścił sensorFormat -> wartość sprawdzona przez moderatora
   const sensorFormatTouched = "sensorFormat" in body ? { sensorFormatReviewedAt: new Date() } : {};
-  db.transaction((tx) => {
+
+  // Odczyt, scalenie ze zmianami i zapis razem: dwie równoczesne edycje różnych pól nie nadpisują się nawzajem.
+  const denied = db.transaction((tx) => {
+    const existing = tx.select().from(camera).where(eq(camera.id, id)).all()[0];
+    if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
+    const spec = validateCameraSpec(mergeSpec(existing, changes));
+    if (!spec.ok) return fail(c, 400, "INVALID_FIELD", spec.message, { field: spec.field });
+    if (!modes.ok) return fail(c, 400, "INVALID_FIELD", modes.message, { field: modes.field });
     tx.update(camera).set({ ...spec.data, ...sensorFormatTouched }).where(eq(camera.id, id)).run();
     if (modes.data) replaceVideoModes(tx, id, modes.data);
-  });
+    return null;
+  }, { behavior: "immediate" });
+  if (denied) return denied;
+  catalogueChanged();
   return c.json({ ok: true, camera: await cameraWithModes(id) });
 });
 
 /**
  * Rozpatrzenie zgłoszenia przez moderatora (BPMN 2.4): zatwierdzenie (z opcjonalnymi poprawkami)
- * albo odrzucenie. Zgłaszający dostaje powiadomienie. Zdjęcia próbne nie są wymagane.
+ * albo odrzucenie, z opcjonalnym powodem (`reason`). Zgłaszający dostaje powiadomienie (chyba że sam jest
+ * tym moderatorem). Zdjęcia próbne nie są wymagane.
  */
-camerasRouter.patch("/:id/review", requireRole("moderator"), async (c) => {
+camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes"), async (c) => {
   const user = c.get("user");
   const id = c.req.param("id") as string;
-
-  const existing = (await db.select().from(camera).where(eq(camera.id, id)))[0];
-  if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
 
   const body = await c.req.json<Record<string, unknown>>().catch(() => null);
   if (!body || typeof body !== "object") return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
@@ -262,73 +279,71 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), async (c) => {
   if (status !== "approved" && status !== "rejected") {
     return fail(c, 400, "INVALID_STATUS", "status must be approved or rejected");
   }
+  const reason = parseReason(body["reason"]);
+  if (reason === undefined) return fail(c, 400, "INVALID_FIELD", REASON_ERROR, { field: "reason" });
 
-  const updates: Partial<typeof camera.$inferInsert> = {
-    status, reviewedBy: user.id, reviewedAt: new Date(),
-  };
-
-  // Rozpatrzyć można tylko oczekujące zgłoszenie. Gdy dwóch moderatorów kliknie jednocześnie,
-  // drugi dostaje 409 zamiast nadpisać decyzję pierwszego (i drugiego powiadomienia).
-  if (existing.status !== "pending") {
-    return fail(c, 409, "ALREADY_REVIEWED", "This submission has already been reviewed", { status: existing.status });
-  }
-
-  // Tryby wideo poprawiane przy zatwierdzeniu; przy odrzuceniu pole jest ignorowane.
-  let newModes: VideoModeRow[] | null = null;
-  if (status === "approved") {
-    const changes: Record<string, unknown> = {};
-    for (const k of SPEC_KEYS) if (k in body) changes[k] = body[k];
-    const spec = validateCameraSpec(mergeSpec(existing, changes));
-    if (!spec.ok) return fail(c, 400, "INVALID_FIELD", spec.message, { field: spec.field });
-    Object.assign(updates, spec.data);
-    if ("sensorFormat" in body) updates.sensorFormatReviewedAt = new Date();
-    const m = parseVideoModesPatch(body);
-    if (!m.ok) return fail(c, 400, "INVALID_FIELD", m.message, { field: m.field });
-    newModes = m.data;
-
-    // Pokrycie próbkami (samples) jest tylko informacją dla moderatora - ręczne zatwierdzenie
-    // nie wymaga zdjęć (np. dane z oficjalnej specyfikacji producenta).
-  }
-
-  // Zapis warunkowy (status nadal "pending") i sprawdzenie klona w jednej transakcji.
-  // Zgłoszenie tego samego obiektywu, który jest już zatwierdzony (ten sam typ, kierunek i ogniskowa),
-  // nie tworzy drugiego wpisu, tylko aktualizuje istniejący - także gdy różni się jedna wartość
-  // (np. rozdzielczość albo przysłona). Wtedy zgłoszenie znika, a jego zdjęcia przechodzą do obiektywu.
+  // Odczyt, sprawdzenie i zapis w jednej transakcji: gdy dwóch moderatorów kliknie jednocześnie, drugi dostaje 409
+  // zamiast nadpisać decyzję pierwszego, a równoczesna poprawka danych (PATCH /:id) nie ginie.
   const outcome = db.transaction((tx) => {
-    const now = tx.select({ status: camera.status }).from(camera).where(eq(camera.id, id)).all()[0];
-    if (now?.status !== "pending") return { error: "ALREADY_REVIEWED" as const, status: now?.status ?? null };
+    const existing = tx.select().from(camera).where(eq(camera.id, id)).all()[0];
+    if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
+    if (existing.status !== "pending") {
+      return fail(c, 409, "ALREADY_REVIEWED", "This submission has already been reviewed", { status: existing.status });
+    }
+    const updates: Partial<typeof camera.$inferInsert> = { status, reviewedBy: user.id, reviewedAt: new Date() };
+    // Tryby wideo poprawiane przy zatwierdzeniu; przy odrzuceniu pole jest ignorowane.
+    let newModes: VideoModeRow[] | null = null;
     if (status === "approved") {
-      const merged = { ...existing, ...updates } as Parameters<typeof approvedTwin>[1];
-      const lensId = approvedSameLens(tx, merged, id);
+      const changes: Record<string, unknown> = {};
+      for (const k of SPEC_KEYS) if (k in body) changes[k] = body[k];
+      const spec = validateCameraSpec(mergeSpec(existing, changes));
+      if (!spec.ok) return fail(c, 400, "INVALID_FIELD", spec.message, { field: spec.field });
+      Object.assign(updates, spec.data);
+      if ("sensorFormat" in body) updates.sensorFormatReviewedAt = new Date();
+      const m = parseVideoModesPatch(body);
+      if (!m.ok) return fail(c, 400, "INVALID_FIELD", m.message, { field: m.field });
+      newModes = m.data;
+      // Pokrycie próbkami (samples) jest tylko informacją dla moderatora - ręczne zatwierdzenie
+      // nie wymaga zdjęć (np. dane z oficjalnej specyfikacji producenta).
+
+      // Zgłoszenie tego samego obiektywu, który jest już zatwierdzony (ten sam typ, kierunek i ogniskowa),
+      // nie tworzy drugiego wpisu, tylko aktualizuje istniejący - także gdy różni się jedna wartość
+      // (np. rozdzielczość albo przysłona). Wtedy zgłoszenie znika, a jego zdjęcia przechodzą do obiektywu.
+      const merged = { ...existing, ...updates };
+      const lensId = approvedSameLens(tx, merged as Parameters<typeof approvedTwin>[1], id);
       if (lensId) {
-        mergeSubmissionIntoLens(tx, id, lensId, { ...existing, ...updates }, newModes);
-        return { mergedInto: lensId };
+        mergeSubmissionIntoLens(tx, id, lensId, merged, newModes);
+        return { existing, mergedInto: lensId };
       }
     }
-    tx.update(camera).set(updates).where(and(eq(camera.id, id), eq(camera.status, "pending"))).run();
+    // Powód zapisujemy dopiero tutaj: przy scaleniu dotyczyłby cudzego wpisu, więc jest wtedy tylko w powiadomieniu.
+    tx.update(camera).set({ ...updates, reviewReason: reason }).where(eq(camera.id, id)).run();
     if (newModes) replaceVideoModes(tx, id, newModes);
-    return null;
-  });
-  if (outcome && "error" in outcome) {
-    return fail(c, 409, "ALREADY_REVIEWED", "This submission has already been reviewed", { status: outcome.status });
+    return { existing, mergedInto: null };
+  }, { behavior: "immediate" });
+  if (outcome instanceof Response) return outcome;
+  const { existing, mergedInto } = outcome;
+  catalogueChanged();
+  const resultId = mergedInto ?? id;
+  if (existing.submitterId !== user.id) {
+    await notify(existing.submitterId, "camera_reviewed", {
+      cameraId: resultId, smartphoneId: existing.smartphoneId, status, ...(reason !== null && { reason }),
+    });
   }
-  const resultId = outcome?.mergedInto ?? id;
-  await notify(existing.submitterId, "camera_reviewed", {
-    cameraId: resultId, smartphoneId: existing.smartphoneId, status,
-  });
-  return c.json({ ok: true, camera: await cameraWithModes(resultId), mergedInto: outcome?.mergedInto ?? null });
+  return c.json({ ok: true, camera: await cameraWithModes(resultId), mergedInto });
 });
 
 /**
  * Usunięcie aparatu (obiektywu) przez moderatora, np. błędnego albo zdublowanego wpisu.
  * Razem z aparatem znikają jego tryby wideo, zdjęcia i filmy (wiersze w bazie i pliki z dysku).
  */
-camerasRouter.delete("/:id", requireRole("moderator"), async (c) => {
+camerasRouter.delete("/:id", requireRole("moderator"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
   const existing = (await db.select({ id: camera.id }).from(camera).where(eq(camera.id, id)))[0];
   if (!existing) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
 
   const removed = await deleteCamerasWithMedia([id]);
+  catalogueChanged();
   return c.json({ ok: true, deletedPhotos: removed.photos, deletedVideos: removed.videos });
 });
 

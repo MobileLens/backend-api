@@ -3,6 +3,7 @@ import { camera } from "../db/schema.js";
 import { and, eq } from "drizzle-orm";
 import { approvedTwin, approvedSameLens } from "./cameraTwins.js";
 import { refreshSensorApprox } from "./sensorApproxService.js";
+import { catalogueChanged } from "./catalogueCache.js";
 import { activeResolutionOf } from "../lib/cameraSpec.js";
 
 const MIN_SUBMISSIONS = 3;
@@ -77,10 +78,11 @@ async function aggregateGroup(rows: CameraRow[]) {
 
   // better-sqlite3: transakcja musi być synchroniczna (bez async/await), stąd .run()
   db.transaction((tx) => {
+    // tylko nadal oczekujące: moderator mógł rozpatrzyć zgłoszenie po odczycie listy
     for (const id of outlierIds) {
       tx.update(camera)
         .set({ status: "rejected", reviewedAt: new Date(), reviewedBy: null })
-        .where(eq(camera.id, id)).run();
+        .where(and(eq(camera.id, id), eq(camera.status, "pending"))).run();
     }
 
     if (cleanRows.length < MIN_SUBMISSIONS) return;
@@ -129,6 +131,7 @@ async function aggregateGroup(rows: CameraRow[]) {
         .where(and(eq(camera.id, row.id), eq(camera.status, "pending"))).run();
     }
   });
+  catalogueChanged();
 }
 
 export async function runAggregationPipeline() {

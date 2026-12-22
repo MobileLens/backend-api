@@ -1,0 +1,85 @@
+import { Hono, type Context } from "hono";
+import { and, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { db } from "../db/index.js";
+import {
+  photo, report, review, reviewComment, smartphone, REPORT_REASONS, REPORT_TARGETS,
+} from "../db/schema.js";
+import { requireAuth } from "../middleware/requireAuth.js";
+import { fail } from "../lib/errors.js";
+import { limitUser } from "../lib/rateLimit.js";
+import { currentPhoneId } from "../services/phoneRedirects.js";
+import type { HonoVariables } from "../types/honoTypes.js";
+
+const reportsRouter = new Hono<{ Variables: HonoVariables }>();
+
+const DETAILS_MAX = 1000;
+type TargetType = (typeof REPORT_TARGETS)[number];
+type Reason = (typeof REPORT_REASONS)[number];
+
+const TARGET_NOT_FOUND = {
+  review:  ["REVIEW_NOT_FOUND", "Review not found"],
+  comment: ["COMMENT_NOT_FOUND", "Comment not found"],
+  photo:   ["NOT_FOUND", "Photo not found"],
+  phone:   ["SMARTPHONE_NOT_FOUND", "Smartphone not found"],
+} as const satisfies Record<TargetType, readonly [string, string]>;
+
+/** Zgłosić można tylko to, co jest publiczne - inaczej odpowiedź zdradzałaby, że nieopublikowana treść istnieje. */
+function isVisible(type: TargetType, id: string): boolean {
+  switch (type) {
+    case "review":
+      return db.select({ id: review.id }).from(review)
+        .where(and(eq(review.id, id), eq(review.status, "published"))).all().length > 0;
+    case "comment":
+      return db.select({ id: reviewComment.id }).from(reviewComment)
+        .innerJoin(review, eq(reviewComment.reviewId, review.id))
+        .where(and(eq(reviewComment.id, id), eq(review.status, "published"))).all().length > 0;
+    case "photo":
+      return db.select({ id: photo.id }).from(photo)
+        .where(and(eq(photo.id, id), eq(photo.status, "verified"))).all().length > 0;
+    case "phone":
+      return db.select({ id: smartphone.id }).from(smartphone).where(eq(smartphone.id, id)).all().length > 0;
+  }
+}
+
+const invalid = (c: Context, field: string, message: string) => fail(c, 400, "INVALID_FIELD", message, { field });
+
+// Zgłoszenie treści do moderacji: { targetType, targetId, reason, details? }.
+reportsRouter.post("/", requireAuth, limitUser("writes"), async (c) => {
+  const body = await c.req.json<{ targetType?: unknown; targetId?: unknown; reason?: unknown; details?: unknown }>().catch(() => null);
+  if (!body || typeof body !== "object") return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
+
+  if (!(REPORT_TARGETS as readonly unknown[]).includes(body.targetType)) {
+    return invalid(c, "targetType", `targetType must be one of: ${REPORT_TARGETS.join(", ")}`);
+  }
+  if (typeof body.targetId !== "string" || !body.targetId || body.targetId.length > 64) {
+    return invalid(c, "targetId", "targetId is required");
+  }
+  if (!(REPORT_REASONS as readonly unknown[]).includes(body.reason)) {
+    return invalid(c, "reason", `reason must be one of: ${REPORT_REASONS.join(", ")}`);
+  }
+  if (body.details !== undefined && body.details !== null && typeof body.details !== "string") {
+    return invalid(c, "details", "details must be a string");
+  }
+  const details = body.details?.trim() || null;
+  if (details && details.length > DETAILS_MAX) {
+    return invalid(c, "details", `details can have at most ${DETAILS_MAX} characters`);
+  }
+
+  const targetType = body.targetType as TargetType;
+  const targetId = targetType === "phone" ? currentPhoneId(body.targetId) : body.targetId;
+  if (!isVisible(targetType, targetId)) {
+    const [code, message] = TARGET_NOT_FOUND[targetType];
+    return fail(c, 404, code, message);
+  }
+
+  // o powtórzeniu decyduje unikalny indeks (jedno otwarte zgłoszenie tej samej rzeczy na osobę)
+  const saved = db.insert(report).values({
+    id: randomUUID(), reporterId: c.get("user").id, targetType, targetId,
+    reason: body.reason as Reason, details, createdAt: new Date(),
+  }).onConflictDoNothing().returning({ id: report.id, status: report.status }).all()[0];
+  if (!saved) return fail(c, 409, "ALREADY_REPORTED", "You have already reported this");
+  return c.json(saved, 201);
+});
+
+export { reportsRouter };

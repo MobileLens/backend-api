@@ -1,16 +1,19 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { db } from "../db/index.js";
 import {
-  user, session, roleChangeLog, photo, video, camera, smartphone, review, userBan, promotionOffer, visitLog,
+  user, session, roleChangeLog, photo, camera, smartphone, review, userBan, promotionOffer, visitLog,
 } from "../db/schema.js";
-import { eq, and, or, isNull, gt, gte, desc, sql } from "drizzle-orm";
+import { eq, and, or, isNull, gt, gte, asc, desc, sql, type SQL } from "drizzle-orm";
 import { requireRole, hasRole } from "../middleware/requireAuth.js";
-import { mediaUrl, deleteStoredObject, setVisibility, parseStorageUrl, variantUrl } from "../lib/storage.js";
-import { notify } from "../lib/notifications.js";
+import { mediaUrl, deleteStoredObject, locateFile, setVisibility, parseStorageUrl, variantUrl } from "../lib/storage.js";
+import { notify, notifyGrouped } from "../lib/notifications.js";
+import { limitUser } from "../lib/rateLimit.js";
 import { getActiveBan } from "../lib/bans.js";
 import { fail } from "../lib/errors.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { deleteUserAccount } from "../services/userDeletion.js";
+import { currentPhoneId } from "../services/phoneRedirects.js";
+import { parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
 import type { HonoVariables, Role } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -28,8 +31,24 @@ function isPositiveInt(v: unknown): v is number {
   return isPositiveNumber(v) && Number.isInteger(v);
 }
 
+const invalidPage = (c: Context<any, any, any>) =>
+  fail(c, 400, "INVALID_PAGE", "page must be >= 1 and limit between 1 and 100");
+
+const USER_QUERY_MAX = 100;
+
+/** Nazwa, e-mail albo nazwa użytkownika zawiera `q`, bez względu na wielkość liter. */
+function userMatches(q: string): SQL | undefined {
+  // LIKE w SQLite nie rozróżnia wielkości tylko liter A-Z, więc "łukasz" szukamy też jako "Łukasz" i "ŁUKASZ"
+  const capitalised = q.toLowerCase().replace(/(^|\s)\S/gu, (m) => m.toUpperCase());
+  const patterns = [...new Set([q, q.toLowerCase(), q.toUpperCase(), capitalised])]
+    .map((v) => `%${v.replace(/[\\%_]/g, "\\$&")}%`);
+  return or(...[user.name, user.email, user.username].flatMap((col) =>
+    patterns.map((p) => sql`${col} LIKE ${p} ESCAPE '\\'`)));
+}
+
+// Bez parametrów wszyscy użytkownicy jako tablica; z ?page=, ?limit= albo ?q= strona {data, page, limit, total}, najnowsi najpierw.
 adminRouter.get("/users", async (c) => {
-  const rows = await db.select({
+  const query = db.select({
     id:        user.id,
     name:      user.name,
     email:     user.email,
@@ -38,7 +57,17 @@ adminRouter.get("/users", async (c) => {
     createdAt: user.createdAt,
     isDeleted: user.isDeletedUser,
   }).from(user);
-  return c.json(rows);
+  if (!wantsPage(c, ["page", "limit", "q"])) return c.json(await query);
+
+  const p = parsePage(c);
+  if (!p) return invalidPage(c);
+  const q = (c.req.query("q") ?? "").trim();
+  if (q.length > USER_QUERY_MAX) {
+    return fail(c, 400, "INVALID_FIELD", `q must be at most ${USER_QUERY_MAX} characters`, { field: "q" });
+  }
+  const where = q ? userMatches(q) : undefined;
+  const data = await query.where(where).orderBy(desc(user.createdAt), desc(user.id)).limit(p.limit).offset(p.offset);
+  return c.json({ data, page: p.page, limit: p.limit, total: await count(user, where) });
 });
 
 /**
@@ -48,7 +77,7 @@ adminRouter.get("/users", async (c) => {
  *    (POST /api/account/promotion/:id/accept|reject); odpowiedź 202,
  *  - pozostałe zmiany (moderator, administrator, degradacja) - tylko administrator, od razu.
  */
-adminRouter.patch("/users/:id/role", async (c) => {
+adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
 
   const targetId = c.req.param("id") as string;
@@ -70,12 +99,15 @@ adminRouter.patch("/users/:id/role", async (c) => {
     if (targetRows[0].deleted || (await getActiveBan(targetId))) {
       return fail(c, 409, "NOT_ELIGIBLE", "This user is not eligible for promotion");
     }
-    const pending = (await db.select({ id: promotionOffer.id }).from(promotionOffer)
-      .where(and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"))))[0];
-    if (pending) return fail(c, 409, "PROMOTION_PENDING", "A promotion offer is already waiting for this user");
-
     const offer = { id: randomUUID(), userId: targetId, offeredBy: actingUser.id, createdAt: new Date() };
-    await db.insert(promotionOffer).values(offer);
+    // sprawdzenie i zapis razem, żeby dwa żądania naraz nie dały dwóch propozycji
+    const added = db.transaction((tx) => {
+      const pending = tx.select({ id: promotionOffer.id }).from(promotionOffer)
+        .where(and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"))).all()[0];
+      if (!pending) tx.insert(promotionOffer).values(offer).run();
+      return !pending;
+    });
+    if (!added) return fail(c, 409, "PROMOTION_PENDING", "A promotion offer is already waiting for this user");
     await notify(targetId, "promotion_offer", { offerId: offer.id, offeredBy: actingUser.id });
     return c.json({ ok: true, status: "pending", offerId: offer.id }, 202);
   }
@@ -118,7 +150,7 @@ adminRouter.get("/promotions", async (c) => {
   return c.json(rows);
 });
 
-adminRouter.delete("/promotions/:id", async (c) => {
+adminRouter.delete("/promotions/:id", limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
   const id = c.req.param("id") as string;
   const offer = (await db.select().from(promotionOffer).where(eq(promotionOffer.id, id)))[0];
@@ -126,14 +158,16 @@ adminRouter.delete("/promotions/:id", async (c) => {
   if (offer.offeredBy !== actingUser.id && !hasRole(actingUser.role, "admin")) {
     return fail(c, 403, "FORBIDDEN", "Forbidden");
   }
-  if (offer.status !== "pending") return fail(c, 409, "OFFER_ALREADY_ANSWERED", "This offer has already been answered");
-  await db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() }).where(eq(promotionOffer.id, id));
+  // warunkowo: użytkownik mógł w tej samej chwili odpowiedzieć
+  const cancelled = db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
+    .where(and(eq(promotionOffer.id, id), eq(promotionOffer.status, "pending"))).run().changes;
+  if (!cancelled) return fail(c, 409, "OFFER_ALREADY_ANSWERED", "This offer has already been answered");
   return c.json({ ok: true });
 });
 
 // ── Blokady użytkowników (tylko administrator) ───────────────────────────────
 
-adminRouter.post("/users/:id/ban", requireRole("admin"), async (c) => {
+adminRouter.post("/users/:id/ban", requireRole("admin"), limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
   const targetId = c.req.param("id") as string;
 
@@ -168,7 +202,7 @@ adminRouter.post("/users/:id/ban", requireRole("admin"), async (c) => {
   return c.json(ban, 201);
 });
 
-adminRouter.delete("/users/:id/ban", requireRole("admin"), async (c) => {
+adminRouter.delete("/users/:id/ban", requireRole("admin"), limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
   const targetId = c.req.param("id") as string;
   const ban = await getActiveBan(targetId);
@@ -253,106 +287,125 @@ adminRouter.get("/dashboard", async (c) => {
 });
 
 // Usunięcie konta przez administratora: anonimizacja profilu + usunięcie recenzji użytkownika.
-adminRouter.delete("/users/:id", requireRole("admin"), async (c) => {
+adminRouter.delete("/users/:id", requireRole("admin"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
   const deleted = await deleteUserAccount(id, "admin");
   if (!deleted) return fail(c, 404, "USER_NOT_FOUND", "User not found");
   return c.json({ ok: true });
 });
 
+// Zdjęcia czekające na weryfikację, najstarsze najpierw. ?page= / ?limit= stronicują zdjęcia i dodają page, limit, total.
+// `videos` jest zawsze puste (filmów nie można już wysyłać), ale panel WWW czyta to pole.
 adminRouter.get("/media/pending", async (c) => {
-  const pendingPhotos = await db.select().from(photo).where(eq(photo.status, "pending"));
-  const pendingVideos = await db.select().from(video).where(eq(video.status, "pending"));
-  return c.json({
+  const pending = eq(photo.status, "pending");
+  const query = db.select().from(photo).where(pending).orderBy(asc(photo.uploadDate), asc(photo.id));
+  const present = (rows: (typeof photo.$inferSelect)[]) => ({
     // niezweryfikowane pliki są prywatne: moderator dostaje podpisane, godzinne linki
-    photos: pendingPhotos.map((p) => ({
+    photos: rows.map((p) => ({
       ...p, url: mediaUrl(p.storageUrl, false), thumbUrl: variantUrl(p.storageUrl, "w480", false),
     })),
-    videos: pendingVideos.map((v) => ({ ...v, url: mediaUrl(v.storageUrl, false) })),
+    videos: [],
   });
+  if (!wantsPage(c)) return c.json(present(await query));
+
+  const p = parsePage(c);
+  if (!p) return invalidPage(c);
+  const rows = await query.limit(p.limit).offset(p.offset);
+  return c.json({ ...present(rows), page: p.page, limit: p.limit, total: await count(photo, pending) });
 });
 
-// "deleted" oznacza trwałe usunięcie pliku z dysku (wiersz zostaje w bazie ze statusem "deleted").
-adminRouter.patch("/media/photos/:id", async (c) => {
+type PhotoStatus = (typeof photo.$inferSelect)["status"];
+
+/** Zapisuje decyzję tylko wtedy, gdy zdjęcie nadal ma status `from`. false = inny moderator był szybszy. */
+function setPhotoStatus(id: string, from: PhotoStatus, to: PhotoStatus, reviewReason: string | null): boolean {
+  return db.update(photo).set({ status: to, reviewReason })
+    .where(and(eq(photo.id, id), eq(photo.status, from))).run().changes > 0;
+}
+
+/** Odpowiedź, gdy zdjęcie zmieniło się (albo zniknęło z aparatem) po odczycie. */
+function photoConflict(c: Context<{ Variables: HonoVariables }>, id: string) {
+  const status = db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)).all()[0]?.status;
+  if (!status) return fail(c, 404, "NOT_FOUND", "Not found");
+  if (status === "deleted") return fail(c, 409, "MEDIA_ALREADY_DELETED", "This photo has already been deleted");
+  return fail(c, 409, "ALREADY_REVIEWED", "This photo has already been reviewed", { status });
+}
+
+/** Zweryfikowany plik staje się publiczny (przenosimy z katalogu prywatnego). */
+async function publishPhoto(url: string): Promise<void> {
+  const parsed = parseStorageUrl(url);
+  if (!parsed) return;
+  try {
+    await setVisibility(parsed.bucket, parsed.key, "public");
+  } catch (err) {
+    // drugi moderator mógł przenieść ten sam plik w tej samej chwili
+    if ((await locateFile(parsed.bucket, parsed.key))?.visibility !== "public") throw err;
+    console.error("[media] photo already public, moving it failed:", err);
+  }
+}
+
+/**
+ * Decyzja o zdjęciu, z opcjonalnym powodem (`reason`). "deleted" oznacza trwałe usunięcie pliku z dysku
+ * (wiersz zostaje w bazie ze statusem "deleted").
+ *
+ * Dwóch moderatorów naraz = jedna decyzja i jedno powiadomienie. Kolejność chroni plik:
+ *  - usuwanie: najpierw status, potem plik, więc nikt już nie zatwierdzi kasowanego zdjęcia,
+ *  - publikacja: najpierw plik, potem status; gdy w tym czasie zdjęcie usunięto, przeniesiony plik kasujemy.
+ */
+adminRouter.patch("/media/photos/:id", limitUser("writes"), async (c) => {
+  const actingUser = c.get("user");
   const id = c.req.param("id") as string;
-  const body = await c.req.json<{ status: "verified" | "deleted" }>().catch(() => null);
+  const body = await c.req.json<{ status: "verified" | "deleted"; reason?: unknown }>().catch(() => null);
   if (!body || !["verified", "deleted"].includes(body.status)) {
     return fail(c, 400, "INVALID_STATUS", "status must be verified or deleted");
   }
+  const { status } = body;
+  const reason = parseReason(body.reason);
+  if (reason === undefined) return fail(c, 400, "INVALID_FIELD", REASON_ERROR, { field: "reason" });
 
-  const current = (await db.select().from(photo).where(eq(photo.id, id)))[0];
-  if (!current) return fail(c, 404, "NOT_FOUND", "Not found");
-  if (current.status === "deleted") {
-    return fail(c, 409, "MEDIA_ALREADY_DELETED", "This photo has already been deleted");
-  }
+  const current = (await db.select({
+    status: photo.status, storageUrl: photo.storageUrl, uploaderId: photo.uploaderId, reviewReason: photo.reviewReason,
+    smartphoneId: camera.smartphoneId,
+  }).from(photo).innerJoin(camera, eq(photo.cameraId, camera.id)).where(eq(photo.id, id)))[0];
+  if (!current || current.status === "deleted") return photoConflict(c, id);
 
-  if (body.status === "deleted") {
+  let changed: boolean;
+  if (status === "deleted") {
+    changed = setPhotoStatus(id, current.status, "deleted", reason);
+    if (!changed) return photoConflict(c, id);
     try {
       await deleteStoredObject(current.storageUrl);
     } catch (err) {
       console.error("[media] failed to delete photo from storage:", err);
+      setPhotoStatus(id, "deleted", current.status, current.reviewReason); // można spróbować ponownie
       return fail(c, 502, "STORAGE_ERROR", "Could not delete the file from storage");
     }
-  }
+  } else {
+    let error: unknown = null;
+    try { await publishPhoto(current.storageUrl); } catch (err) { error = err; }
 
-  if (body.status === "verified") {
-    // zweryfikowany plik staje się publiczny (przenosimy z katalogu prywatnego)
-    const parsed = parseStorageUrl(current.storageUrl);
-    if (parsed) {
-      try {
-        await setVisibility(parsed.bucket, parsed.key, "public");
-      } catch (err) {
-        console.error("[media] failed to publish photo:", err);
-        return fail(c, 502, "STORAGE_ERROR", "Could not publish the file");
-      }
+    const now = db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)).all()[0]?.status;
+    if (!now || now === "deleted") {
+      await deleteStoredObject(current.storageUrl).catch((err) => console.error("[media] failed to delete photo from storage:", err));
+      return photoConflict(c, id);
     }
-  }
-
-  await db.update(photo).set({ status: body.status }).where(eq(photo.id, id));
-  return c.json({ ok: true });
-});
-
-adminRouter.patch("/media/videos/:id", async (c) => {
-  const id = c.req.param("id") as string;
-  const body = await c.req.json<{ status: "verified" | "deleted" }>().catch(() => null);
-  if (!body || !["verified", "deleted"].includes(body.status)) {
-    return fail(c, 400, "INVALID_STATUS", "status must be verified or deleted");
-  }
-
-  const current = (await db.select().from(video).where(eq(video.id, id)))[0];
-  if (!current) return fail(c, 404, "NOT_FOUND", "Not found");
-  if (current.status === "deleted") {
-    return fail(c, 409, "MEDIA_ALREADY_DELETED", "This video has already been deleted");
-  }
-
-  if (body.status === "deleted") {
-    try {
-      await deleteStoredObject(current.storageUrl);
-    } catch (err) {
-      console.error("[media] failed to delete video from storage:", err);
-      return fail(c, 502, "STORAGE_ERROR", "Could not delete the file from storage");
+    if (error) {
+      console.error("[media] failed to publish photo:", error);
+      return fail(c, 502, "STORAGE_ERROR", "Could not publish the file");
     }
+    // już zweryfikowane: nic się nie zmienia, więc bez nowego powodu i powiadomienia
+    changed = setPhotoStatus(id, "pending", "verified", reason);
   }
 
-  if (body.status === "verified") {
-    // zweryfikowany plik staje się publiczny (przenosimy z katalogu prywatnego)
-    const parsed = parseStorageUrl(current.storageUrl);
-    if (parsed) {
-      try {
-        await setVisibility(parsed.bucket, parsed.key, "public");
-      } catch (err) {
-        console.error("[media] failed to publish video:", err);
-        return fail(c, 502, "STORAGE_ERROR", "Could not publish the file");
-      }
-    }
+  if (changed && current.uploaderId !== actingUser.id) {
+    notifyGrouped(current.uploaderId, "photo_reviewed", {
+      smartphoneId: currentPhoneId(current.smartphoneId), status, ...(reason !== null && { reason }),
+    }, ["smartphoneId", "status", "reason"]); // inny powód = osobne powiadomienie, żeby żaden nie zginął
   }
-
-  await db.update(video).set({ status: body.status }).where(eq(video.id, id));
   return c.json({ ok: true });
 });
 
 // Edycja metadanych zdjęcia przez moderatora (ogniskowa, przysłona, ISO, migawka, zoom cyfrowy, użyty aparat).
-adminRouter.patch("/media/photos/:id/metadata", async (c) => {
+adminRouter.patch("/media/photos/:id/metadata", limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
   const body = await c.req.json<{
     cameraId?: string;
@@ -364,7 +417,7 @@ adminRouter.patch("/media/photos/:id/metadata", async (c) => {
     widthPx?: number;
     heightPx?: number;
   }>().catch(() => null);
-  if (!body) return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
+  if (!body || typeof body !== "object") return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
 
   const current = (await db.select({ id: photo.id }).from(photo).where(eq(photo.id, id)))[0];
   if (!current) return fail(c, 404, "NOT_FOUND", "Not found");
@@ -403,45 +456,6 @@ adminRouter.patch("/media/photos/:id/metadata", async (c) => {
   }
 
   await db.update(photo).set(updates).where(eq(photo.id, id));
-  return c.json({ ok: true });
-});
-
-// Edycja metadanych wideo przez moderatora (rozdzielczość, fps, użyty aparat).
-adminRouter.patch("/media/videos/:id/metadata", async (c) => {
-  const id = c.req.param("id") as string;
-  const body = await c.req.json<{
-    cameraId?: string;
-    widthPx?: number;
-    heightPx?: number;
-    fps?: number;
-  }>().catch(() => null);
-  if (!body) return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
-
-  const current = (await db.select({ id: video.id }).from(video).where(eq(video.id, id)))[0];
-  if (!current) return fail(c, 404, "NOT_FOUND", "Not found");
-
-  const updates: Partial<typeof video.$inferInsert> = {};
-
-  for (const key of ["widthPx", "heightPx"] as const) {
-    if (body[key] === undefined) continue;
-    if (!isPositiveInt(body[key])) return fail(c, 400, "INVALID_FIELD", `${key} must be a positive integer`);
-    updates[key] = body[key];
-  }
-  if (body.fps !== undefined) {
-    if (!isPositiveNumber(body.fps)) return fail(c, 400, "INVALID_FIELD", "fps must be a positive number");
-    updates.fps = body.fps;
-  }
-  if (body.cameraId !== undefined) {
-    const cam = (await db.select({ id: camera.id }).from(camera).where(eq(camera.id, body.cameraId)))[0];
-    if (!cam) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
-    updates.cameraId = body.cameraId;
-  }
-
-  if (Object.keys(updates).length === 0) {
-    return fail(c, 400, "NOTHING_TO_UPDATE", "Provide at least one field to update");
-  }
-
-  await db.update(video).set(updates).where(eq(video.id, id));
   return c.json({ ok: true });
 });
 

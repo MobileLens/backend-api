@@ -29,5 +29,10 @@ export function optimizeDatabase(): void {
   try { sqlite.pragma("optimize"); } catch (err) { console.error("[db] optimize failed:", err); }
 }
 
+/** Sprawdza, czy baza odpowiada (GET /health); rzuca błąd, gdy nie. */
+export function pingDatabase(): void { sqlite.prepare("SELECT 1 FROM user LIMIT 1").get(); }
+
+export function closeDatabase(): void { sqlite.close(); }
+
 export const db = drizzle(sqlite, { schema });
 export type DB = typeof db;

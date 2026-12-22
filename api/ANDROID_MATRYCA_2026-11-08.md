@@ -1,6 +1,6 @@
-# MobileLens Android — rozmiar matrycy (08.11.2026)
+# Mobilens Android — rozmiar matrycy (08.11.2026)
 
-Instrukcja dla agenta AI pracującego nad aplikacją Android. Pełny opis: `MOBILELENS_API_FOR_FRONTEND.md`, sekcja 16.
+Instrukcja dla agenta AI pracującego nad aplikacją Android. Pełny opis: `MOBILENS_API_FOR_FRONTEND.md`, sekcja 16.
 
 ## Co się zmieniło w backendzie
 - `sensorFormat` = **tylko** wartość podana przez człowieka (specyfikacja producenta / moderator).

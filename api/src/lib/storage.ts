@@ -1,4 +1,4 @@
-import { mkdir, rm, rename, copyFile, unlink, stat } from "node:fs/promises";
+import { mkdir, rm, rename, copyFile, unlink, stat, statfs } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
@@ -37,6 +37,22 @@ export async function ensureStorageDirs(): Promise<void> {
   for (const b of BUCKET_NAMES) {
     await mkdir(join(FILES_DIR, b), { recursive: true });
     await mkdir(join(PRIVATE_DIR, b), { recursive: true });
+  }
+}
+
+const FREE_DISK_TTL_MS = 5000;
+let freeDisk: { bytes: number; readAt: number } | null = null;
+
+/** Wolne miejsce na dysku z plikami (wartość sprzed najwyżej 5 s); null, gdy nie da się go odczytać. */
+export async function freeDiskBytes(): Promise<number | null> {
+  if (freeDisk && Date.now() - freeDisk.readAt < FREE_DISK_TTL_MS) return freeDisk.bytes;
+  try {
+    const s = await statfs(STORAGE_DIR);
+    freeDisk = { bytes: s.bavail * s.bsize, readAt: Date.now() };
+    return freeDisk.bytes;
+  } catch (err) {
+    console.error("[storage] could not read free disk space:", err);
+    return null;
   }
 }
 
@@ -169,6 +185,12 @@ export function variantUrl(url: string | null, variant: Variant, isPublic: boole
 
 export async function objectExists(bucket: BucketName, key: string): Promise<boolean> {
   return (await locateFile(bucket, key)) !== null;
+}
+
+/** To samo synchronicznie, do sprawdzenia wewnątrz transakcji. */
+export function storedObjectExistsSync(url: string): boolean {
+  const o = parseStorageUrl(url);
+  return o !== null && (existsSync(filePath(o.bucket, o.key, "public")) || existsSync(filePath(o.bucket, o.key, "private")));
 }
 
 // ── Podpisane linki do plików prywatnych ─────────────────────────────────────

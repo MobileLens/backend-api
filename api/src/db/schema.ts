@@ -25,7 +25,7 @@ export const session = sqliteTable("session", {
   ipAddress: text("ip_address"),
   userAgent: text("user_agent"),
   userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
-});
+}, (t) => [index("idx_session_user").on(t.userId)]);
 
 export const account = sqliteTable("account", {
   id: text("id").primaryKey(),
@@ -44,6 +44,7 @@ export const account = sqliteTable("account", {
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
 }, (t) => [
   uniqueIndex("idx_account_issuer_account_id").on(t.issuer, t.accountId),
+  index("idx_account_user").on(t.userId),
 ]);
 
 export const verification = sqliteTable("verification", {
@@ -53,7 +54,7 @@ export const verification = sqliteTable("verification", {
   expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
   createdAt: integer("created_at", { mode: "timestamp" }).default(sql`(unixepoch())`),
   updatedAt: integer("updated_at", { mode: "timestamp" }).default(sql`(unixepoch())`),
-});
+}, (t) => [index("idx_verification_identifier").on(t.identifier)]);
 
 export const jwks = sqliteTable("jwks", {
   id: text("id").primaryKey(),
@@ -77,7 +78,13 @@ export const brand = sqliteTable("brand", {
   id: text("id").primaryKey(),
   name: text("name", { length: 128 }).notNull().unique(),
   logoUrl: text("logo_url", { length: 512 }),
-});
+  // Klucz do porównywania nazw (lib/names.ts: brandKey): bez wielkości liter i niewidocznych znaków.
+  // null = wiersz sprzed tej kolumny, uzupełniany przy starcie.
+  nameKey: text("name_key", { length: 128 }),
+  // Kto i kiedy dodał markę (null = nieznane). Nie zwracać w publicznych odpowiedziach.
+  addedBy: text("added_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: integer("created_at", { mode: "timestamp" }),
+}, (t) => [uniqueIndex("idx_brand_name_key").on(t.nameKey)]);
 
 export const smartphone = sqliteTable("smartphone", {
   id: text("id").primaryKey(),
@@ -89,7 +96,14 @@ export const smartphone = sqliteTable("smartphone", {
   releaseDate: text("release_date"),
   viewCount: integer("view_count").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+  // naturalKey(modelName) zapisany przy dodaniu i zmianie nazwy (null = wiersz sprzed tej kolumny, uzupełniany przy starcie)
+  sortKey: text("sort_key"),
+  // Skąd jest zdjęcie telefonu: adres źródła, autor i licencja (na wypadek zgłoszenia praw autorskich).
+  imageSourceUrl: text("image_source_url", { length: 512 }),
+  imageAuthor: text("image_author", { length: 256 }),
+  imageLicence: text("image_licence", { length: 128 }),
 }, (t) => [
+  index("idx_smartphone_sort_key").on(t.sortKey, t.id),
   index("idx_smartphone_brand").on(t.brandId),
   index("idx_smartphone_added_by").on(t.addedBy),
   // sortowanie listy: nazwa bez rozróżniania wielkości liter / popularne / nowe
@@ -106,7 +120,18 @@ export const smartphoneBuildModel = sqliteTable("smartphone_build_model", {
   buildModel: text("build_model", { length: 128 }).notNull(),
   smartphoneId: text("smartphone_id").notNull().references(() => smartphone.id, { onDelete: "cascade" }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
-}, (t) => [index("idx_build_model_smartphone").on(t.smartphoneId)]);
+  addedBy: text("added_by").references(() => user.id, { onDelete: "set null" }), // null = nieznane (sprzed tej kolumny)
+}, (t) => [
+  index("idx_build_model_smartphone").on(t.smartphoneId),
+  index("idx_build_model_created").on(t.createdAt),
+]);
+
+// Telefony włączone do innych (scalanie duplikatów): stare id -> telefon, do którego trafiły.
+export const smartphoneRedirect = sqliteTable("smartphone_redirect", {
+  oldId: text("old_id").primaryKey(),
+  smartphoneId: text("smartphone_id").notNull().references(() => smartphone.id, { onDelete: "cascade" }),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+}, (t) => [index("idx_smartphone_redirect_target").on(t.smartphoneId)]);
 
 export const camera = sqliteTable("camera", {
   id: text("id").primaryKey(),
@@ -149,6 +174,8 @@ export const camera = sqliteTable("camera", {
   sensorFormatApprox: text("sensor_format_approx", { length: 16 }),
   // Kiedy moderator podał albo potwierdził sensorFormat (null = nie sprawdzony przez moderatora).
   sensorFormatReviewedAt: integer("sensor_format_reviewed_at", { mode: "timestamp" }),
+  // Powód decyzji moderatora. Widzi go tylko zgłaszający i moderatorzy - nie zwracać w publicznych odpowiedziach.
+  reviewReason: text("review_reason", { length: 500 }),
 }, (t) => [
   index("idx_camera_smartphone").on(t.smartphoneId),
   index("idx_camera_submitter").on(t.submitterId),
@@ -180,7 +207,9 @@ export const photo = sqliteTable("photo", {
   heightPx: integer("height_px").notNull(),
   uploadDate: integer("upload_date", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   status: text("status", { enum: ["pending", "verified", "deleted"] }).notNull().default("pending"),
+  reviewReason: text("review_reason", { length: 500 }), // powód decyzji moderatora (jak w camera)
 }, (t) => [
+  index("idx_photo_status_date").on(t.status, t.uploadDate),
   index("idx_photo_camera").on(t.cameraId),
   index("idx_photo_uploader").on(t.uploaderId),
   index("idx_photo_camera_status_date").on(t.cameraId, t.status, sql`${t.uploadDate} DESC`),
@@ -209,9 +238,12 @@ export const review = sqliteTable("review", {
   title: text("title", { length: 256 }).notNull(),
   contentMarkdown: text("content_markdown").notNull(),
   status: text("status", { enum: ["draft", "pending", "published", "hidden"] }).notNull().default("draft"),
+  // Powód ostatniej zmiany statusu przez moderację. Widzi go tylko autor i moderatorzy.
+  statusReason: text("status_reason", { length: 500 }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
 }, (t) => [
+  index("idx_review_status_upd").on(t.status, t.updatedAt),
   index("idx_review_author").on(t.authorId),
   index("idx_review_smartphone").on(t.smartphoneId),
   index("idx_review_phone_status_upd").on(t.smartphoneId, t.status, sql`${t.updatedAt} DESC`),
@@ -235,7 +267,10 @@ export const reviewMedia = sqliteTable("review_media", {
   type: text("type", { enum: ["photo", "video"] }).notNull(),
   storageUrl: text("storage_url", { length: 512 }).notNull(),
   displayOrder: integer("display_order").notNull(),
-}, (t) => [index("idx_review_media_review").on(t.reviewId)]);
+}, (t) => [
+  index("idx_review_media_review").on(t.reviewId),
+  index("idx_review_media_url").on(t.storageUrl),
+]);
 
 export const favorite = sqliteTable("favorite", {
   userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
@@ -303,3 +338,46 @@ export const visitLog = sqliteTable("visit_log", {
   visitedAt: integer("visited_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   visitorHash: text("visitor_hash", { length: 32 }).notNull(),
 }, (t) => [index("idx_visit_log_at").on(t.visitedAt)]);
+
+// Dzienne limity na użytkownika (services/dailyUsage.ts). day = data UTC, np. "2026-12-22".
+export const dailyUsage = sqliteTable("daily_usage", {
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  day: text("day").notNull(),
+  action: text("action").notNull(),
+  count: integer("count").notNull().default(0),
+  bytes: integer("bytes").notNull().default(0),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.day, t.action] }),
+  index("idx_daily_usage_day").on(t.day, t.action),
+]);
+
+export const REPORT_TARGETS = ["review", "comment", "photo", "phone"] as const;
+export const REPORT_REASONS = ["spam", "offensive", "wrong_data", "copyright", "privacy", "other"] as const;
+
+// Zgłoszenia treści przez użytkowników. target_id nie ma klucza obcego: zgłoszenie zostaje po usunięciu treści.
+export const report = sqliteTable("report", {
+  id: text("id").primaryKey(),
+  reporterId: text("reporter_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  targetType: text("target_type", { enum: REPORT_TARGETS }).notNull(),
+  targetId: text("target_id").notNull(),
+  reason: text("reason", { enum: REPORT_REASONS }).notNull(),
+  details: text("details", { length: 1000 }),
+  status: text("status", { enum: ["open", "resolved", "dismissed"] }).notNull().default("open"),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+  resolvedBy: text("resolved_by").references(() => user.id, { onDelete: "set null" }),
+  resolvedAt: integer("resolved_at", { mode: "timestamp" }),
+}, (t) => [
+  // jedno otwarte zgłoszenie tej samej rzeczy na użytkownika
+  uniqueIndex("idx_report_open").on(t.reporterId, t.targetType, t.targetId).where(sql`status = 'open'`),
+  index("idx_report_status_target").on(t.status, t.targetType, t.targetId),
+]);
+
+// blocker_id nie widzi recenzji i komentarzy blocked_id na listach.
+export const userBlock = sqliteTable("user_block", {
+  blockerId: text("blocker_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  blockedId: text("blocked_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+}, (t) => [
+  primaryKey({ columns: [t.blockerId, t.blockedId] }),
+  index("idx_user_block_blocked").on(t.blockedId),
+]);

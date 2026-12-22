@@ -109,7 +109,8 @@ type VideoModeRow = Omit<typeof cameraVideoMode.$inferInsert, "id" | "cameraId">
 export function mergeSubmissionIntoLens(
   tx: Tx, submissionId: string, lensId: string, spec: CameraUpdate, modes: VideoModeRow[] | null,
 ): void {
-  const { id: _id, smartphoneId: _p, submitterId: _s, status: _st, submittedAt: _sa,
+  // powód decyzji też zostaje przy zgłoszeniu: w obiektywie widziałby go autor pierwotnego wpisu
+  const { id: _id, smartphoneId: _p, submitterId: _s, status: _st, submittedAt: _sa, reviewReason: _r,
     reviewedBy, reviewedAt, ...specOnly } = spec;
   // Brak wartości w zgłoszeniu (null) nie kasuje tego, co obiektyw już ma (np. notatki moderatora
   // albo rozmiaru matrycy ze specyfikacji producenta).

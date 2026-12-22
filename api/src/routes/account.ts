@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { db } from "../db/index.js";
 import {
-  user, favorite, review, photo, video, camera, reviewComment, reviewLike, notification, promotionOffer, roleChangeLog,
+  user, favorite, review, photo, video, camera, reviewComment, reviewLike, notification, promotionOffer, report, roleChangeLog,
 } from "../db/schema.js";
 import { eq, and, desc } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -9,6 +9,8 @@ import { requireAuth } from "../middleware/requireAuth.js";
 import { mediaUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
 import { notify } from "../lib/notifications.js";
+import { limitUser } from "../lib/rateLimit.js";
+import { blockUser, blocksOf, unblockUser } from "../services/blocks.js";
 import { deleteUserAccount } from "../services/userDeletion.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -67,6 +69,26 @@ async function answerOffer(c: any, decision: "accepted" | "rejected") {
 accountRouter.post("/promotion/:id/accept", requireAuth, (c) => answerOffer(c, "accepted"));
 accountRouter.post("/promotion/:id/reject", requireAuth, (c) => answerOffer(c, "rejected"));
 
+// ── Zablokowane osoby: ich recenzji i komentarzy nie ma na listach tego użytkownika ──────
+
+accountRouter.get("/blocks", requireAuth, (c) => c.json(blocksOf(c.get("user").id)));
+
+accountRouter.post("/blocks/:userId", requireAuth, limitUser("writes"), async (c) => {
+  const current = c.get("user");
+  const blockedId = c.req.param("userId") as string;
+  if (blockedId === current.id) return fail(c, 400, "CANNOT_BLOCK", "You cannot block yourself");
+  // konto usunięte też można zablokować: jego recenzje i komentarze zostają w serwisie
+  const target = (await db.select({ id: user.id }).from(user).where(eq(user.id, blockedId)))[0];
+  if (!target) return fail(c, 404, "USER_NOT_FOUND", "User not found");
+  blockUser(current.id, blockedId);
+  return c.json({ ok: true });
+});
+
+accountRouter.delete("/blocks/:userId", requireAuth, limitUser("writes"), (c) => {
+  unblockUser(c.get("user").id, c.req.param("userId") as string);
+  return c.json({ ok: true });
+});
+
 // Eksport danych osobowych użytkownika (prawo dostępu do danych, RODO).
 accountRouter.get("/export", requireAuth, async (c) => {
   const current = c.get("user");
@@ -90,7 +112,13 @@ accountRouter.get("/export", requireAuth, async (c) => {
   const likes     = await db.select().from(reviewLike).where(eq(reviewLike.userId, current.id));
   const notifications = await db.select().from(notification).where(eq(notification.userId, current.id));
 
-  c.header("Content-Disposition", 'attachment; filename="mobilelens-my-data.json"');
+  // bez resolvedBy: użytkownik nie dowiaduje się, kto rozpatrzył zgłoszenie
+  const reports = await db.select({
+    id: report.id, targetType: report.targetType, targetId: report.targetId, reason: report.reason, details: report.details,
+    status: report.status, createdAt: report.createdAt, resolvedAt: report.resolvedAt,
+  }).from(report).where(eq(report.reporterId, current.id));
+
+  c.header("Content-Disposition", 'attachment; filename="mobilens-my-data.json"');
   return c.json({
     exportedAt: new Date().toISOString(),
     profile,
@@ -100,6 +128,8 @@ accountRouter.get("/export", requireAuth, async (c) => {
     comments,
     likes,
     notifications,
+    reports,
+    blocks: blocksOf(current.id),
     photos: photos.map(({ storageUrl, ...p }) => ({ ...p, url: p.status === "deleted" ? null : mediaUrl(storageUrl, p.status === "verified") })),
     videos: videos.map(({ storageUrl, ...v }) => ({ ...v, url: v.status === "deleted" ? null : mediaUrl(storageUrl, v.status === "verified") })),
   });

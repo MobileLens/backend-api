@@ -5,3 +5,9 @@ dist/
 *.sqlite-wal
 *.sqlite-shm
 data/
+storage/
+
+# na serwerze repozytorium leży w /opt/mobilens, razem z kopiami i hasłami
+backup.env
+restic-password
+backups/

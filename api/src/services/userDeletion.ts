@@ -1,19 +1,27 @@
-import { eq, and, or, inArray } from "drizzle-orm";
+import { eq, and, or, inArray, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   user, session, account, verification, favorite, review, reviewMedia, reviewComment, notification, promotionOffer,
+  report, userBlock,
 } from "../db/schema.js";
 import { deleteStoredObject } from "../lib/storage.js";
+
+const DELETED_NAME = "Deleted Account";
 
 /**
  * "self"  - użytkownik usuwa własne konto: profil jest anonimizowany, a jego
  *           recenzje, komentarze i polubienia zostają przypisane do konta "Deleted Account".
  * "admin" - administrator usuwa konto za naruszenie regulaminu: dodatkowo
- *           kasowane są recenzje i komentarze użytkownika (razem z mediami recenzji);
- *           polubienia i wpisy katalogowe zostają.
+ *           kasowane są recenzje i komentarze użytkownika (razem z mediami recenzji)
+ *           oraz jego zgłoszenia treści; polubienia i wpisy katalogowe zostają.
  *
  * W obu trybach: sesje, konta logowania (hash hasła, tokeny), tokeny weryfikacyjne
- * i ulubione są usuwane. Wpisy katalogowe, zdjęcia/wideo i log zmian ról zostają.
+ * i ulubione oraz lista osób, które zablokował, są usuwane. Wpisy katalogowe, zdjęcia/wideo i log zmian ról zostają.
+ * Dzienne liczniki (daily_usage) nie zawierają treści i same znikają po tygodniu.
+ *
+ * Blokady założone na to konto przez innych: w trybie "self" zostają, bo zostają też jego recenzje i komentarze -
+ * inaczej usunięcie konta pokazałoby je z powrotem osobom, które ich nie chciały widzieć. W trybie "admin" treści już nie ma.
+ * Zgłoszenia w trybie "self" też zostają (zgłaszający to odtąd "Deleted Account"), żeby moderatorzy mogli je rozpatrzyć.
  *
  * Zwraca false, gdy użytkownik nie istnieje.
  */
@@ -52,7 +60,15 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
 
     if (mode === "admin") {
       tx.delete(reviewComment).where(eq(reviewComment.authorId, userId)).run();
+      tx.delete(report).where(eq(report.reporterId, userId)).run();
+      tx.delete(userBlock).where(eq(userBlock.blockedId, userId)).run();
     }
+    tx.delete(userBlock).where(eq(userBlock.blockerId, userId)).run();
+
+    // nazwa użytkownika zapisana w cudzych powiadomieniach o komentarzach
+    tx.update(notification)
+      .set({ payload: sql`json_set(${notification.payload}, '$.authorName', ${DELETED_NAME})` })
+      .where(and(eq(notification.type, "review_comment"), sql`json_extract(${notification.payload}, '$.authorId') = ${userId}`)).run();
 
     tx.delete(favorite).where(eq(favorite.userId, userId)).run();
     tx.delete(notification).where(eq(notification.userId, userId)).run();
@@ -66,9 +82,9 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
 
     tx.update(user)
       .set({
-        name:                "Deleted Account",
+        name:                DELETED_NAME,
         // kolumna email jest NOT NULL + UNIQUE, więc zamiast null dajemy unikalny placeholder
-        email:               `deleted+${userId}@mobilelens.invalid`,
+        email:               `deleted+${userId}@mobilens.invalid`,
         emailVerified:       false,
         image:               null,
         username:            null,

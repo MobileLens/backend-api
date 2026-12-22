@@ -64,6 +64,20 @@
       "when": 1794226479470,
       "tag": "0008_camera_photo_resolutions",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797958917936,
+      "tag": "0009_backend_todo",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797973200000,
+      "tag": "0010_mobilens_hosts",
+      "breakpoints": true
     }
   ]
 }

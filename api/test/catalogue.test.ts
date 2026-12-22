@@ -1,0 +1,284 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { startApi } from "./helpers.js";
+
+const api = await startApi();
+after(() => api.close());
+const { eq, sql } = await import("drizzle-orm");
+const { catalogueChanged } = await import("../src/services/catalogueCache.js");
+const { hasCameraFilters, parseCatalogueBody, parseCatalogueQuery } = await import("../src/services/catalogue.js");
+const { smartphone, camera, cameraVideoMode, smartphoneBuildModel } = api.schema;
+
+const mod = await api.createUser({ role: "moderator" });
+
+type Phone = { id: string; brandId: string; modelName: string };
+const update = (p: Phone, set: Partial<typeof smartphone.$inferInsert>) => api.db.update(smartphone).set(set).where(eq(smartphone.id, p.id)).run();
+const addPhone = (brandName: string, modelName: string, verified = true): Phone => api.createPhone(mod.id, { brandName, modelName, verified });
+function addCamera(p: Phone, over: Partial<typeof camera.$inferInsert>, modes: [number, number, number][] = []): string {
+  const id = api.createCamera(p.id, mod.id, over);
+  for (const [widthPx, heightPx, fpsMax] of modes) api.db.insert(cameraVideoMode).values({ id: randomUUID(), cameraId: id, widthPx, heightPx, fpsMax }).run();
+  return id;
+}
+
+// ── dane: trzy telefony do filtrów (ekwiwalent = wartość * cropFactor) ────────────────────────────
+const F1 = addPhone("Filtry", "F1");
+update(F1, { releaseDate: "2023-05-10" });
+addCamera(F1, { type: "wide", focalLengthMm: 6, cropFactor: 4, aperture: 1.5, resolutionMp: 50, ois: "optical", sensorDenominator: 1.28 }, [[3840, 2160, 60], [1920, 1080, 240]]);
+addCamera(F1, { type: "ultrawide", focalLengthMm: 2, cropFactor: 6.5, aperture: 2.2, resolutionMp: 12, ois: "none", sensorDenominator: 2.5 }, [[2160, 3840, 30]]); // tryb zapisany w pionie
+addCamera(F1, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 }, [[1920, 1080, 60]]);
+api.db.insert(smartphoneBuildModel).values({ buildModelKey: "sm-f1x", buildModel: "SM-F1X", smartphoneId: F1.id }).run();
+
+const F2 = addPhone("Filtry", "F2");
+update(F2, { releaseDate: "2025-01" });
+const f2wide = addCamera(F2, { type: "wide", focalLengthMm: 5, cropFactor: 5, aperture: 1.8, variableAperture: true, apertureNarrow: 4, resolutionMp: 200, ois: "sensor_shift", sensorDenominatorApprox: 1.5 }, [[7680, 4320, 30], [1920, 1080, 60]]);
+addCamera(F2, { type: "tele", focalLengthMm: 15, cropFactor: 5, aperture: 2.8, opticalZoom: true, focalLengthMaxMm: 25, resolutionMp: 48, ois: "optical", sensorDenominator: 2 }, [[3840, 2160, 120]]);
+addCamera(F2, { type: "macro", focalLengthMm: 3, cropFactor: 7, aperture: 2.4, resolutionMp: 5, sensorDenominator: 4 });
+addCamera(F2, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 7, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
+addCamera(F2, { type: "ultrawide", facing: "front", focalLengthMm: 2, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
+
+const F3 = addPhone("Filtry", "F3", false);
+addCamera(F3, { type: "wide", focalLengthMm: 6, cropFactor: 4.5, aperture: 1.9, resolutionMp: 12, sensorDenominator: 1.7 });
+addCamera(F3, { type: "tele", status: "pending", focalLengthMm: 15, cropFactor: 5, resolutionMp: 48 }, [[7680, 4320, 960]]); // niezatwierdzony: nie liczy się nigdzie
+
+// ── dane do kolejności, wstawione w innej kolejności niż oczekiwana ───────────────────────────────
+const NATURAL = ["9", "12", "Galaxy S8", "galaxy s9", "Galaxy S20", "Galaxy S20 Ultra", "iPhone 15", "Pixel 9", "PIXEL 10", "realme GT", "Zenfone 10", "Łoś 2", "łoś 10", "Żuk 1"];
+const ordered = [7, 2, 13, 0, 10, 4, 12, 6, 1, 9, 3, 11, 5, 8].map((i) => addPhone("Kolejność", NATURAL[i]!));
+const orderBrand = ordered[0]!.brandId;
+
+const search = (body: object) => api.request("POST", "/api/smartphones/search", { body });
+const names = (r: { body: any }): string[] => r.body.data.map((p: any) => p.modelName);
+const fail400 = (r: { status: number; body: any }, field: string) => {
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, "INVALID_FILTER");
+  assert.equal(r.body.field, field);
+};
+
+test("q is limited to 100 characters after trimming, in GET and POST", async () => {
+  for (const q of ["x".repeat(100), `  ${"x".repeat(100)}  `]) {
+    assert.equal((await api.request("GET", `/api/smartphones?q=${encodeURIComponent(q)}`)).status, 200);
+    assert.equal((await search({ q })).status, 200);
+  }
+  fail400(await api.request("GET", `/api/smartphones?q=${"x".repeat(101)}`), "q");
+  fail400(await search({ q: "x".repeat(101) }), "q");
+});
+
+test("other inputs are bounded too, with an error and never a 500", async () => {
+  fail400(await search({ brandIds: ["x".repeat(65)] }), "brand_id");
+  fail400(await api.request("GET", `/api/smartphones?brand_id=${"x".repeat(65)}`), "brand_id");
+  fail400(await search({ brandIds: Array.from({ length: 21 }, () => randomUUID()) }), "brand_id");
+  assert.equal((await search({ brandIds: Array.from({ length: 20 }, () => randomUUID()) })).status, 200);
+  fail400(await search({ cameras: Array.from({ length: 11 }, () => ({ type: "wide" })) }), "cameras");
+  assert.equal((await search({ cameras: Array.from({ length: 10 }, () => ({ type: "wide" })) })).status, 200);
+
+  // liczba stron większa niż mieści SQLite i zagnieżdżona lista zamiast liczby
+  const far = await search({ page: 1e300 });
+  assert.equal(far.status, 200);
+  assert.deepEqual(far.body.data, []);
+  assert.equal((await api.request("GET", "/api/smartphones?page=1e300")).status, 200);
+  const nested = await api.request("POST", "/api/smartphones/search", { body: `{"page":${"[".repeat(20_000)}${"]".repeat(20_000)}}` });
+  assert.equal(nested.status, 200);
+  assert.equal(nested.body.page, 1);
+});
+
+test("hasCameraFilters goes by content, in both parsers", () => {
+  const post = (b: object) => { const r = parseCatalogueBody(b); assert.ok(r.ok); return hasCameraFilters(r.value); };
+  const get = (s: string) => {
+    const p = new URLSearchParams(s);
+    const r = parseCatalogueQuery((n) => p.get(n) ?? undefined, (n) => p.getAll(n));
+    assert.ok(r.ok);
+    return hasCameraFilters(r.value);
+  };
+  assert.equal(post({ q: "a", brandIds: ["b"], verified: true, releaseFrom: "2024" }), false);
+  assert.equal(post({ cameras: [], allBackCamerasVideo: {}, frontCameraCountMin: null }), false);
+  assert.equal(post({ cameras: [{}] }), false);
+  assert.equal(post({ cameras: [{ facing: "back" }] }), true);
+  assert.equal(post({ allBackCamerasVideo: { minFps: 60 } }), true);
+  assert.equal(post({ frontCameraCountMin: 1 }), true);
+  assert.equal(get("q=a&brand_id=b&verified=true&sort=brand"), false);
+  assert.equal(get("video_min_fps=60"), true);
+});
+
+test("names sort naturally: numbers by value, no letter case, Polish letters after z", async () => {
+  assert.deepEqual(names(await search({ brandIds: [orderBrand] })), NATURAL);
+  assert.deepEqual(names(await api.request("GET", `/api/smartphones?brand_id=${orderBrand}&sort=name`)), NATURAL);
+});
+
+test("the stored key gives the same order as natural_key(model_name) did", async () => {
+  const before = api.db.select({ id: smartphone.id }).from(smartphone).orderBy(sql`natural_key(${smartphone.modelName})`, smartphone.id).all().map((r) => r.id);
+  assert.deepEqual((await search({ limit: 50 })).body.data.map((p: any) => p.id), before);
+});
+
+test("sort=brand: brand first, then the model", async () => {
+  const r = await search({ sort: "brand", limit: 50 });
+  assert.deepEqual(names(r), ["F1", "F2", "F3", ...NATURAL]);
+  assert.equal(r.body.sort, "brand");
+});
+
+test("sort=trending and sort=new", async () => {
+  const [a, b, c] = ["T1", "T2", "T3"].map((n) => addPhone("Popularne", n)) as [Phone, Phone, Phone];
+  update(a, { viewCount: 5, releaseDate: "2024-03", createdAt: new Date(1000) });
+  update(b, { viewCount: 90, releaseDate: null, createdAt: new Date(2000) });
+  update(c, { viewCount: 5, releaseDate: "2025", createdAt: new Date(3000) });
+  catalogueChanged();
+  assert.deepEqual(names(await search({ brandIds: [a.brandId], sort: "trending" })), ["T2", "T3", "T1"]); // równe wyświetlenia: nowszy wpis
+  assert.deepEqual(names(await search({ brandIds: [a.brandId], sort: "new" })), ["T3", "T1", "T2"]);     // bez daty na końcu
+});
+
+const POST_CASES: [string, object, string[]][] = [
+  ["no filter", {}, ["F1", "F2", "F3"]],
+  ["verified", { verified: true }, ["F1", "F2"]],
+  ["unverified", { verified: false }, ["F3"]],
+  ["released from", { releaseFrom: "2024" }, ["F2"]],
+  ["released to", { releaseTo: "2023-12" }, ["F1"]],
+  ["q: model", { q: "f2" }, ["F2"]],
+  ["q: model code", { q: "sm-f1" }, ["F1"]],
+  ["q: every word", { q: "FILTRY f3" }, ["F3"]],
+  ["q: one word misses", { q: "filtry zzz" }, []],
+  ["type, a pending camera does not count", { cameras: [{ type: "tele" }] }, ["F2"]],
+  ["facing", { cameras: [{ facing: "front" }] }, ["F1", "F2"]],
+  ["one ois", { cameras: [{ ois: ["none"] }] }, ["F1"]],
+  ["several ois", { cameras: [{ ois: ["none", "sensor_shift"] }] }, ["F1", "F2"]],
+  ["eqFocalMin", { cameras: [{ type: "wide", facing: "back", eqFocalMin: 26 }] }, ["F3"]],
+  ["eqFocalMax", { cameras: [{ facing: "back", eqFocalMax: 13 }] }, ["F1"]],
+  ["eqApertureMax", { cameras: [{ eqApertureMax: 8.6 }] }, ["F1", "F3"]],
+  ["eqApertureMin uses the narrow end", { cameras: [{ type: "wide", facing: "back", eqApertureMin: 15 }] }, ["F2"]],
+  ["resolutionMin", { cameras: [{ resolutionMin: 200 }] }, ["F2"]],
+  ["resolutionMax", { cameras: [{ resolutionMax: 5 }] }, ["F2"]],
+  ["sensorDenominatorMax", { cameras: [{ sensorDenominatorMax: 1.3 }] }, ["F1"]],
+  ["sensor size falls back to the approximation", { cameras: [{ sensorDenominatorMin: 1.4, sensorDenominatorMax: 1.6 }] }, ["F2"]],
+  ["variableAperture", { cameras: [{ variableAperture: true }] }, ["F2"]],
+  ["opticalZoom", { cameras: [{ opticalZoom: true }] }, ["F2"]],
+  ["false is no filter", { cameras: [{ opticalZoom: false, variableAperture: false }] }, ["F1", "F2", "F3"]],
+  ["videoMinWidth", { cameras: [{ videoMinWidth: 7680 }] }, ["F2"]],
+  ["videoMinFps", { cameras: [{ videoMinFps: 240 }] }, ["F1"]],
+  ["width and fps in one mode", { cameras: [{ videoMinWidth: 3840, videoMinFps: 120 }] }, ["F2"]],
+  ["width and fps from two modes do not add up", { cameras: [{ type: "wide", videoMinWidth: 3840, videoMinFps: 61 }] }, []],
+  ["a portrait mode counts by its longer side", { cameras: [{ type: "ultrawide", videoMinWidth: 3840 }] }, ["F1"]],
+  ["all conditions on one camera", { cameras: [{ resolutionMin: 200, ois: ["optical"] }] }, []],
+  ["conditions on two cameras", { cameras: [{ resolutionMin: 200 }, { ois: ["optical"] }] }, ["F2"]],
+  ["three cameras", { cameras: [{ type: "wide" }, { type: "ultrawide", facing: "back" }, { facing: "front" }] }, ["F1"]],
+  ["allBackCamerasVideo width, macro left out", { allBackCamerasVideo: { minWidth: 3840 } }, ["F1", "F2"]],
+  ["allBackCamerasVideo fps", { allBackCamerasVideo: { minFps: 60 } }, ["F2"]],
+  ["allBackCamerasVideo both in one mode", { allBackCamerasVideo: { minWidth: 3840, minFps: 60 } }, []],
+  ["one front camera", { frontCameraCountMin: 1 }, ["F1", "F2"]],
+  ["two front cameras", { frontCameraCountMin: 2 }, ["F2"]],
+];
+for (const [name, body, expected] of POST_CASES) {
+  test(`POST filter: ${name}`, async () => {
+    const r = await search({ brandIds: [F1.brandId], ...body });
+    assert.equal(r.status, 200);
+    assert.deepEqual(names(r), expected);
+    assert.equal(r.body.total, expected.length);
+  });
+}
+
+const GET_CASES: [string, string[]][] = [
+  ["camera_type=tele", ["F2"]],
+  ["facing=front&resolution_max=12", ["F1", "F2"]],
+  ["ois=none,sensor_shift", ["F1", "F2"]],
+  ["ois=none&ois=sensor_shift", ["F1", "F2"]],
+  ["camera_type=wide&facing=back&eq_focal_min=26&eq_focal_max=28", ["F3"]],
+  ["eq_aperture_max=8.6", ["F1", "F3"]],
+  ["camera_type=wide&facing=back&eq_aperture_min=15", ["F2"]],
+  ["resolution_min=200", ["F2"]],
+  ["sensor_den_min=1.4&sensor_den_max=1.6", ["F2"]],
+  ["variable_aperture=true", ["F2"]],
+  ["optical_zoom=true", ["F2"]],
+  ["video_min_width=3840&video_min_fps=120", ["F2"]],
+  ["verified=false", ["F3"]],
+  ["release_from=2023&release_to=2023-12", ["F1"]],
+];
+for (const [query, expected] of GET_CASES) {
+  test(`GET filter: ${query}`, async () => {
+    const r = await api.request("GET", `/api/smartphones?brand_id=${F1.brandId}&${query}`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(names(r), expected);
+  });
+}
+
+test("facets: ranges of approved back cameras by type, and of all front ones", async () => {
+  const { types, front } = (await api.request("GET", "/api/smartphones/facets")).body;
+  assert.deepEqual(types.wide, {
+    count: 3, eqFocalMin: 24, eqFocalMax: 27, eqApertureMin: 6, eqApertureMax: 20,
+    sensorDenominatorMin: 1.28, sensorDenominatorMax: 1.7, resolutionMpMin: 12, resolutionMpMax: 200,
+    fpsValues: [30, 60, 240], videoMaxFpsByWidth: { 854: 240, 1280: 240, 1920: 240, 3840: 60, 7680: 30 },
+  });
+  assert.equal(types.tele.count, 1);
+  assert.equal(types.tele.eqFocalMax, 125); // z zoomem optycznym
+  assert.deepEqual(types.tele.videoMaxFpsByWidth, { 854: 120, 1280: 120, 1920: 120, 3840: 120, 7680: null });
+  assert.equal(types.ultrawide.videoMaxFpsByWidth["3840"], 30);
+  assert.deepEqual([types.other.count, types.other.eqFocalMin, types.other.fpsValues], [0, null, []]);
+  assert.equal(front.count, 3);
+
+  const unverified = (await api.request("GET", "/api/smartphones/facets?verified=false")).body;
+  assert.deepEqual([unverified.types.wide.count, unverified.types.tele.count, unverified.front.count], [1, 0, 0]);
+  assert.equal((await api.request("GET", "/api/smartphones/facets?verified=true")).body.types.wide.count, 2);
+  fail400(await api.request("GET", "/api/smartphones/facets?verified=maybe"), "verified");
+});
+
+test("paging: totals, no phone twice or missing, limits of page and limit", async () => {
+  const seen: string[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const r = await search({ brandIds: [orderBrand], page, limit: 3 });
+    assert.deepEqual([r.body.page, r.body.limit, r.body.total], [page, 3, NATURAL.length]);
+    seen.push(...names(r));
+  }
+  assert.deepEqual(seen, NATURAL);
+  const past = await search({ brandIds: [orderBrand], page: 6, limit: 3 });
+  assert.deepEqual([past.body.data, past.body.total], [[], NATURAL.length]);
+  assert.equal((await search({ limit: 1000 })).body.limit, 50);
+  assert.deepEqual([(await search({ page: 0, limit: 0 })).body.page, (await search({ page: -5, limit: 0 })).body.limit], [1, 1]);
+});
+
+test("results stay in memory until catalogueChanged()", async () => {
+  const p = addPhone("Pamięć", "Stary model");
+  catalogueChanged();
+  const read = async () => [
+    names(await search({ brandIds: [p.brandId] }))[0],
+    (await api.request("GET", "/api/smartphones/names")).body.names.find((n: string) => n.endsWith("model")),
+    (await api.request("GET", "/api/smartphones/facets")).body.types.other.count,
+  ];
+  assert.deepEqual(await read(), ["Stary model", "Stary model", 0]);
+  update(p, { modelName: "Nowy model" }); // z pominięciem API
+  addCamera(p, { type: "other" });
+  assert.deepEqual(await read(), ["Stary model", "Stary model", 0]);
+  catalogueChanged();
+  assert.deepEqual(await read(), ["Nowy model", "Nowy model", 1]);
+});
+
+test("a moderator's change of a camera shows at once in searches and facets", async () => {
+  const body = { brandIds: [F1.brandId], cameras: [{ videoMinFps: 480 }] };
+  assert.deepEqual(names(await search(body)), []);
+  assert.equal((await api.request("GET", "/api/smartphones/facets")).body.types.wide.videoMaxFpsByWidth["1920"], 240);
+  const r = await api.request("PATCH", `/api/cameras/${f2wide}`, { token: mod.token, body: { videoModes: [{ widthPx: 1920, heightPx: 1080, fpsMax: 480 }] } });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(names(await search(body)), ["F2"]);
+  assert.equal((await api.request("GET", "/api/smartphones/facets")).body.types.wide.videoMaxFpsByWidth["1920"], 480);
+});
+
+test("a renamed phone moves in the list, and is in /names, at once", async () => {
+  const p = ordered.find((o) => o.modelName === "12")!;
+  assert.deepEqual(names(await search({ brandIds: [orderBrand] })), NATURAL);
+  assert.ok((await api.request("GET", "/api/smartphones/names")).body.names.includes("12"));
+  const r = await api.request("PATCH", `/api/smartphones/${p.id}`, { token: mod.token, body: { modelName: "Galaxy S10" } });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(names(await search({ brandIds: [orderBrand] })),
+    ["9", "Galaxy S8", "galaxy s9", "Galaxy S10", ...NATURAL.slice(4)]);
+  const all = (await api.request("GET", "/api/smartphones/names")).body.names as string[];
+  assert.ok(all.includes("Galaxy S10") && !all.includes("12"));
+});
+
+test("a renamed brand is in the list and /names at once", async () => {
+  await search({ brandIds: [orderBrand] });
+  const r = await api.request("PATCH", `/api/brands/${orderBrand}`, { token: mod.token, body: { name: "Porządek" } });
+  assert.equal(r.status, 200, r.text);
+  assert.equal((await search({ brandIds: [orderBrand] })).body.data[0].brandName, "Porządek");
+  const all = (await api.request("GET", "/api/smartphones/names")).body.names as string[];
+  assert.ok(all.includes("Porządek") && !all.includes("Kolejność"));
+});
+
+test("the list does not show the sort key or who verified a phone", async () => {
+  const p = (await search({ brandIds: [F1.brandId] })).body.data[0];
+  assert.deepEqual(Object.keys(p).sort(), ["brandId", "brandName", "createdAt", "id", "imageMediumUrl", "imageThumbUrl", "imageUrl", "modelName", "releaseDate", "verified", "viewCount"]);
+});

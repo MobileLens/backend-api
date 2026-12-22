@@ -3,6 +3,7 @@ import { db } from "../db/index.js";
 import { brand, camera, cameraVideoMode, smartphone, smartphoneBuildModel } from "../db/schema.js";
 import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE } from "../lib/cameraSpec.js";
 import { publicUrl, variantUrl } from "../lib/storage.js";
+import { cachedFixed, cachedSearch } from "./catalogueCache.js";
 
 export const CAMERA_TYPES = ["wide", "ultrawide", "tele", "macro", "other"] as const;
 export const FACINGS      = ["back", "front", "other"] as const;
@@ -13,6 +14,9 @@ const DATE_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 const MAX_BRANDS  = 20;
 const MAX_CAMERAS = 10;
 const MAX_LIMIT   = 50;
+const MAX_PAGE    = 1_000_000;  // OFFSET musi się zmieścić w liczbie całkowitej SQLite
+const MAX_Q       = 100;
+const MAX_ID      = 64;         // id marki to UUID (36 znaków)
 
 /** Warunki dla JEDNEGO aparatu telefonu (wszystkie muszą być spełnione przez ten sam aparat). */
 export type CameraFilter = {
@@ -53,6 +57,10 @@ export type CatalogueQuery = {
   /** Telefon ma co najmniej tyle zatwierdzonych przednich aparatów (POST /search). */
   frontCameraCountMin?: number;
 };
+
+/** Czy zapytanie ma filtry aparatu (kosztowne, więc z osobnym limitem). Decyduje treść, nie adres (GET ma je też). */
+export const hasCameraFilters = (q: CatalogueQuery): boolean =>
+  q.cameras.length > 0 || q.allBackCamerasVideo !== undefined || q.frontCameraCountMin !== undefined;
 
 export type ParseError = { code: string; message: string; field?: string };
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: ParseError };
@@ -133,16 +141,19 @@ function parseVideoReq(widthRaw: unknown, fpsRaw: unknown, widthField: string, f
 const hasConditions = (f: CameraFilter) => Object.keys(f).length > 0;
 
 function parsePaging(pageRaw: unknown, limitRaw: unknown): { page: number; limit: number } {
-  const p = Number(pageRaw ?? 1), l = Number(limitRaw ?? 20);
+  // tylko liczba albo tekst
+  const num = (v: unknown) => (typeof v === "number" || typeof v === "string" ? Number(v) : NaN);
+  const p = num(pageRaw ?? 1), l = num(limitRaw ?? 20);
   return {
-    page:  Number.isFinite(p) ? Math.max(1, Math.floor(p)) : 1,
+    page:  Number.isFinite(p) ? Math.min(MAX_PAGE, Math.max(1, Math.floor(p))) : 1,
     limit: Number.isFinite(l) ? Math.min(MAX_LIMIT, Math.max(1, Math.floor(l))) : 20,
   };
 }
 
 function validateCommon(q: CatalogueQuery): Parsed<CatalogueQuery> {
+  if (q.q.length > MAX_Q) return bad("INVALID_FILTER", `q must be at most ${MAX_Q} characters`, "q");
   if (q.brandIds.length > MAX_BRANDS) return bad("INVALID_FILTER", `At most ${MAX_BRANDS} brands`, "brand_id");
-  if (q.cameras.length > MAX_CAMERAS) return bad("INVALID_FILTER", `At most ${MAX_CAMERAS} camera filters`, "cameras");
+  if (q.brandIds.some((id) => id.length > MAX_ID)) return bad("INVALID_FILTER", `A brand id must be at most ${MAX_ID} characters`, "brand_id");
   for (const [name, v] of [["release_from", q.releaseFrom], ["release_to", q.releaseTo]] as const) {
     if (v && !DATE_RE.test(v)) return bad("INVALID_FILTER", `${name} must look like YYYY, YYYY-MM or YYYY-MM-DD`, name);
   }
@@ -225,6 +236,7 @@ export function parseCatalogueBody(body: unknown): Parsed<CatalogueQuery> {
   }
   const camsRaw = b["cameras"] ?? [];
   if (!Array.isArray(camsRaw)) return bad("INVALID_FILTER", "cameras must be a list", "cameras");
+  if (camsRaw.length > MAX_CAMERAS) return bad("INVALID_FILTER", `At most ${MAX_CAMERAS} camera filters`, "cameras");
   const cameras: CameraFilter[] = [];
   for (let i = 0; i < camsRaw.length; i++) {
     const item = camsRaw[i];
@@ -362,17 +374,20 @@ export function listItem<T extends { imageUrl: string | null; verifiedBy?: strin
   };
 }
 
-export async function searchCatalogue(q: CatalogueQuery) {
+/** Strona wyników; ten sam wynik przez 30 s może dostać kilka żądań, więc nie wolno go zmieniać. */
+export const searchCatalogue = (q: CatalogueQuery) => cachedSearch(q, () => loadSearch(q));
+
+async function loadSearch(q: CatalogueQuery) {
   const where = whereOf(q);
   // Stabilna kolejność (drugi klucz + id), żeby paginacja nie gubiła ani nie dublowała rekordów.
   // Nazwa bez rozróżniania wielkości liter: "iPhone" i "realme" trafiają na właściwe miejsce.
   const orderBy =
     q.sort === "trending" ? [desc(smartphone.viewCount), desc(smartphone.createdAt), asc(smartphone.id)]
   : q.sort === "new"      ? [desc(smartphone.releaseDate), desc(smartphone.createdAt), asc(smartphone.id)]
-  // Nazwy sortowane naturalnie (natural_key, db/index.ts): "Galaxy S8, S9, S20", "Pixel 9, 10".
+  // Nazwy sortowane naturalnie (sort_key = naturalKey nazwy, db/index.ts): "Galaxy S8, S9, S20", "Pixel 9, 10".
   // "brand": marka, potem model ("Xiaomi 12" z modelem "12" trafia do Xiaomi, a nie na górę listy).
-  : q.sort === "brand"    ? [sql`natural_key(${brand.name})`, sql`natural_key(${smartphone.modelName})`, asc(smartphone.id)]
-  :                         [sql`natural_key(${smartphone.modelName})`, asc(smartphone.id)];
+  : q.sort === "brand"    ? [sql`natural_key(${brand.name})`, asc(smartphone.sortKey), asc(smartphone.id)]
+  :                         [asc(smartphone.sortKey), asc(smartphone.id)];
 
   const rows = await db
     .select({
@@ -452,7 +467,9 @@ function facetOf(stats: StatRow[], modes: ModeRow[]): TypeFacet {
  * i zmienną przysłoną), matrycy, rozdzielczości, fps trybów wideo i największy fps dla progów rozdzielczości.
  * `verified` jak w liście katalogu.
  */
-export async function catalogueFacets(verified?: boolean): Promise<{ types: Record<(typeof CAMERA_TYPES)[number], TypeFacet>; front: TypeFacet }> {
+export const catalogueFacets = (verified?: boolean) => cachedFixed(`facets:${verified ?? "all"}`, () => loadFacets(verified));
+
+async function loadFacets(verified?: boolean): Promise<{ types: Record<(typeof CAMERA_TYPES)[number], TypeFacet>; front: TypeFacet }> {
   const conds: SQL[] = [eq(camera.status, "approved"), inArray(camera.facing, ["back", "front"])];
   if (verified === true)  conds.push(sql`${smartphone.verifiedBy} IS NOT NULL`);
   if (verified === false) conds.push(sql`${smartphone.verifiedBy} IS NULL`);
@@ -494,7 +511,9 @@ export async function catalogueFacets(verified?: boolean): Promise<{ types: Reco
  * Nazwy marek (tylko z co najmniej jednym telefonem) i modeli z całego katalogu, każda raz, dokładnie jak
  * zapisane, posortowane rosnąco (porównanie kodów znaków - stabilne body i ETag). Dla korekty literówek w aplikacjach.
  */
-export async function catalogueNames(): Promise<string[]> {
+export const catalogueNames = () => cachedFixed("names", loadNames);
+
+async function loadNames(): Promise<string[]> {
   const brands = await db.selectDistinct({ name: brand.name }).from(smartphone)
     .innerJoin(brand, eq(smartphone.brandId, brand.id));
   const models = await db.selectDistinct({ name: smartphone.modelName }).from(smartphone);

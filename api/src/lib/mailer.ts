@@ -4,7 +4,7 @@ const host = process.env["SMTP_HOST"];
 const port = parseInt(process.env["SMTP_PORT"] ?? "587", 10);
 const user = process.env["SMTP_USER"];
 const pass = process.env["SMTP_PASS"];
-const from = process.env["MAIL_FROM"] ?? "MobileLens <no-reply@mobilelens.duckdns.org>";
+const from = process.env["MAIL_FROM"] ?? "Mobilens <no-reply@mobilens.duckdns.org>";
 
 const transporter = host
   ? nodemailer.createTransport({

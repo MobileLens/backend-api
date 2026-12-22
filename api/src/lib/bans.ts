@@ -13,3 +13,8 @@ export async function getActiveBan(userId: string) {
     .limit(1);
   return rows[0] ?? null;
 }
+
+/** Pola blokady dołączane do błędu USER_BANNED. */
+export function banDetails(ban: { reason: string; expiresAt: Date | null }) {
+  return { reason: ban.reason, expiresAt: ban.expiresAt?.toISOString() ?? null };
+}

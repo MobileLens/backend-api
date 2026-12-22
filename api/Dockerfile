@@ -34,7 +34,8 @@ USER node
 
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+# /health pyta też bazę. start-period: przed otwarciem portu API uzupełnia dane po migracji, co na małym serwerze trwa.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD wget -qO- http://localhost:3000/health || exit 1
 
 CMD ["node", "dist/index.js"]

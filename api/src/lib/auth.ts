@@ -1,13 +1,14 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { bearer, jwt } from "better-auth/plugins";
-import { createAuthMiddleware, APIError } from "better-auth/api";
+import { createAuthMiddleware, APIError, isAPIError } from "better-auth/api";
+import { createHash } from "node:crypto";
 import { db } from "../db/index.js";
 import * as schema from "../db/schema.js";
 import { sendMail, buildMail } from "./mailer.js";
-import { eq } from "drizzle-orm";
-import { getActiveBan } from "./bans.js";
-import { langFromHeader, localize } from "./i18n.js";
+import { banDetails, getActiveBan } from "./bans.js";
+import { MAILS_PER_ADDRESS, SIGN_IN_FAILURES } from "./limits.js";
+import { exhausted, hit, logLimitOnce, resetCounter, undo } from "./rateLimit.js";
 
 const isProd = process.env["NODE_ENV"] === "production";
 const secretFromEnv = process.env["BETTER_AUTH_SECRET"];
@@ -31,7 +32,57 @@ const trustedOrigins = (process.env["ALLOWED_ORIGINS"] ?? "")
   .map((o) => o.trim())
   .filter((o) => o && o !== "*");
 
+/**
+ * Klucz licznika dla adresu e-mail. Małe litery jak w better-auth (inaczej "Jan@x" i "jan@x" miałyby osobne liczniki).
+ * Skrót, bo klucz trafia do logu i ma mieć stałą długość; szukając konkretnej osoby w logu, policz skrót jej adresu.
+ */
+const emailKey = (email: string) =>
+  `e-mail:${createHash("sha256").update(email.toLowerCase()).digest("hex").slice(0, 32)}`;
+
+// ── Złe hasła do jednego adresu e-mail ──────────────────────────────────────────────────
+// Próba jest liczona z góry, przed sprawdzeniem hasła, więc limit działa też dla równoległych żądań. Złe hasło zostawia ją w liczniku, dobre zeruje licznik, a każdy inny wynik
+// (niepotwierdzony e-mail, blokada, błąd serwera) ją cofa.
+
+const signInKey = (email: string) => `sign-in ${emailKey(email)}`;
+const openAttempts = new WeakMap<Request, string>(); // żądanie -> licznik, w którym zajmuje miejsce
+
+function startSignInAttempt(request: Request, email: string): void {
+  const key = signInKey(email);
+  const wait = exhausted(key, SIGN_IN_FAILURES);
+  if (wait !== null) {
+    logLimitOnce(key, wait);
+    throw new APIError("TOO_MANY_REQUESTS", {
+      message: "Too many requests. Please try again later.",
+      code: "RATE_LIMITED",
+    }, { "Retry-After": String(wait) });
+  }
+  hit(key, SIGN_IN_FAILURES);
+  openAttempts.set(request, key);
+}
+
+/** Cofa próbę, która nie skończyła się ani złym hasłem, ani zalogowaniem. Wywoływać po każdym żądaniu do better-auth. */
+export function releaseSignInAttempt(request: Request): void {
+  const key = openAttempts.get(request);
+  if (key && openAttempts.delete(request)) undo(key);
+}
+
+// ── Maile ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Wysyła mail, o ile adres nie dostał już za dużo takich w ostatniej godzinie. Ponad limit po cichu nic nie wysyła:
+ * inna odpowiedź zdradzałaby, że konto istnieje. Bez await, żeby nie zdradzał tego też czas odpowiedzi.
+ */
+function sendLimited(kind: "password reset" | "confirmation", to: string, mail: Parameters<typeof buildMail>[0]): void {
+  const key = `${kind} ${emailKey(to)}`;
+  if (hit(key, MAILS_PER_ADDRESS) !== null) return;
+  void sendMail({ to, ...buildMail(mail) }).catch((err) => {
+    undo(key); // nie wyszedł, więc się nie liczy
+    console.error(`[mailer] ${kind}:`, err);
+  });
+}
+
 export const auth = betterAuth({
+  disabledPaths: ["/verify-password"], // żaden klient tego nie używa
   database: drizzleAdapter(db, {
     provider: "sqlite",
     schema: {
@@ -50,25 +101,22 @@ export const auth = betterAuth({
     maxPasswordLength: 128,
     resetPasswordTokenExpiresIn: 60 * 60, // 1 godzina
     sendResetPassword: async ({ user, url }) => {
-      // bez await, żeby czas odpowiedzi nie zdradzał, czy konto istnieje
-      void sendMail({
-        to: user.email,
-        ...buildMail({
-          name: user.name,
-          subject: { pl: "Reset hasła w MobileLens", en: "MobileLens password reset" },
-          intro: {
-            pl: "Aby ustawić nowe hasło, użyj linku poniżej (ważny 1 godzinę).",
-            en: "To set a new password, use the link below (valid for 1 hour).",
-          },
-          cta:    { pl: "Ustaw nowe hasło", en: "Set a new password" },
-          footer: {
-            pl: "Jeśli to nie Ty, zignoruj tę wiadomość.",
-            en: "If this wasn't you, ignore this message.",
-          },
-          url,
-        }),
-      }).catch((err) => console.error("[mailer] password reset:", err));
+      sendLimited("password reset", user.email, {
+        name: user.name,
+        subject: { pl: "Reset hasła w Mobilens", en: "Mobilens password reset" },
+        intro: {
+          pl: "Aby ustawić nowe hasło, użyj linku poniżej (ważny 1 godzinę).",
+          en: "To set a new password, use the link below (valid for 1 hour).",
+        },
+        cta:    { pl: "Ustaw nowe hasło", en: "Set a new password" },
+        footer: {
+          pl: "Jeśli to nie Ty, zignoruj tę wiadomość.",
+          en: "If this wasn't you, ignore this message.",
+        },
+        url,
+      });
     },
+    onPasswordReset: async ({ user }) => resetCounter(signInKey(user.email)),
   },
 
   emailVerification: {
@@ -76,23 +124,20 @@ export const auth = betterAuth({
     autoSignInAfterVerification: true,
     expiresIn: 60 * 60 * 24, // 24 godziny
     sendVerificationEmail: async ({ user, url }) => {
-      void sendMail({
-        to: user.email,
-        ...buildMail({
-          name: user.name,
-          subject: { pl: "Potwierdź adres e-mail w MobileLens", en: "Confirm your MobileLens e-mail" },
-          intro: {
-            pl: "Potwierdź swój adres e-mail, klikając link poniżej (ważny 24 godziny).",
-            en: "Confirm your e-mail address using the link below (valid for 24 hours).",
-          },
-          cta:    { pl: "Potwierdź adres e-mail", en: "Confirm e-mail address" },
-          footer: {
-            pl: "Jeśli to nie Ty zakładałeś konto, zignoruj tę wiadomość.",
-            en: "If you didn't create an account, ignore this message.",
-          },
-          url,
-        }),
-      }).catch((err) => console.error("[mailer] verification:", err));
+      sendLimited("confirmation", user.email, {
+        name: user.name,
+        subject: { pl: "Potwierdź adres e-mail w Mobilens", en: "Confirm your Mobilens e-mail" },
+        intro: {
+          pl: "Potwierdź swój adres e-mail, klikając link poniżej (ważny 24 godziny).",
+          en: "Confirm your e-mail address using the link below (valid for 24 hours).",
+        },
+        cta:    { pl: "Potwierdź adres e-mail", en: "Confirm e-mail address" },
+        footer: {
+          pl: "Jeśli to nie Ty zakładałeś konto, zignoruj tę wiadomość.",
+          en: "If you didn't create an account, ignore this message.",
+        },
+        url,
+      });
     },
   },
 
@@ -102,9 +147,13 @@ export const auth = betterAuth({
 
   advanced: {
     ipAddress: {
-      ipAddressHeaders: ["x-forwarded-for"],
+      ipAddressHeaders: ["x-real-ip"], // ustawia go Caddy; ten sam nagłówek co w lib/clientIp.ts
+      ipv6Subnet: 64,
     },
   },
+  // Limity better-auth też są na adres, więc ten sam przełącznik wyłącza je razem z naszymi (lib/rateLimit.ts).
+  // Blokada po złych hasłach liczy się na konto i działa zawsze.
+  rateLimit: { enabled: isProd && process.env["ADDRESS_LIMITS"] !== "false" },
 
   plugins: [
     bearer(),
@@ -119,23 +168,20 @@ export const auth = betterAuth({
     changeEmail: {
       enabled: true,
       sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
-        void sendMail({
-          to: user.email,
-          ...buildMail({
-            name: user.name,
-            subject: { pl: "Potwierdź zmianę adresu e-mail", en: "Confirm your e-mail change" },
-            intro: {
-              pl: `Ktoś poprosił o zmianę adresu e-mail na ${newEmail}.`,
-              en: `Someone asked to change your e-mail address to ${newEmail}.`,
-            },
-            cta:    { pl: "Potwierdź zmianę", en: "Confirm the change" },
-            footer: {
-              pl: "Jeśli to nie Ty, zignoruj tę wiadomość.",
-              en: "If this wasn't you, ignore this message.",
-            },
-            url,
-          }),
-        }).catch((err) => console.error("[mailer] e-mail change:", err));
+        sendLimited("confirmation", user.email, {
+          name: user.name,
+          subject: { pl: "Potwierdź zmianę adresu e-mail", en: "Confirm your e-mail change" },
+          intro: {
+            pl: `Ktoś poprosił o zmianę adresu e-mail na ${newEmail}.`,
+            en: `Someone asked to change your e-mail address to ${newEmail}.`,
+          },
+          cta:    { pl: "Potwierdź zmianę", en: "Confirm the change" },
+          footer: {
+            pl: "Jeśli to nie Ty, zignoruj tę wiadomość.",
+            en: "If this wasn't you, ignore this message.",
+          },
+          url,
+        });
       },
     },
     additionalFields: {
@@ -145,24 +191,33 @@ export const auth = betterAuth({
     },
   },
 
+  databaseHooks: {
+    session: {
+      create: {
+        // Zablokowany użytkownik nie dostanie nowej sesji (obecne są kasowane przy blokadzie). Sesja powstaje dopiero po
+        // sprawdzeniu hasła, więc o blokadzie dowiaduje się tylko właściciel konta, a nie każdy, kto zna jego e-mail.
+        before: async (session, ctx) => {
+          const ban = await getActiveBan(session.userId);
+          if (!ban) return;
+          // Link z maila otwiera się w przeglądarce: wracamy na stronę jak przy innych błędach linku, zamiast pokazać JSON.
+          const page = ctx?.path === "/verify-email" ? ctx.query?.["callbackURL"] as string | undefined : undefined;
+          if (page) throw ctx!.redirect(`${page}${page.includes("?") ? "&" : "?"}error=USER_BANNED`);
+          throw new APIError("FORBIDDEN", {
+            message: "Your account has been banned",
+            code: "USER_BANNED",
+            ...banDetails(ban),
+          });
+        },
+      },
+    },
+  },
+
+  // Komunikaty po angielsku; na polski tłumaczy je routes/auth.ts na podstawie `code`.
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
-      const lang = langFromHeader(ctx.headers?.get("accept-language"));
-
-      // Zablokowany użytkownik nie może się zalogować (sesje są też kasowane przy blokadzie).
       if (ctx.path === "/sign-in/email") {
-        const email = (ctx.body?.email as string | undefined)?.trim().toLowerCase();
-        if (email) {
-          const rows = await db.select({ id: schema.user.id }).from(schema.user)
-            .where(eq(schema.user.email, email)).limit(1);
-          const ban = rows[0] ? await getActiveBan(rows[0].id) : null;
-          if (ban) {
-            throw new APIError("FORBIDDEN", {
-              message: localize(lang, "USER_BANNED", "Your account has been banned"),
-              code: "USER_BANNED",
-            });
-          }
-        }
+        const email: unknown = ctx.body?.email;
+        if (ctx.request && typeof email === "string") startSignInAttempt(ctx.request, email);
         return;
       }
 
@@ -175,21 +230,29 @@ export const auth = betterAuth({
 
       if (!password) {
         throw new APIError("BAD_REQUEST", {
-          message: localize(lang, "PASSWORD_REQUIRED", "Password is required."),
+          message: "Password is required.",
           code: "PASSWORD_REQUIRED",
         });
       }
 
       if (!PASSWORD_STRENGTH_REGEX.test(password)) {
         throw new APIError("BAD_REQUEST", {
-          message: localize(
-            lang, "PASSWORD_TOO_WEAK",
+          message:
             "Password must be at least 8 characters long and contain a lowercase letter, " +
             "an uppercase letter, a digit and a special character.",
-          ),
           code: "PASSWORD_TOO_WEAK",
         });
       }
+    }),
+
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== "/sign-in/email" || !ctx.request) return;
+      const key = openAttempts.get(ctx.request);
+      if (!key) return;
+      const result = ctx.context.returned;
+      if (!isAPIError(result)) resetCounter(key);
+      else if (result.body?.code !== "INVALID_EMAIL_OR_PASSWORD") return; // cofnie ją releaseSignInAttempt
+      openAttempts.delete(ctx.request);
     }),
   },
 });
