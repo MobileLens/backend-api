@@ -1,35 +1,22 @@
-import nodemailer from "nodemailer";
+import { env } from "cloudflare:workers";
 
-const host = process.env["SMTP_HOST"];
-const port = parseInt(process.env["SMTP_PORT"] ?? "587", 10);
-const user = process.env["SMTP_USER"];
-const pass = process.env["SMTP_PASS"];
-const from = process.env["MAIL_FROM"] ?? "Mobilens <no-reply@mobilens.duckdns.org>";
-
-const transporter = host
-  ? nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: user && pass ? { user, pass } : undefined,
-    })
-  : null;
-
-if (!transporter) {
-  console.warn("[mailer] SMTP_HOST is not set - e-mails will only be logged, not sent");
-}
+// "Nazwa <adres>" albo sam adres. Domena musi być dodana w Cloudflare Email Sending.
+const FROM = process.env["MAIL_FROM"] || "Mobilens <no-reply@mobilens.tech>";
+const parts = /^(.+?)\s*<(.+)>$/.exec(FROM);
+const from = parts ? { name: parts[1]!, email: parts[2]! } : FROM;
 
 export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (ch) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 }
 
-export async function sendMail(opts: { to: string; subject: string; text: string; html: string }) {
-  if (!transporter) {
-    console.log(`[mailer] (no SMTP) to: ${opts.to} | ${opts.subject}\n${opts.text}`);
+/** Bez zasobu EMAIL (praca lokalna, testy) treść maila trafia tylko do logu. */
+export async function sendMail(opts: { to: string; subject: string; text: string; html: string }): Promise<void> {
+  if (!env.EMAIL) {
+    console.log(`[mailer] (no EMAIL binding) to: ${opts.to} | ${opts.subject}\n${opts.text}`);
     return;
   }
-  await transporter.sendMail({ from, ...opts });
+  await env.EMAIL.send({ from, ...opts });
 }
 
 type Bilingual = { pl: string; en: string };

@@ -97,17 +97,17 @@ test("a password reset works while locked and unlocks the account", async () => 
 
 test("only a wrong password counts: not a ban, a broken request or a server error", async () => {
   const u = await api.createUser();
-  api.db.insert(api.schema.userBan).values({ id: randomUUID(), userId: u.id, reason: "x", createdAt: new Date() }).run();
+  await api.db.insert(api.schema.userBan).values({ id: randomUUID(), userId: u.id, reason: "x", createdAt: new Date() });
   for (let i = 0; i < 12; i++) assert.equal((await signIn(u.email, PASSWORD)).status, 403);
   for (let i = 0; i < 12; i++) {
     assert.equal((await api.request("POST", "/api/auth/sign-in/email", { body: { email: u.email } })).status, 400);
     assert.equal((await api.request("POST", "/api/auth/sign-in/email", { body: { email: { a: 1 }, password: WRONG } })).status, 400);
   }
-  api.db.run(sql`ALTER TABLE account RENAME TO account_gone`);
+  await api.db.run(sql`ALTER TABLE account RENAME TO account_gone`);
   try {
     for (let i = 0; i < 12; i++) assert.equal((await signIn(u.email, WRONG)).status, 500);
   } finally {
-    api.db.run(sql`ALTER TABLE account_gone RENAME TO account`);
+    await api.db.run(sql`ALTER TABLE account_gone RENAME TO account`);
   }
   await fail(u.email, 10);
   assert.equal((await signIn(u.email, PASSWORD)).status, 429);

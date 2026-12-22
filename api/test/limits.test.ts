@@ -1,15 +1,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { Agent, request as httpRequest, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { serve } from "@hono/node-server";
 import { startApi } from "./helpers.js";
 
 const api = await startApi();
 after(() => api.close());
 const { normalizeIp } = await import("../src/lib/clientIp.js");
-const { hit, exhausted, resetAllCounters } = await import("../src/lib/rateLimit.js");
+const { clearCounter, release, take } = await import("../src/lib/counter.js");
 const { takeDaily, giveBackDaily } = await import("../src/services/dailyUsage.js");
 
 test("IPv6 is counted by its first 64 bits, mapped IPv4 as IPv4", () => {
@@ -38,28 +34,32 @@ test("an internal or missing address is never limited", async () => {
   for (let i = 0; i < 310; i++) assert.equal((await api.request("GET", "/api/brands")).status, 200);
 });
 
-test("window counter: refuses over the limit and starts again after the window", () => {
+test("window counter: refuses over the limit, also at once, and starts again after the window", async () => {
   const rule = { max: 2, windowMs: 1000 };
-  assert.equal(hit("t", rule, 0), null);
-  assert.equal(exhausted("t", rule, 0), null);
-  assert.equal(hit("t", rule, 10), null);
-  assert.equal(exhausted("t", rule, 10), 1);
-  assert.equal(hit("t", rule, 20), 1);
-  assert.equal(hit("t", rule, 1001), null);
+  assert.equal(await take("t", rule, 1), null);
+  assert.equal(await take("t", rule, 10), null);
+  assert.equal(await take("t", rule, 20), 1);
+  assert.equal(await take("t", rule, 1001), null);
+  await release("t");
+  assert.equal(await take("t", rule, 1002), null);
+  const together = await Promise.all(Array.from({ length: 5 }, () => take("many", rule)));
+  assert.equal(together.filter((x) => x === null).length, 2);
+  await clearCounter("many");
+  assert.equal(await take("many", rule), null);
 });
 
 test("daily limit: stops at the maximum, a refusal does not count, staff get ten times as much", async () => {
   const u = await api.createUser();
-  assert.equal(takeDaily({ id: u.id }, "brand"), true);
-  assert.equal(takeDaily({ id: u.id }, "brand"), true);
-  assert.equal(takeDaily({ id: u.id }, "brand"), false);
-  giveBackDaily(u.id, "brand");
-  assert.equal(takeDaily({ id: u.id }, "brand"), true);
-  assert.equal(takeDaily({ id: u.id, role: "moderator" }, "brand"), true);
+  assert.equal(await takeDaily({ id: u.id }, "brand"), true);
+  assert.equal(await takeDaily({ id: u.id }, "brand"), true);
+  assert.equal(await takeDaily({ id: u.id }, "brand"), false);
+  await giveBackDaily(u.id, "brand");
+  assert.equal(await takeDaily({ id: u.id }, "brand"), true);
+  assert.equal(await takeDaily({ id: u.id, role: "moderator" }, "brand"), true);
   const GB = 1024 ** 3;
-  assert.equal(takeDaily({ id: u.id }, "upload", { bytes: 1.5 * GB }), true);
-  assert.equal(takeDaily({ id: u.id }, "upload", { bytes: 0.6 * GB }), false);
-  assert.equal(takeDaily({ id: u.id }, "upload", { bytes: 0.4 * GB }), true);
+  assert.equal(await takeDaily({ id: u.id }, "upload", { bytes: 1.5 * GB }), true);
+  assert.equal(await takeDaily({ id: u.id }, "upload", { bytes: 0.6 * GB }), false);
+  assert.equal(await takeDaily({ id: u.id }, "upload", { bytes: 0.4 * GB }), true);
 });
 
 test("a JSON body over 1 MB gets 413 and the API keeps working", async () => {
@@ -67,30 +67,6 @@ test("a JSON body over 1 MB gets 413 and the API keeps working", async () => {
   assert.equal(r.status, 413);
   assert.equal(r.body.code, "BODY_TOO_LARGE");
   assert.equal((await api.request("GET", "/health")).status, 200);
-});
-
-test("after a refused large body the same connection still serves the next request", async () => {
-  const server = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }) as Server;
-  await once(server, "listening");
-  const { port } = server.address() as AddressInfo;
-  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-  const send = (method: string, path: string, body?: string) => new Promise<number>((resolve, reject) => {
-    const req = httpRequest({ agent, port, host: "127.0.0.1", method, path,
-      headers: body ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } : {} },
-    (res) => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
-    req.on("error", reject);
-    req.end(body);
-  });
-  try {
-    assert.equal(await send("POST", "/api/smartphones/search", JSON.stringify({ q: "x".repeat(2 * 1024 * 1024) })), 413);
-    for (let i = 0; i < 3; i++) {
-      assert.equal(await send("GET", "/health"), 200);
-      await new Promise((r) => setTimeout(r, 300));
-    }
-  } finally {
-    agent.destroy();
-    server.close();
-  }
 });
 
 test("the request log has no query and no password reset token", async () => {
@@ -102,15 +78,15 @@ test("the request log has no query and no password reset token", async () => {
 });
 
 test("every kind of limit is logged once, not at each refusal", async () => {
-  resetAllCounters();
+  await api.resetLimits();
   const u = await api.createUser();
   const lines: string[] = [];
   const warn = console.warn;
   console.warn = (...a: unknown[]) => { lines.push(a.join(" ")); };
   try {
     const { takeDaily } = await import("../src/services/dailyUsage.js");
-    for (let i = 0; i < 14; i++) takeDaily(u, "review");
-    for (let i = 0; i < 10; i++) api.createPhone(u.id);
+    for (let i = 0; i < 14; i++) await takeDaily(u, "review");
+    for (let i = 0; i < 10; i++) await api.createPhone(u.id);
     for (let i = 0; i < 3; i++) {
       const r = await api.request("POST", "/api/smartphones", { token: u.token, body: { brandName: "Log Brand", modelName: `Log ${i}` } });
       assert.equal(r.body.code, "PHONE_LIMIT_REACHED");
@@ -123,9 +99,9 @@ test("every kind of limit is logged once, not at each refusal", async () => {
 });
 
 test("removing many favourites one by one and putting them back stays within the limits", async () => {
-  resetAllCounters();
+  await api.resetLimits();
   const u = await api.createUser();
-  const ids = Array.from({ length: 80 }, () => api.createPhone(u.id).id);
+  const ids = await Promise.all(Array.from({ length: 80 }, async () => (await api.createPhone(u.id)).id));
   for (const method of ["POST", "DELETE", "POST"] as const) {
     for (const id of ids) assert.ok((await api.request(method, `/api/favorites/${id}`, { token: u.token })).status < 300);
   }

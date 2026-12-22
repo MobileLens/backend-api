@@ -8,14 +8,13 @@ import { startApi } from "./helpers.js";
 const api = await startApi();
 after(() => api.close());
 const { db, schema } = api;
-const { resetAllCounters } = await import("../src/lib/rateLimit.js");
 const { normalizeIp } = await import("../src/lib/clientIp.js");
-beforeEach(() => resetAllCounters());
+beforeEach(() => api.resetLimits());
 
 const admin = await api.createUser({ role: "admin" });
 const mod = await api.createUser({ role: "moderator" });
 const user = await api.createUser();
-const phone = api.createPhone(admin.id).id;
+const phone = (await api.createPhone(admin.id)).id;
 
 /** Odpowiedź w czasie dalekim od granicy: zwykle to milisekundy. */
 async function quick(...args: Parameters<typeof api.request>) {
@@ -26,10 +25,10 @@ async function quick(...args: Parameters<typeof api.request>) {
   assert.notEqual(r.status, 500, `${args[0]} ${args[1]}: ${r.text.slice(0, 200)}`);
   return r;
 }
-const review = (authorId: string, status: "draft" | "published" | "hidden", contentMarkdown = "Text") => {
+const review = async (authorId: string, status: "draft" | "published" | "hidden", contentMarkdown = "Text") => {
   const id = randomUUID();
-  db.insert(schema.review).values({ id, authorId, smartphoneId: phone, title: "T", contentMarkdown, status, createdAt: new Date(), updatedAt: new Date() }).run();
-  db.insert(schema.reviewSmartphone).values({ reviewId: id, smartphoneId: phone, position: 0 }).run();
+  await db.insert(schema.review).values({ id, authorId, smartphoneId: phone, title: "T", contentMarkdown, status, createdAt: new Date(), updatedAt: new Date() });
+  await db.insert(schema.reviewSmartphone).values({ reviewId: id, smartphoneId: phone, position: 0 });
   return id;
 };
 
@@ -49,8 +48,8 @@ test("long names are refused before they are processed", async () => {
 });
 
 test("review excerpts are quick for any text and unchanged for ordinary text", async () => {
-  for (const s of ["<", "![", "[", "`", "```"]) review(user.id, "published", s.repeat(Math.floor(200_000 / s.length)));
-  review(user.id, "published", `![](https://x/a.jpg)\n# Title\n**Bold** and [link](https://x) ${"word ".repeat(10_000)}`);
+  for (const s of ["<", "![", "[", "`", "```"]) await review(user.id, "published", s.repeat(Math.floor(200_000 / s.length)));
+  await review(user.id, "published", `![](https://x/a.jpg)\n# Title\n**Bold** and [link](https://x) ${"word ".repeat(10_000)}`);
   const r = await quick("GET", `/api/reviews?smartphone_id=${phone}&summary=1`);
   assert.equal(r.status, 200);
   const texts: string[] = r.body.map((x: { excerpt: string }) => x.excerpt);
@@ -80,7 +79,7 @@ test("a taken username is a conflict, keeping your own is not", async () => {
 });
 
 test("a huge page number gives an empty page or 400 in every list", async () => {
-  const id = review(user.id, "published");
+  const id = await review(user.id, "published");
   for (const [path, token] of [
     ["/api/admin/reports", mod.token], ["/api/admin/build-models", mod.token], ["/api/admin/users", admin.token],
     ["/api/admin/media/pending", mod.token], ["/api/cameras/pending", mod.token],
@@ -95,9 +94,9 @@ test("a huge page number gives an empty page or 400 in every list", async () => 
 });
 
 test("wrong types in admin requests give 400", async () => {
-  const cameraId = api.createCamera(phone, user.id);
+  const cameraId = await api.createCamera(phone, user.id);
   const photoId = randomUUID();
-  db.insert(schema.photo).values({ id: photoId, uploaderId: user.id, cameraId, storageUrl: "storage://photos/x/y.jpg", widthPx: 1, heightPx: 1 }).run();
+  await db.insert(schema.photo).values({ id: photoId, uploaderId: user.id, cameraId, storageUrl: "storage://photos/x/y.jpg", widthPx: 1, heightPx: 1 });
   for (const value of [[], {}, true, 5]) {
     assert.equal((await quick("PATCH", `/api/admin/media/photos/${photoId}/metadata`, { token: mod.token, body: { cameraId: value } })).status, 400);
   }
@@ -108,26 +107,26 @@ test("wrong types in admin requests give 400", async () => {
 
 test("a moderator's request without a decision doesn't return or change the review", async () => {
   for (const status of ["draft", "hidden"] as const) {
-    const id = review(admin.id, status, "Secret");
-    const before = db.select().from(schema.review).where(eq(schema.review.id, id)).all()[0]!.updatedAt;
+    const id = await review(admin.id, status, "Secret");
+    const before = (await db.select().from(schema.review).where(eq(schema.review.id, id)))[0]!.updatedAt;
     for (const body of [{}, { reason: "x" }, { status: "published" }, { status: "draft" }]) {
       const r = await quick("PATCH", `/api/reviews/${id}`, { token: mod.token, body });
       assert.ok(r.status >= 400, JSON.stringify(body));
       assert.ok(!r.text.includes("Secret"));
     }
-    assert.deepEqual(db.select().from(schema.review).where(eq(schema.review.id, id)).all()[0]!.updatedAt, before);
+    assert.deepEqual((await db.select().from(schema.review).where(eq(schema.review.id, id)))[0]!.updatedAt, before);
   }
 });
 
 test("only authors of published content can be blocked", async () => {
   const quiet = await api.createUser({ name: "Quiet Person" });
   const blocks = (id: string) => quick("POST", `/api/account/blocks/${id}`, { token: user.token });
-  review(quiet.id, "draft");
+  await review(quiet.id, "draft");
   assert.deepEqual([(await blocks(quiet.id)).status, (await blocks(randomUUID())).status], [404, 404]);
-  const comment = (reviewId: string) => db.insert(schema.reviewComment).values({ id: randomUUID(), reviewId, authorId: quiet.id, content: "Hi", createdAt: new Date() }).run();
-  comment(review(admin.id, "hidden"));
+  const comment = (reviewId: string) => db.insert(schema.reviewComment).values({ id: randomUUID(), reviewId, authorId: quiet.id, content: "Hi", createdAt: new Date() });
+  await comment(await review(admin.id, "hidden"));
   assert.equal((await blocks(quiet.id)).status, 404);
-  comment(review(admin.id, "published"));
+  await comment(await review(admin.id, "published"));
   assert.equal((await blocks(quiet.id)).status, 200);
 });
 

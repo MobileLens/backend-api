@@ -9,25 +9,26 @@ import * as schema from "../db/schema.js";
 import { sendMail, buildMail } from "./mailer.js";
 import { banDetails, getActiveBan } from "./bans.js";
 import { MAILS_PER_ADDRESS, SIGN_IN_FAILURES } from "./limits.js";
-import { exhausted, hit, logLimitOnce, resetCounter, undo } from "./rateLimit.js";
+import { inBackground } from "./background.js";
+import { clearCounter, release, take } from "./counter.js";
+import { logLimitOnce } from "./rateLimit.js";
 
 const isProd = process.env["NODE_ENV"] === "production";
 const secretFromEnv = process.env["BETTER_AUTH_SECRET"];
 
 if (isProd && !secretFromEnv) {
   throw new Error(
-    "BETTER_AUTH_SECRET is not set in production. Set it in .env before starting the server."
+    "BETTER_AUTH_SECRET is not set in production. Add it as a Worker secret."
   );
 }
 
-// Wymóg potwierdzenia e-maila przy rejestracji steruje zmienna EMAIL_VERIFICATION w .env
-// ("true" = wymagany, cokolwiek innego lub brak = niewymagany). Włącz dopiero po skonfigurowaniu SMTP.
-// Bez SMTP_HOST treść maili (reset hasła, zmiana e-maila) trafia tylko do logu serwera.
+// Wymóg potwierdzenia e-maila przy rejestracji steruje zmienna EMAIL_VERIFICATION z cloudflare.config.ts
+// ("true" = wymagany, cokolwiek innego lub brak = niewymagany). Włącz dopiero, gdy mail testowy dojdzie.
 const mailEnabled = process.env["EMAIL_VERIFICATION"] === "true";
 
 const PASSWORD_STRENGTH_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]).{8,}$/;
 
-// Jedna zmienna ALLOWED_ORIGINS steruje i CORS (index.ts), i better-auth.
+// Jedna zmienna ALLOWED_ORIGINS steruje i CORS (app.ts), i better-auth.
 const trustedOrigins = (process.env["ALLOWED_ORIGINS"] ?? "")
   .split(",")
   .map((o) => o.trim())
@@ -47,9 +48,9 @@ const emailKey = (email: string) =>
 const signInKey = (email: string) => `sign-in ${emailKey(email)}`;
 const openAttempts = new WeakMap<Request, string>(); // żądanie -> licznik, w którym zajmuje miejsce
 
-function startSignInAttempt(request: Request, email: string): void {
+async function startSignInAttempt(request: Request, email: string): Promise<void> {
   const key = signInKey(email);
-  const wait = exhausted(key, SIGN_IN_FAILURES);
+  const wait = await take(key, SIGN_IN_FAILURES);
   if (wait !== null) {
     logLimitOnce(key, wait);
     throw new APIError("TOO_MANY_REQUESTS", {
@@ -57,29 +58,33 @@ function startSignInAttempt(request: Request, email: string): void {
       code: "RATE_LIMITED",
     }, { "Retry-After": String(wait) });
   }
-  hit(key, SIGN_IN_FAILURES);
   openAttempts.set(request, key);
 }
 
 /** Cofa próbę, która nie skończyła się ani złym hasłem, ani zalogowaniem. Wywoływać po każdym żądaniu do better-auth. */
-export function releaseSignInAttempt(request: Request): void {
+export async function releaseSignInAttempt(request: Request): Promise<void> {
   const key = openAttempts.get(request);
-  if (key && openAttempts.delete(request)) undo(key);
+  if (key && openAttempts.delete(request)) await release(key);
 }
 
 // ── Maile ────────────────────────────────────────────────────────────────────────────────
 
 /**
  * Wysyła mail, o ile adres nie dostał już za dużo takich w ostatniej godzinie. Ponad limit po cichu nic nie wysyła:
- * inna odpowiedź zdradzałaby, że konto istnieje. Bez await, żeby nie zdradzał tego też czas odpowiedzi.
+ * inna odpowiedź zdradzałaby, że konto istnieje. W tle, żeby nie zdradzał tego też czas odpowiedzi.
  */
 function sendLimited(kind: "password reset" | "confirmation", to: string, mail: Parameters<typeof buildMail>[0]): void {
   const key = `${kind} ${emailKey(to)}`;
-  if (hit(key, MAILS_PER_ADDRESS) !== null) return;
-  void sendMail({ to, ...buildMail(mail) }).catch((err) => {
-    undo(key); // nie wyszedł, więc się nie liczy
-    console.error(`[mailer] ${kind}:`, err);
-  });
+  inBackground(`mailer: ${kind}`, (async () => {
+    const wait = await take(key, MAILS_PER_ADDRESS);
+    if (wait !== null) return logLimitOnce(key, wait);
+    try {
+      await sendMail({ to, ...buildMail(mail) });
+    } catch (err) {
+      await release(key); // nie wyszedł, więc się nie liczy
+      throw err;
+    }
+  })());
 }
 
 /** Najdłuższe wartości pól konta; nazwa jest pokazywana przy każdej recenzji i komentarzu. */
@@ -124,7 +129,7 @@ export const auth = betterAuth({
         url,
       });
     },
-    onPasswordReset: async ({ user }) => resetCounter(signInKey(user.email)),
+    onPasswordReset: async ({ user }) => clearCounter(signInKey(user.email)),
   },
 
   emailVerification: {
@@ -155,13 +160,22 @@ export const auth = betterAuth({
 
   advanced: {
     ipAddress: {
-      ipAddressHeaders: ["x-real-ip"], // ustawia go Caddy; ten sam nagłówek co w lib/clientIp.ts
+      ipAddressHeaders: ["cf-connecting-ip"], // ustawia go Cloudflare; ten sam nagłówek co w lib/clientIp.ts
       ipv6Subnet: 64,
     },
   },
   // Limity better-auth też są na adres, więc ten sam przełącznik wyłącza je razem z naszymi (lib/rateLimit.ts).
   // Blokada po złych hasłach liczy się na konto i działa zawsze.
-  rateLimit: { enabled: isProd && process.env["ADDRESS_LIMITS"] !== "false" },
+  // Licznik w D1, bo instancji Workera jest wiele.
+  rateLimit: {
+    enabled: isProd && process.env["ADDRESS_LIMITS"] !== "false",
+    customStorage: {
+      consume: async (key, rule) => {
+        const retryAfter = await take(`auth ${key}`, { max: rule.max, windowMs: rule.window * 1000 });
+        return { allowed: retryAfter === null, retryAfter };
+      },
+    },
+  },
 
   plugins: [
     bearer(),
@@ -205,7 +219,7 @@ export const auth = betterAuth({
         before: async (data, ctx) => {
           const username = (data as { username?: unknown }).username;
           if (typeof username !== "string" || ctx?.path !== "/update-user") return;
-          const owner = db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.username, username)).all()[0];
+          const owner = (await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.username, username)))[0];
           if (owner && owner.id !== ctx.context.session?.user.id) {
             throw new APIError("CONFLICT", { message: "This username is already taken", code: "USERNAME_TAKEN" });
           }
@@ -237,7 +251,7 @@ export const auth = betterAuth({
     before: createAuthMiddleware(async (ctx) => {
       if (ctx.path === "/sign-in/email") {
         const email: unknown = ctx.body?.email;
-        if (ctx.request && typeof email === "string") startSignInAttempt(ctx.request, email);
+        if (ctx.request && typeof email === "string") await startSignInAttempt(ctx.request, email);
         return;
       }
 
@@ -278,7 +292,7 @@ export const auth = betterAuth({
       const key = openAttempts.get(ctx.request);
       if (!key) return;
       const result = ctx.context.returned;
-      if (!isAPIError(result)) resetCounter(key);
+      if (!isAPIError(result)) await clearCounter(key);
       else if (result.body?.code !== "INVALID_EMAIL_OR_PASSWORD") return; // cofnie ją releaseSignInAttempt
       openAttempts.delete(ctx.request);
     }),

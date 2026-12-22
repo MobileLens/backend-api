@@ -27,10 +27,11 @@ jobs:
           cache-dependency-path: api/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run lint
+      # worker.test.ts sam buduje Workera (cf build) i uruchamia go w workerd
       - run: npm test
-      - run: npm run build
 
-  # Pliki, których testy API nie dotykają, a błąd w nich zatrzymałby stronę przy wdrożeniu.
+  # Stary serwer (VPS): potrzebny do końca przenosin na Cloudflare, potem do usunięcia razem z infra/ i skryptami kopii.
   infra:
     runs-on: ubuntu-latest
     timeout-minutes: 5

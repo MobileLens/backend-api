@@ -78,6 +78,27 @@
       "when": 1797973200000,
       "tag": "0010_mobilens_hosts",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797975786367,
+      "tag": "0011_drop_video",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797977862244,
+      "tag": "0012_cloudflare",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797978781062,
+      "tag": "0013_better_auth_1_7",
+      "breakpoints": true
     }
   ]
 }

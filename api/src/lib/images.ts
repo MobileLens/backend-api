@@ -1,9 +1,4 @@
-import { open, rename, unlink, stat } from "node:fs/promises";
-import sharp from "sharp";
-
-// Jedno przetwarzanie naraz i bez cache libvips: kontener API ma 384 MB RAM.
-sharp.cache(false);
-sharp.concurrency(1);
+import { copyRange, R2Writer, type Source } from "./r2.js";
 
 // ════════════════════════════════════════════════════════════════════════════
 // Rozpoznawanie typu pliku po pierwszych bajtach ("magic bytes"), a nie po tym,
@@ -12,36 +7,27 @@ sharp.concurrency(1);
 
 export type SniffedType = { ext: "jpg" | "png" | "webp" | "gif" | "heic" | "avif"; mime: string };
 
-/** Formaty, które sharp potrafi przetworzyć (miniatury, zmniejszanie). HEIC nie jest obsługiwany. */
-export const RASTER_EXTS = new Set(["jpg", "png", "webp", "gif", "avif"]);
-
 const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"]);
 const AVIF_BRANDS = new Set(["avif", "avis"]);
 
 /** Typ obrazu; null dla wszystkiego innego (także filmów, które mają podobny nagłówek "ftyp" co HEIC). */
-export async function sniffFile(path: string): Promise<SniffedType | null> {
-  const fh = await open(path, "r");
-  try {
-    const b = Buffer.alloc(32);
-    const { bytesRead } = await fh.read(b, 0, 32, 0);
-    if (bytesRead < 12) return null;
-    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { ext: "jpg", mime: "image/jpeg" };
-    if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-      return { ext: "png", mime: "image/png" };
-    }
-    if (b.toString("ascii", 0, 4) === "GIF8") return { ext: "gif", mime: "image/gif" };
-    if (b.toString("ascii", 0, 4) === "RIFF" && b.toString("ascii", 8, 12) === "WEBP") {
-      return { ext: "webp", mime: "image/webp" };
-    }
-    if (b.toString("ascii", 4, 8) === "ftyp") {
-      const brand = b.toString("ascii", 8, 12);
-      if (HEIC_BRANDS.has(brand)) return { ext: "heic", mime: "image/heic" };
-      if (AVIF_BRANDS.has(brand)) return { ext: "avif", mime: "image/avif" };
-    }
-    return null;
-  } finally {
-    await fh.close();
+export async function sniffFile(src: Source): Promise<SniffedType | null> {
+  const b = await src.read(0, 32);
+  if (b.length < 12) return null;
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { ext: "jpg", mime: "image/jpeg" };
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { ext: "png", mime: "image/png" };
   }
+  if (b.toString("ascii", 0, 4) === "GIF8") return { ext: "gif", mime: "image/gif" };
+  if (b.toString("ascii", 0, 4) === "RIFF" && b.toString("ascii", 8, 12) === "WEBP") {
+    return { ext: "webp", mime: "image/webp" };
+  }
+  if (b.toString("ascii", 4, 8) === "ftyp") {
+    const brand = b.toString("ascii", 8, 12);
+    if (HEIC_BRANDS.has(brand)) return { ext: "heic", mime: "image/heic" };
+    if (AVIF_BRANDS.has(brand)) return { ext: "avif", mime: "image/avif" };
+  }
+  return null;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -192,25 +178,6 @@ function checkBlockCount(n: number): void {
   if (n > MAX_BLOCKS) throw new Error("too many segments");
 }
 
-async function readAt(fh: Awaited<ReturnType<typeof open>>, pos: number, len: number): Promise<Buffer> {
-  const buf = Buffer.alloc(len);
-  const { bytesRead } = await fh.read(buf, 0, len, pos);
-  return buf.subarray(0, bytesRead);
-}
-
-/** Kopiuje zakres [from, to) pliku źródłowego na koniec pliku docelowego, kawałkami. */
-async function copyRange(
-  src: Awaited<ReturnType<typeof open>>, dst: Awaited<ReturnType<typeof open>>, from: number, to: number,
-) {
-  let pos = from;
-  while (pos < to) {
-    const part = await readAt(src, pos, Math.min(CHUNK, to - pos));
-    if (part.length === 0) break;
-    await dst.write(part);
-    pos += part.length;
-  }
-}
-
 /** Orientacja (tag 0x0112) z bloku TIFF; null, gdy jej nie ma. */
 function tiffOrientation(t: Buffer): number | null {
   if (t.length < 8) return null;
@@ -245,88 +212,81 @@ function exifApp1(tiff: Buffer): Buffer {
  * telefony doklejają podglądy i filmy "motion photo" z własnymi metadanymi.
  * Zostaje: APP0 (JFIF), profil kolorów ICC, APP14 (Adobe), tablice i dane obrazu.
  */
-async function stripJpeg(srcPath: string, dstPath: string, mode: MetadataMode): Promise<void> {
-  const src = await open(srcPath, "r");
-  const dst = await open(dstPath, "w");
-  try {
-    const size = (await src.stat()).size;
-    let pos = 2;
-    // same położenia, nie treść: segmenty mogą zajmować prawie cały plik
-    const kept: { marker: number; from: number; to: number }[] = [];
-    let blocks = 0;
-    let exifTiff: Buffer | null = null;
-    let sosPos = -1;
+async function stripJpeg(src: Source, dst: R2Writer, mode: MetadataMode): Promise<void> {
+  const size = src.size;
+  let pos = 2;
+  // same położenia, nie treść: segmenty mogą zajmować prawie cały plik
+  const kept: { marker: number; from: number; to: number }[] = [];
+  let blocks = 0;
+  let exifTiff: Buffer | null = null;
+  let sosPos = -1;
 
-    while (pos + 4 <= size) {
-      checkBlockCount(++blocks);                                    // także bajty wypełnienia
-      const h = await readAt(src, pos, 4);
-      if (h[0] !== 0xff) throw new Error("JPEG: expected a marker");
-      if (h[1] === 0xff) { pos += 1; continue; }                    // bajty wypełnienia
-      const m = h[1]!;
-      if (m === 0xda) { sosPos = pos; break; }                      // początek danych obrazu
-      if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { pos += 2; continue; }
-      const len = h.readUInt16BE(2);
-      const data = m === 0xe1 || m === 0xe2 ? await readAt(src, pos + 4, Math.max(0, len - 2)) : null;
-      let keep: boolean;
-      if (m === 0xe0 || m === 0xee) keep = true;                    // JFIF, Adobe
-      else if (m === 0xe1) {
-        if (exifTiff === null && data!.toString("binary", 0, 6) === "Exif\0\0") exifTiff = data!.subarray(6);
-        keep = false;
-      }
-      else if (m === 0xe2) keep = data!.toString("binary", 0, 12) === "ICC_PROFILE\0";
-      else if (m >= 0xe3 && m <= 0xef) keep = false;
-      else if (m === 0xfe) keep = false;                            // komentarz
-      else keep = true;                                             // DQT, SOF, DHT, DRI...
-      if (keep) kept.push({ marker: m, from: pos, to: Math.min(size, pos + 2 + len) });
-      pos += 2 + len;
+  while (pos + 4 <= size) {
+    checkBlockCount(++blocks);                                    // także bajty wypełnienia
+    const h = await src.read(pos, 4);
+    if (h[0] !== 0xff) throw new Error("JPEG: expected a marker");
+    if (h[1] === 0xff) { pos += 1; continue; }                    // bajty wypełnienia
+    const m = h[1]!;
+    if (m === 0xda) { sosPos = pos; break; }                      // początek danych obrazu
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { pos += 2; continue; }
+    const len = h.readUInt16BE(2);
+    const data = m === 0xe1 || m === 0xe2 ? await src.read(pos + 4, Math.max(0, len - 2)) : null;
+    let keep: boolean;
+    if (m === 0xe0 || m === 0xee) keep = true;                    // JFIF, Adobe
+    else if (m === 0xe1) {
+      if (exifTiff === null && data!.toString("binary", 0, 6) === "Exif\0\0") exifTiff = data!.subarray(6);
+      keep = false;
     }
-    if (sosPos < 0) throw new Error("JPEG: no image data");
-
-    // Szukamy końca obrazu (EOI): segmenty z długością przeskakujemy, w danych skompresowanych
-    // 0xFF jest zawsze zakończone 0x00 albo znacznikiem RSTn.
-    let end = size;
-    {
-      let state = 0;          // 0 dane, 1 po 0xFF, 2 długość (hi), 3 długość (lo)
-      let hi = 0;
-      let skip = 0;
-      let p = sosPos;
-      outer: while (p < size) {
-        const chunk = await readAt(src, p, Math.min(CHUNK, size - p));
-        if (chunk.length === 0) break;
-        let i = 0;
-        while (i < chunk.length) {
-          if (skip > 0) {
-            const n = Math.min(skip, chunk.length - i);
-            skip -= n; i += n;
-            continue;
-          }
-          const b = chunk[i]!;
-          if (state === 0) { if (b === 0xff) state = 1; }
-          else if (state === 1) {
-            if (b === 0xd9) { end = p + i + 1; break outer; }
-            if (b === 0x00 || (b >= 0xd0 && b <= 0xd7)) state = 0;
-            else if (b !== 0xff) state = 2;
-          } else if (state === 2) { hi = b; state = 3; }
-          else { skip = ((hi << 8) | b) - 2; state = 0; }
-          i++;
-        }
-        p += chunk.length;
-      }
-    }
-
-    // SOI, APP0 (jeśli jest pierwszy), oczyszczony EXIF, reszta zachowanych segmentów, dane obrazu.
-    await dst.write(Buffer.from([0xff, 0xd8]));
-    let rest = kept;
-    if (kept[0]?.marker === 0xe0) { await copyRange(src, dst, kept[0].from, kept[0].to); rest = kept.slice(1); }
-    let cleaned = exifTiff ? cleanTiff(exifTiff, mode) : null;
-    if (cleaned && cleaned.length > 65000) cleaned = exifTiff ? cleanTiff(exifTiff, "orientation") : null;
-    if (cleaned) await dst.write(exifApp1(cleaned));
-    for (const seg of rest) await copyRange(src, dst, seg.from, seg.to);
-    await copyRange(src, dst, sosPos, end);
-  } finally {
-    await src.close();
-    await dst.close();
+    else if (m === 0xe2) keep = data!.toString("binary", 0, 12) === "ICC_PROFILE\0";
+    else if (m >= 0xe3 && m <= 0xef) keep = false;
+    else if (m === 0xfe) keep = false;                            // komentarz
+    else keep = true;                                             // DQT, SOF, DHT, DRI...
+    if (keep) kept.push({ marker: m, from: pos, to: Math.min(size, pos + 2 + len) });
+    pos += 2 + len;
   }
+  if (sosPos < 0) throw new Error("JPEG: no image data");
+
+  // Szukamy końca obrazu (EOI): segmenty z długością przeskakujemy, w danych skompresowanych
+  // 0xFF jest zawsze zakończone 0x00 albo znacznikiem RSTn.
+  let end = size;
+  {
+    let state = 0;          // 0 dane, 1 po 0xFF, 2 długość (hi), 3 długość (lo)
+    let hi = 0;
+    let skip = 0;
+    let p = sosPos;
+    outer: while (p < size) {
+      const chunk = await src.read(p, Math.min(CHUNK, size - p));
+      if (chunk.length === 0) break;
+      let i = 0;
+      while (i < chunk.length) {
+        if (skip > 0) {
+          const n = Math.min(skip, chunk.length - i);
+          skip -= n; i += n;
+          continue;
+        }
+        const b = chunk[i]!;
+        if (state === 0) { if (b === 0xff) state = 1; }
+        else if (state === 1) {
+          if (b === 0xd9) { end = p + i + 1; break outer; }
+          if (b === 0x00 || (b >= 0xd0 && b <= 0xd7)) state = 0;
+          else if (b !== 0xff) state = 2;
+        } else if (state === 2) { hi = b; state = 3; }
+        else { skip = ((hi << 8) | b) - 2; state = 0; }
+        i++;
+      }
+      p += chunk.length;
+    }
+  }
+
+  // SOI, APP0 (jeśli jest pierwszy), oczyszczony EXIF, reszta zachowanych segmentów, dane obrazu.
+  await dst.write(Buffer.from([0xff, 0xd8]));
+  let rest = kept;
+  if (kept[0]?.marker === 0xe0) { await copyRange(src, dst, kept[0].from, kept[0].to); rest = kept.slice(1); }
+  let cleaned = exifTiff ? cleanTiff(exifTiff, mode) : null;
+  if (cleaned && cleaned.length > 65000) cleaned = exifTiff ? cleanTiff(exifTiff, "orientation") : null;
+  if (cleaned) await dst.write(exifApp1(cleaned));
+  for (const seg of rest) await copyRange(src, dst, seg.from, seg.to);
+  await copyRange(src, dst, sosPos, end);
 }
 
 const PNG_DROP = new Set(["tEXt", "iTXt", "zTXt", "tIME"]);
@@ -347,239 +307,187 @@ function crc32(buf: Buffer): number {
 }
 
 /** PNG: usuwa tekst i czas (tEXt, iTXt, zTXt, tIME), oczyszcza eXIf (tryb), usuwa dane po IEND. */
-async function stripPng(srcPath: string, dstPath: string, mode: MetadataMode): Promise<void> {
-  const src = await open(srcPath, "r");
-  const dst = await open(dstPath, "w");
-  try {
-    const size = (await src.stat()).size;
-    await dst.write(await readAt(src, 0, 8));
-    let pos = 8;
-    let blocks = 0;
-    while (pos + 8 <= size) {
-      checkBlockCount(++blocks);
-      const h = await readAt(src, pos, 8);
-      const len = h.readUInt32BE(0);
-      const type = h.toString("ascii", 4, 8);
-      const total = 12 + len;
-      if (type === "eXIf") {
-        const data = len <= 1024 * 1024 ? await readAt(src, pos + 8, len) : null;
-        const cleaned = data ? cleanTiff(data, mode) : null;
-        if (cleaned) {
-          const typeAndData = Buffer.concat([Buffer.from("eXIf", "ascii"), cleaned]);
-          const out = Buffer.alloc(12 + cleaned.length);
-          out.writeUInt32BE(cleaned.length, 0);
-          typeAndData.copy(out, 4);
-          out.writeUInt32BE(crc32(typeAndData), 8 + cleaned.length);
-          await dst.write(out);
-        }
-      } else if (!PNG_DROP.has(type)) await copyRange(src, dst, pos, Math.min(size, pos + total));
-      pos += total;
-      if (type === "IEND") break;
-    }
-  } finally {
-    await src.close();
-    await dst.close();
+async function stripPng(src: Source, dst: R2Writer, mode: MetadataMode): Promise<void> {
+  const size = src.size;
+  await dst.write(await src.read(0, 8));
+  let pos = 8;
+  let blocks = 0;
+  while (pos + 8 <= size) {
+    checkBlockCount(++blocks);
+    const h = await src.read(pos, 8);
+    const len = h.readUInt32BE(0);
+    const type = h.toString("ascii", 4, 8);
+    const total = 12 + len;
+    if (type === "eXIf") {
+      const data = len <= 1024 * 1024 ? await src.read(pos + 8, len) : null;
+      const cleaned = data ? cleanTiff(data, mode) : null;
+      if (cleaned) {
+        const typeAndData = Buffer.concat([Buffer.from("eXIf", "ascii"), cleaned]);
+        const out = Buffer.alloc(12 + cleaned.length);
+        out.writeUInt32BE(cleaned.length, 0);
+        typeAndData.copy(out, 4);
+        out.writeUInt32BE(crc32(typeAndData), 8 + cleaned.length);
+        await dst.write(out);
+      }
+    } else if (!PNG_DROP.has(type)) await copyRange(src, dst, pos, Math.min(size, pos + total));
+    pos += total;
+    if (type === "IEND") break;
   }
 }
 
 /** WebP: usuwa XMP, oczyszcza EXIF (tryb), poprawia flagi w VP8X i rozmiar RIFF. */
-async function stripWebp(srcPath: string, dstPath: string, mode: MetadataMode): Promise<void> {
-  const src = await open(srcPath, "r");
-  const dst = await open(dstPath, "w");
-  try {
-    const size = (await src.stat()).size;
-    const riffEnd = Math.min(size, 8 + (await readAt(src, 4, 4)).readUInt32LE(0));
-    const chunks: { pos: number; total: number; fourcc: string }[] = [];
-    let pos = 12;
-    while (pos + 8 <= riffEnd) {
-      const h = await readAt(src, pos, 8);
-      const fourcc = h.toString("ascii", 0, 4);
-      const len = h.readUInt32LE(4);
-      const total = 8 + len + (len % 2);
-      chunks.push({ pos, total, fourcc });
-      checkBlockCount(chunks.length);
-      pos += total;
-    }
-    // Nowy fragment EXIF (albo brak). Niektóre programy zapisują go z prefiksem "Exif\0\0".
-    let exifChunk: Buffer | null = null;
-    const exifSrc = chunks.find((c) => c.fourcc === "EXIF");
-    if (exifSrc && exifSrc.total <= 1024 * 1024 + 9) {
-      let tiff = (await readAt(src, exifSrc.pos + 8, exifSrc.total - 8));
-      tiff = tiff.subarray(0, (await readAt(src, exifSrc.pos + 4, 4)).readUInt32LE(0));
-      if (tiff.toString("binary", 0, 6) === "Exif\0\0") tiff = tiff.subarray(6);
-      const cleaned = cleanTiff(Buffer.from(tiff), mode);
-      if (cleaned) {
-        const pad = cleaned.length % 2;
-        exifChunk = Buffer.alloc(8 + cleaned.length + pad);
-        exifChunk.write("EXIF", 0, "ascii");
-        exifChunk.writeUInt32LE(cleaned.length, 4);
-        cleaned.copy(exifChunk, 8);
-      }
-    }
-    const hasVp8x = chunks.some((c) => c.fourcc === "VP8X");
-    if (!hasVp8x) exifChunk = null; // prosty WebP bez VP8X nie może mieć EXIF
-    const keep = chunks.filter((c) => c.fourcc !== "EXIF" && c.fourcc !== "XMP ");
-    const riffSize = 4 + keep.reduce((s, c) => s + c.total, 0) + (exifChunk?.length ?? 0);
-    const head = Buffer.alloc(12);
-    head.write("RIFF", 0, "ascii");
-    head.writeUInt32LE(riffSize, 4);
-    head.write("WEBP", 8, "ascii");
-    await dst.write(head);
-    for (const c of keep) {
-      if (c.fourcc === "VP8X") {
-        const vp8x = await readAt(src, c.pos, c.total);
-        vp8x[8] = (vp8x[8]! & ~0x0c) | (exifChunk ? 0x08 : 0); // flagi EXIF (0x08) i XMP (0x04)
-        await dst.write(vp8x);
-      } else {
-        await copyRange(src, dst, c.pos, Math.min(size, c.pos + c.total));
-      }
-    }
-    if (exifChunk) await dst.write(exifChunk); // EXIF na końcu, zgodnie ze specyfikacją kontenera
-  } finally {
-    await src.close();
-    await dst.close();
+async function stripWebp(src: Source, dst: R2Writer, mode: MetadataMode): Promise<void> {
+  const size = src.size;
+  const riffEnd = Math.min(size, 8 + (await src.read(4, 4)).readUInt32LE(0));
+  const chunks: { pos: number; total: number; fourcc: string }[] = [];
+  let pos = 12;
+  while (pos + 8 <= riffEnd) {
+    const h = await src.read(pos, 8);
+    const fourcc = h.toString("ascii", 0, 4);
+    const len = h.readUInt32LE(4);
+    const total = 8 + len + (len % 2);
+    chunks.push({ pos, total, fourcc });
+    checkBlockCount(chunks.length);
+    pos += total;
   }
+  // Nowy fragment EXIF (albo brak). Niektóre programy zapisują go z prefiksem "Exif\0\0".
+  let exifChunk: Buffer | null = null;
+  const exifSrc = chunks.find((c) => c.fourcc === "EXIF");
+  if (exifSrc && exifSrc.total <= 1024 * 1024 + 9) {
+    let tiff = (await src.read(exifSrc.pos + 8, exifSrc.total - 8));
+    tiff = tiff.subarray(0, (await src.read(exifSrc.pos + 4, 4)).readUInt32LE(0));
+    if (tiff.toString("binary", 0, 6) === "Exif\0\0") tiff = tiff.subarray(6);
+    const cleaned = cleanTiff(Buffer.from(tiff), mode);
+    if (cleaned) {
+      const pad = cleaned.length % 2;
+      const chunk = Buffer.alloc(8 + cleaned.length + pad);
+      chunk.write("EXIF", 0, "ascii");
+      chunk.writeUInt32LE(cleaned.length, 4);
+      cleaned.copy(chunk, 8);
+      exifChunk = chunk;
+    }
+  }
+  const hasVp8x = chunks.some((c) => c.fourcc === "VP8X");
+  if (!hasVp8x) exifChunk = null; // prosty WebP bez VP8X nie może mieć EXIF
+  const keep = chunks.filter((c) => c.fourcc !== "EXIF" && c.fourcc !== "XMP ");
+  const riffSize = 4 + keep.reduce((s, c) => s + c.total, 0) + (exifChunk?.length ?? 0);
+  const head = Buffer.alloc(12);
+  head.write("RIFF", 0, "ascii");
+  head.writeUInt32LE(riffSize, 4);
+  head.write("WEBP", 8, "ascii");
+  await dst.write(head);
+  for (const c of keep) {
+    if (c.fourcc === "VP8X") {
+      const vp8x = Buffer.from(await src.read(c.pos, c.total));
+      vp8x[8] = (vp8x[8]! & ~0x0c) | (exifChunk ? 0x08 : 0); // flagi EXIF (0x08) i XMP (0x04)
+      await dst.write(vp8x);
+    } else {
+      await copyRange(src, dst, c.pos, Math.min(size, c.pos + c.total));
+    }
+  }
+  if (exifChunk) await dst.write(exifChunk); // EXIF na końcu, zgodnie ze specyfikacją kontenera
 }
 
 /**
- * Usuwa metadane z pliku w miejscu (bezstratnie). Domyślnie zostawia dane aparatu ("camera").
- * Zwraca false, gdy format nie jest obsługiwany (GIF nie ma EXIF; HEIC/AVIF zostają bez zmian)
- * albo plik jest uszkodzony - wtedy plik się nie zmienia.
+ * Zapisuje w R2 pod `key` kopię obrazu bez metadanych (bezstratnie). Domyślnie zostawia dane aparatu ("camera").
+ * Format bez obsługi (GIF nie ma EXIF; HEIC i AVIF) albo uszkodzony plik jest kopiowany bez zmian; wynik to wtedy false.
  */
-export async function stripMetadataInPlace(path: string, ext: string, mode: MetadataMode = "camera"): Promise<boolean> {
-  const fn = ext === "jpg" ? stripJpeg : ext === "png" ? stripPng : ext === "webp" ? stripWebp : null;
-  if (!fn) return false;
-  const tmp = `${path}.strip`;
-  try {
-    await fn(path, tmp, mode);
-    if ((await stat(tmp)).size === 0) throw new Error("empty output");
-    await rename(tmp, path);
-    return true;
-  } catch (err) {
-    console.error("[images] metadata strip failed:", err);
-    await unlink(tmp).catch(() => {});
-    return false;
-  }
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// Przetwarzanie obrazów przez sharp - zawsze po jednym naraz (kolejka).
-// ════════════════════════════════════════════════════════════════════════════
-
-let queue: Promise<unknown> = Promise.resolve();
-
-/** Uruchamia zadanie na obrazach w kolejce (jedno naraz), żeby nie przekroczyć limitu pamięci. */
-export function runImageJob<T>(job: () => Promise<T>): Promise<T> {
-  const next = queue.then(job, job);
-  queue = next.catch(() => undefined);
-  return next;
-}
-
-const INPUT = { sequentialRead: true, failOn: "none" as const, limitInputPixels: 200_000_000 };
-
-// Ile pamięci poza stertą Node może zająć dekodowanie jednego obrazu (kontener ma 384 MB na wszystko).
-const MAX_DECODE_BYTES = 210 * 1024 * 1024;
-
-/**
- * Większość formatów sharp czyta strumieniowo, ale niektóre (np. GIF i AVIF) dekoduje w całości. Koszt bajtów na
- * piksel zmierzony dla sharp 0.34.
- * Za duży obraz jest przyjmowany, tylko bez miniatur (jak HEIC) - klient pokazuje wtedy oryginał.
- */
-async function checkDecodeMemory(path: string): Promise<void> {
-  const m = await sharp(path, INPUT).metadata();
-  const perPixel =
-      m.format === "heif" ? 17                                                             // AVIF
-    : m.format === "gif" ? 5
-    : m.format === "webp" ? await webpBytesPerPixel(path)
-    : m.format === "jpeg" && m.isProgressive ? await jpegBytesPerPixel(path)
-    : m.format === "png" && m.isProgressive ? (m.channels ?? 4) * (m.depth === "ushort" ? 2 : 1) + 1
-    : 0;
-  const bytes = (m.width ?? 0) * (m.height ?? 0) * perPixel;
-  if (bytes > MAX_DECODE_BYTES) {
-    throw new Error(`image needs too much memory to decode (${m.format} ${m.width}x${m.height})`);
-  }
-}
-
-/** WebP: animacja trzyma całe płótno (rozmiar z VP8X, a nie klatek), bezstratny cały obraz, zwykły stratny jest strumieniowy. */
-async function webpBytesPerPixel(path: string): Promise<number> {
-  const fh = await open(path, "r");
-  try {
-    const b = await readAt(fh, 0, 21);
-    const first = b.toString("latin1", 12, 16);
-    if (first === "VP8X" && (b[20]! & 0x02)) return 9;
-    return first === "VP8 " ? 0 : 4;
-  } finally { await fh.close(); }
-}
-
-/** JPEG z wieloma skanami: 2 bajty na współczynnik każdej składowej. Próbkowanie z nagłówka SOF, bo sharp podaje je w przybliżeniu. */
-async function jpegBytesPerPixel(path: string): Promise<number> {
-  const fh = await open(path, "r");
-  try {
-    for (let pos = 2, n = 0; n < MAX_BLOCKS; n++) {
-      const h = await readAt(fh, pos, 4);
-      if (h.length < 4 || h[0] !== 0xff) break;
-      const m = h[1]!;
-      if (m === 0xff) { pos += 1; continue; }
-      if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) { pos += 2; continue; }
-      const len = h.readUInt16BE(2);
-      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
-        const sof = await readAt(fh, pos + 4, len - 2);
-        const parts = Array.from({ length: sof[5]! }, (_, i) => [sof[7 + i * 3]! >> 4, sof[7 + i * 3]! & 15] as const);
-        const maxH = Math.max(...parts.map((p) => p[0])), maxV = Math.max(...parts.map((p) => p[1]));
-        return 2 * parts.reduce((sum, p) => sum + p[0] * p[1], 0) / (maxH * maxV) + 0.5;
-      }
-      pos += 2 + len;
+export async function storeStripped(src: Source, key: string, ext: string, mode: MetadataMode = "camera"): Promise<boolean> {
+  const strip = ext === "jpg" ? stripJpeg : ext === "png" ? stripPng : ext === "webp" ? stripWebp : null;
+  if (strip) {
+    const dst = new R2Writer(key);
+    try {
+      await strip(src, dst, mode);
+      if (dst.size === 0) throw new Error("empty output");
+      await dst.finish();
+      return true;
+    } catch (err) {
+      await dst.abort();
+      console.error("[images] metadata strip failed:", err);
     }
-    return 8.5;
-  } finally { await fh.close(); }
-}
-
-/** Miniatura WebP o podanej szerokości (bez powiększania), zapisywana atomowo. */
-export async function writeWebpVariant(srcPath: string, destPath: string, width: number, quality: number) {
-  const tmp = `${destPath}.tmp`;
+  }
+  const dst = new R2Writer(key);
   try {
-    await checkDecodeMemory(srcPath);
-    await sharp(srcPath, INPUT).rotate().resize({ width, withoutEnlargement: true }).webp({ quality }).toFile(tmp);
-    await rename(tmp, destPath);
+    await copyRange(src, dst, 0, src.size);
+    await dst.finish();
   } catch (err) {
-    await unlink(tmp).catch(() => {});
+    await dst.abort();
     throw err;
   }
+  return false;
 }
 
-/**
- * Zmniejsza obraz do maksymalnego boku i koduje go ponownie w tym samym formacie
- * (sharp nie przepisuje metadanych, więc EXIF/GPS znikają). GIF-y zostają bez zmian (animacje).
- * Zwraca wymiary wyniku.
- */
-export async function downscaleInPlace(path: string, ext: string, maxSide: number): Promise<{ width: number; height: number } | null> {
-  if (!["jpg", "png", "webp", "avif"].includes(ext)) return readDimensions(path);
-  const tmp = `${path}.resized`;
-  try {
-    await checkDecodeMemory(path);
-    let img = sharp(path, INPUT).rotate().resize({ width: maxSide, height: maxSide, fit: "inside", withoutEnlargement: true });
-    img = ext === "jpg" ? img.jpeg({ quality: 85, mozjpeg: true })
-        : ext === "png" ? img.png({ compressionLevel: 9 })
-        : ext === "webp" ? img.webp({ quality: 85 })
-        : img.avif({ quality: 60 });
-    const info = await img.toFile(tmp);
-    await rename(tmp, path);
-    return { width: info.width, height: info.height };
-  } catch (err) {
-    console.error("[images] downscale failed:", err);
-    await unlink(tmp).catch(() => {});
-    return readDimensions(path);
-  }
-}
+// ════════════════════════════════════════════════════════════════════════════
+// Wymiary
+// ════════════════════════════════════════════════════════════════════════════
 
-/** Wymiary obrazu z uwzględnieniem orientacji; null, gdy sharp nie umie go odczytać (np. HEIC). */
-export async function readDimensions(path: string): Promise<{ width: number; height: number } | null> {
+export type Dimensions = { width: number; height: number };
+
+/** Wymiary obrazu z uwzględnieniem orientacji z EXIF; null, gdy ich nie znamy (HEIC, AVIF, uszkodzony plik). */
+export async function readDimensions(src: Source, ext: string): Promise<Dimensions | null> {
   try {
-    const m = await sharp(path, INPUT).metadata();
-    if (!m.width || !m.height) return null;
-    const rotated = (m.orientation ?? 1) >= 5;
-    return rotated ? { width: m.height, height: m.width } : { width: m.width, height: m.height };
+    const d = ext === "jpg" ? await jpegSize(src) : ext === "png" ? await pngSize(src)
+      : ext === "webp" ? await webpSize(src) : ext === "gif" ? await gifSize(src) : null;
+    if (!d || !d.width || !d.height) return null;
+    return (d.orientation ?? 1) >= 5 ? { width: d.height, height: d.width } : { width: d.width, height: d.height };
   } catch {
     return null;
   }
+}
+
+type RawSize = Dimensions & { orientation?: number | null };
+
+async function gifSize(src: Source): Promise<RawSize> {
+  const b = await src.read(6, 4);
+  return { width: b.readUInt16LE(0), height: b.readUInt16LE(2) };
+}
+
+async function pngSize(src: Source): Promise<RawSize> {
+  const b = await src.read(16, 8);
+  return { width: b.readUInt32BE(0), height: b.readUInt32BE(4) };
+}
+
+async function jpegSize(src: Source): Promise<RawSize | null> {
+  let orientation: number | null = null;
+  for (let pos = 2, n = 0; n < MAX_BLOCKS; n++) {
+    const h = await src.read(pos, 4);
+    if (h.length < 4 || h[0] !== 0xff) return null;
+    const m = h[1]!;
+    if (m === 0xff) { pos += 1; continue; }
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) { pos += 2; continue; }
+    const len = h.readUInt16BE(2);
+    if (m === 0xe1 && orientation === null) {
+      const data = await src.read(pos + 4, len - 2);
+      if (data.toString("binary", 0, 6) === "Exif\0\0") orientation = tiffOrientation(data.subarray(6));
+    }
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      const sof = await src.read(pos + 4, 5);
+      return { width: sof.readUInt16BE(3), height: sof.readUInt16BE(1), orientation };
+    }
+    pos += 2 + len;
+  }
+  return null;
+}
+
+async function webpSize(src: Source): Promise<RawSize | null> {
+  const b = await src.read(12, 18);
+  const first = b.toString("latin1", 0, 4);
+  if (first === "VP8 ") return { width: b.readUInt16LE(14) & 0x3fff, height: b.readUInt16LE(16) & 0x3fff };
+  if (first === "VP8L") {
+    const bits = b.readUInt32LE(9);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+  }
+  if (first !== "VP8X") return null;
+  let orientation: number | null = null;
+  for (let pos = 12, n = 0; pos + 8 <= src.size && n < MAX_BLOCKS; n++) {
+    const h = await src.read(pos, 8);
+    const len = h.readUInt32LE(4);
+    if (h.toString("latin1", 0, 4) === "EXIF" && len <= 1024 * 1024) {
+      const data = await src.read(pos + 8, len);
+      orientation = tiffOrientation(data.toString("binary", 0, 6) === "Exif\0\0" ? data.subarray(6) : data);
+      break;
+    }
+    pos += 8 + len + (len % 2);
+  }
+  return { width: b.readUIntLE(12, 3) + 1, height: b.readUIntLE(15, 3) + 1, orientation };
 }

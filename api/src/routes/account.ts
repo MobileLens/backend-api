@@ -1,7 +1,8 @@
 import { Hono } from "hono";
+import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import {
-  user, favorite, review, photo, video, camera, reviewComment, reviewLike, notification, promotionOffer, report, roleChangeLog,
+  user, favorite, review, photo, camera, reviewComment, reviewLike, notification, promotionOffer, report, roleChangeLog,
 } from "../db/schema.js";
 import { eq, and, desc } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -39,25 +40,26 @@ async function answerOffer(c: any, decision: "accepted" | "rejected") {
   const current = c.get("user") as { id: string; role?: string };
   const id = c.req.param("id") as string;
 
-  const offer = (await db.select().from(promotionOffer)
-    .where(and(eq(promotionOffer.id, id), eq(promotionOffer.userId, current.id))))[0];
-  if (!offer) return fail(c, 404, "OFFER_NOT_FOUND", "Promotion offer not found");
-  if (offer.status !== "pending") return fail(c, 409, "OFFER_ALREADY_ANSWERED", "This offer has already been answered");
+  const offer = await atomically(["accounts"], async (w) => {
+    const found = (await db.select().from(promotionOffer)
+      .where(and(eq(promotionOffer.id, id), eq(promotionOffer.userId, current.id))))[0];
+    if (!found) return fail(c, 404, "OFFER_NOT_FOUND", "Promotion offer not found");
+    if (found.status !== "pending") return fail(c, 409, "OFFER_ALREADY_ANSWERED", "This offer has already been answered");
 
-  db.transaction((tx) => {
-    tx.update(promotionOffer).set({ status: decision, respondedAt: new Date() })
-      .where(eq(promotionOffer.id, id)).run();
-    if (decision === "accepted") {
-      const previousRole = tx.select({ role: user.role }).from(user).where(eq(user.id, current.id)).all()[0]?.role ?? "user";
-      if (previousRole === "user") {
-        tx.update(user).set({ role: "reviewer" }).where(eq(user.id, current.id)).run();
-        tx.insert(roleChangeLog).values({
+    w.add(db.update(promotionOffer).set({ status: decision, respondedAt: new Date() }).where(eq(promotionOffer.id, id)));
+    const previousRole = (await db.select({ role: user.role }).from(user).where(eq(user.id, current.id)))[0]?.role ?? "user";
+    if (decision === "accepted" && previousRole === "user") {
+      w.add(
+        db.update(user).set({ role: "reviewer" }).where(eq(user.id, current.id)),
+        db.insert(roleChangeLog).values({
           id: randomUUID(), targetId: current.id, previousRole, newRole: "reviewer",
-          changedAt: new Date(), changedBy: offer.offeredBy,
-        }).run();
-      }
+          changedAt: new Date(), changedBy: found.offeredBy,
+        }),
+      );
     }
+    return found;
   });
+  if (offer instanceof Response) return offer;
 
   // powiadomienie dla osoby, która zaproponowała awans ("Receive notification about user's decision")
   if (offer.offeredBy) {
@@ -71,20 +73,20 @@ accountRouter.post("/promotion/:id/reject", requireAuth, (c) => answerOffer(c, "
 
 // ── Zablokowane osoby: ich recenzji i komentarzy nie ma na listach tego użytkownika ──────
 
-accountRouter.get("/blocks", requireAuth, (c) => c.json(blocksOf(c.get("user").id)));
+accountRouter.get("/blocks", requireAuth, async (c) => c.json(await blocksOf(c.get("user").id)));
 
 accountRouter.post("/blocks/:userId", requireAuth, limitUser("writes"), async (c) => {
   const current = c.get("user");
   const blockedId = c.req.param("userId") as string;
   if (blockedId === current.id) return fail(c, 400, "CANNOT_BLOCK", "You cannot block yourself");
   // tylko autorzy tego, co blokada ukrywa; konto usunięte też, bo jego recenzje i komentarze zostają w serwisie
-  if (!isPublicAuthor(blockedId)) return fail(c, 404, "USER_NOT_FOUND", "User not found");
-  blockUser(current.id, blockedId);
+  if (!(await isPublicAuthor(blockedId))) return fail(c, 404, "USER_NOT_FOUND", "User not found");
+  await blockUser(current.id, blockedId);
   return c.json({ ok: true });
 });
 
-accountRouter.delete("/blocks/:userId", requireAuth, limitUser("writes"), (c) => {
-  unblockUser(c.get("user").id, c.req.param("userId") as string);
+accountRouter.delete("/blocks/:userId", requireAuth, limitUser("writes"), async (c) => {
+  await unblockUser(c.get("user").id, c.req.param("userId") as string);
   return c.json({ ok: true });
 });
 
@@ -106,7 +108,6 @@ accountRouter.get("/export", requireAuth, async (c) => {
   const reviews   = await db.select().from(review).where(eq(review.authorId, current.id));
   const cameras   = await db.select().from(camera).where(eq(camera.submitterId, current.id));
   const photos    = await db.select().from(photo).where(eq(photo.uploaderId, current.id));
-  const videos    = await db.select().from(video).where(eq(video.uploaderId, current.id));
   const comments  = await db.select().from(reviewComment).where(eq(reviewComment.authorId, current.id));
   const likes     = await db.select().from(reviewLike).where(eq(reviewLike.userId, current.id));
   const notifications = await db.select().from(notification).where(eq(notification.userId, current.id));
@@ -128,9 +129,8 @@ accountRouter.get("/export", requireAuth, async (c) => {
     likes,
     notifications,
     reports,
-    blocks: blocksOf(current.id),
+    blocks: await blocksOf(current.id),
     photos: photos.map(({ storageUrl, ...p }) => ({ ...p, url: p.status === "deleted" ? null : mediaUrl(storageUrl, p.status === "verified") })),
-    videos: videos.map(({ storageUrl, ...v }) => ({ ...v, url: v.status === "deleted" ? null : mediaUrl(storageUrl, v.status === "verified") })),
   });
 });
 

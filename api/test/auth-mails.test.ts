@@ -23,11 +23,11 @@ const signUp = async (email: string) => {
   assert.equal(r.status, 200);
   return r;
 };
-const userRow = (email: string) => api.db.select().from(api.schema.user).where(eq(api.schema.user.email, email)).all()[0];
+const userRow = async (email: string) => (await api.db.select().from(api.schema.user).where(eq(api.schema.user.email, email)))[0];
 const sessionsOf = (userId: string) =>
-  api.db.select().from(api.schema.session).where(eq(api.schema.session.userId, userId)).all();
+  api.db.select().from(api.schema.session).where(eq(api.schema.session.userId, userId));
 const ban = (userId: string) =>
-  api.db.insert(api.schema.userBan).values({ id: randomUUID(), userId, reason: "Spam", createdAt: new Date() }).run();
+  api.db.insert(api.schema.userBan).values({ id: randomUUID(), userId, reason: "Spam", createdAt: new Date() });
 
 test("at most 3 password resets an hour to one address; the answer never changes", async () => {
   await signUp("reset@example.com");
@@ -94,32 +94,32 @@ test("changing the e-mail: confirmation to the old address, then to the new one,
   const confirmLink = lastLink("old@example.com");
   for (let i = 0; i < 5; i++) assert.equal((await api.request("GET", confirmLink)).status, 302);
   assert.equal(mailsTo("new@example.com").length, 3);
-  assert.equal(userRow("new@example.com"), undefined);
+  assert.equal(await userRow("new@example.com"), undefined);
   assert.equal((await api.request("GET", lastLink("new@example.com"), { token })).status, 302);
-  assert.ok(userRow("new@example.com"));
+  assert.ok(await userRow("new@example.com"));
 });
 
 test("a banned user gets no session from a confirmation link, only a redirect with the error", async () => {
   await signUp("banned@example.com");
-  const { id } = userRow("banned@example.com")!;
-  ban(id);
+  const { id } = (await userRow("banned@example.com"))!;
+  await ban(id);
   const r = await api.request("GET", lastLink("banned@example.com"));
   assert.equal(r.status, 302);
   assert.equal(r.headers.get("Location"), `${PAGE}&error=USER_BANNED`);
   assert.equal(r.headers.get("Set-Cookie"), null);
-  assert.equal(sessionsOf(id).length, 0);
+  assert.equal((await sessionsOf(id)).length, 0);
 
   // potwierdzony e-mail, więc logowanie dochodzi do blokady
   const signIn = await post("sign-in/email", { email: "banned@example.com", password: PASSWORD });
   assert.equal(signIn.status, 403);
   assert.deepEqual([signIn.body.code, signIn.body.reason, signIn.body.expiresAt], ["USER_BANNED", "Spam", null]);
   assert.equal((await post("sign-in/email", { email: "banned@example.com", password: "Wrong1234!pass" })).status, 401);
-  assert.equal(sessionsOf(id).length, 0);
+  assert.equal((await sessionsOf(id)).length, 0);
 });
 
 test("a confirmation link without a page to return to answers a banned user with JSON", async () => {
   await signUp("banned2@example.com");
-  ban(userRow("banned2@example.com")!.id);
+  await ban((await userRow("banned2@example.com"))!.id);
   const r = await api.request("GET", lastLink("banned2@example.com").replace(/&callbackURL=.*/, ""));
   assert.equal(r.status, 403);
   assert.equal(r.body.code, "USER_BANNED");

@@ -15,12 +15,12 @@ const mod2 = await api.createUser({ role: "moderator" });
 
 const setRole = (id: string, role: string, token: string) =>
   api.request("PATCH", `/api/admin/users/${id}/role`, { token, body: { role } });
-const roleOf = (id: string) => db.select({ role: schema.user.role }).from(schema.user).where(eq(schema.user.id, id)).all()[0]!.role;
+const roleOf = async (id: string) => (await db.select({ role: schema.user.role }).from(schema.user).where(eq(schema.user.id, id)))[0]!.role;
 const ban = (id: string, token: string, body: object = { reason: "spam" }) =>
   api.request("POST", `/api/admin/users/${id}/ban`, { token, body });
 const signIn = (u: { email: string; password: string }) =>
   api.request("POST", "/api/auth/sign-in/email", { body: { email: u.email, password: u.password } });
-const offersOf = (id: string) => db.select().from(schema.promotionOffer).where(eq(schema.promotionOffer.userId, id)).all();
+const offersOf = (id: string) => db.select().from(schema.promotionOffer).where(eq(schema.promotionOffer.userId, id));
 
 test("the admin API is closed to users and reviewers, and admin-only parts to moderators", async () => {
   const u = await api.createUser(), reviewer = await api.createUser({ role: "reviewer" });
@@ -64,14 +64,14 @@ test("promotion: one open offer, the user decides, the proposer hears about it",
   const u = await api.createUser(), other = await api.createUser();
   const answers = await Promise.all([setRole(u.id, "reviewer", mod.token), setRole(u.id, "reviewer", mod2.token)]);
   assert.deepEqual(answers.map((r) => r.status).sort(), [202, 409]);
-  assert.equal(offersOf(u.id).length, 1);
-  assert.equal(roleOf(u.id), "user");
+  assert.equal((await offersOf(u.id)).length, 1);
+  assert.equal(await roleOf(u.id), "user");
 
-  const id = offersOf(u.id)[0]!.id;
+  const id = (await offersOf(u.id))[0]!.id;
   const accept = (token: string) => api.request("POST", `/api/account/promotion/${id}/accept`, { token });
   assert.equal((await accept(other.token)).status, 404);
   assert.equal((await accept(u.token)).status, 200);
-  assert.equal(roleOf(u.id), "reviewer");
+  assert.equal(await roleOf(u.id), "reviewer");
   assert.equal((await accept(u.token)).body.code, "OFFER_ALREADY_ANSWERED");
   const proposer = answers[0]!.status === 202 ? mod : mod2;
   const n = (await api.request("GET", "/api/notifications", { token: proposer.token })).body.data;
@@ -87,7 +87,7 @@ test("an offer can be withdrawn by its author or an administrator, only while it
   assert.equal((await withdraw(first, mod.token)).status, 200);
   assert.equal((await withdraw(first, mod.token)).body.code, "OFFER_ALREADY_ANSWERED");
   assert.equal((await api.request("POST", `/api/account/promotion/${first}/accept`, { token: u.token })).status, 409);
-  assert.equal(roleOf(u.id), "user");
+  assert.equal(await roleOf(u.id), "user");
   assert.equal((await withdraw(await offer(), admin.token)).status, 200);
 });
 
@@ -115,7 +115,7 @@ test("a banned user is signed out, cannot sign in until the ban is lifted, and l
   assert.equal((await ban(u.id, admin.token)).body.code, "ALREADY_BANNED");
   assert.equal((await api.request("GET", "/api/favorites", { token: u.token })).status, 401);
   assert.equal((await signIn(u)).status, 403);
-  assert.equal(offersOf(u.id)[0]!.status, "cancelled");
+  assert.equal((await offersOf(u.id))[0]!.status, "cancelled");
   assert.equal((await setRole(u.id, "reviewer", mod.token)).body.code, "NOT_ELIGIBLE");
 
   const listed = (await api.request("GET", "/api/admin/bans?limit=100", { token: admin.token })).body.find((b: any) => b.userId === u.id);
@@ -129,11 +129,11 @@ test("a banned user is signed out, cannot sign in until the ban is lifted, and l
 test("a session that survived the ban is refused with the reason; an expired ban lets the user in", async () => {
   const u = await api.createUser();
   const expiresAt = new Date(Date.now() + 3600_000);
-  db.insert(schema.userBan).values({ id: randomUUID(), userId: u.id, reason: "spam", expiresAt }).run();
+  await db.insert(schema.userBan).values({ id: randomUUID(), userId: u.id, reason: "spam", expiresAt });
   const r = await api.request("GET", "/api/favorites", { token: u.token });
   assert.deepEqual([r.status, r.body.code, r.body.reason], [403, "USER_BANNED", "spam"]);
   assert.ok(Math.abs(Date.parse(r.body.expiresAt) - expiresAt.getTime()) < 1000);
-  db.update(schema.userBan).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(schema.userBan.userId, u.id)).run();
+  await db.update(schema.userBan).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(schema.userBan.userId, u.id));
   assert.equal((await api.request("GET", "/api/favorites", { token: u.token })).status, 200);
 });
 
@@ -143,7 +143,7 @@ test("users: the old array without parameters, pages and search with them", asyn
     await api.createUser({ name: "100% Real_Name", email: "percent@example.com" }),
     await api.createUser({ name: "Anna", email: "anna.UNIQUE@example.com" }),
   ];
-  db.update(schema.user).set({ username: "Anna_K" }).where(eq(schema.user.id, people[2]!.id)).run();
+  await db.update(schema.user).set({ username: "Anna_K" }).where(eq(schema.user.id, people[2]!.id));
   const get = async (query: string) => (await api.request("GET", `/api/admin/users${query}`, { token: mod.token })).body;
 
   const all = await get("");
@@ -173,7 +173,7 @@ test("users: the old array without parameters, pages and search with them", asyn
 // ── zdjęcia ──────────────────────────────────────────────────────────────────
 
 const uploader = await api.createUser();
-const cameraId = api.createCamera(api.createPhone(mod.id).id, uploader.id);
+const cameraId = await api.createCamera((await api.createPhone(mod.id)).id, uploader.id);
 const jpeg = await api.jpeg();
 async function upload(): Promise<{ id: string; key: string }> {
   const r = await api.request("POST", "/api/upload/photo/upload", {
@@ -184,8 +184,10 @@ async function upload(): Promise<{ id: string; key: string }> {
 }
 const decide = (id: string, body: object, token = mod.token) =>
   api.request("PATCH", `/api/admin/media/photos/${id}`, { token, body });
-const photoRow = (id: string) => db.select().from(schema.photo).where(eq(schema.photo.id, id)).all()[0]!;
-const filesOf = (key: string) => api.storedFiles().filter((f) => f.includes(key));
+const photoRow = async (id: string) => (await db.select().from(schema.photo).where(eq(schema.photo.id, id)))[0]!;
+/** Pliki w użyciu; usunięte leżą jeszcze 28 dni w trash/. */
+const filesOf = async (key: string) => (await api.storedFiles()).filter((f) => f.includes(key) && !f.startsWith("trash/"));
+const publicStatus = async (id: string) => (await api.request("GET", (await photoRow(id)).storageUrl.replace("storage://", "/media/"))).status;
 
 test("photo decisions: published or deleted with the file, reason stored", async () => {
   const a = await upload(), b = await upload();
@@ -193,32 +195,32 @@ test("photo decisions: published or deleted with the file, reason stored", async
   assert.equal((await decide(a.id, { status: "pending" })).body.code, "INVALID_STATUS");
   assert.equal((await decide(a.id, { status: "deleted", reason: "x".repeat(501) })).body.field, "reason");
   assert.equal((await decide(randomUUID(), { status: "deleted" })).status, 404);
-  assert.equal(photoRow(a.id).status, "pending");
-  assert.ok(filesOf(a.key).every((f) => f.startsWith("private/")));
+  assert.equal((await photoRow(a.id)).status, "pending");
+  assert.equal(await publicStatus(a.id), 404);
 
   assert.equal((await decide(a.id, { status: "verified" })).status, 200);
-  assert.equal(filesOf(a.key).length, 3);
-  assert.ok(filesOf(a.key).every((f) => f.startsWith("files/")));
+  assert.equal((await filesOf(a.key)).length, 3);
+  assert.equal(await publicStatus(a.id), 200);
   assert.equal((await decide(b.id, { status: "deleted", reason: " blurry " })).status, 200);
-  assert.deepEqual([photoRow(b.id).status, photoRow(b.id).reviewReason, filesOf(b.key)], ["deleted", "blurry", []]);
+  assert.deepEqual([(await photoRow(b.id)).status, (await photoRow(b.id)).reviewReason, await filesOf(b.key)], ["deleted", "blurry", []]);
   assert.equal((await decide(b.id, { status: "verified" })).body.code, "MEDIA_ALREADY_DELETED");
 
   // ponowne zatwierdzenie nic nie zmienia, a zweryfikowane zdjęcie można później usunąć
   assert.equal((await decide(a.id, { status: "verified", reason: "again" })).status, 200);
-  assert.equal(photoRow(a.id).reviewReason, null);
-  const publicPhotos = await api.request("GET", `/api/smartphones/${db.select().from(schema.camera).all().find((c) => c.id === cameraId)!.smartphoneId}/photos`);
+  assert.equal((await photoRow(a.id)).reviewReason, null);
+  const publicPhotos = await api.request("GET", `/api/smartphones/${(await db.select().from(schema.camera)).find((c) => c.id === cameraId)!.smartphoneId}/photos`);
   assert.deepEqual(publicPhotos.body.data.map((p: any) => p.id), [a.id]);
   assert.ok(!publicPhotos.text.includes("reviewReason"));
   assert.equal((await decide(a.id, { status: "deleted" })).status, 200);
-  assert.deepEqual(filesOf(a.key), []);
+  assert.deepEqual(await filesOf(a.key), []);
 });
 
 test("a missing file is an error and the photo stays pending", async () => {
   const id = randomUUID();
-  db.insert(schema.photo).values({ id, uploaderId: uploader.id, cameraId, storageUrl: "storage://photos/none/none.jpg", widthPx: 1, heightPx: 1 }).run();
+  await db.insert(schema.photo).values({ id, uploaderId: uploader.id, cameraId, storageUrl: "storage://photos/none/none.jpg", widthPx: 1, heightPx: 1 });
   const r = await decide(id, { status: "verified", reason: "x" });
   assert.deepEqual([r.status, r.body.code], [502, "STORAGE_ERROR"]);
-  assert.deepEqual([photoRow(id).status, photoRow(id).reviewReason], ["pending", null]);
+  assert.deepEqual([(await photoRow(id)).status, (await photoRow(id)).reviewReason], ["pending", null]);
   assert.equal((await decide(id, { status: "deleted" })).status, 200);
 });
 
@@ -232,17 +234,17 @@ test("two moderators at once: one decision, and a deleted photo never leaves a f
     ]);
     const label = `${first}+${second} ${answers.map((r) => r.status)}`;
     assert.ok(answers.every((r) => r.status === 200 || r.status === 409), label);
-    const row = photoRow(p.id);
+    const row = await photoRow(p.id);
     assert.ok(answers.some((r, n) => r.status === 200 && [first, second][n] === row.status), label);
-    if (row.status === "deleted") assert.deepEqual(filesOf(p.key), [], label);
-    else assert.deepEqual(filesOf(p.key).map((f) => f.split("/")[0]), ["files", "files", "files"], label);
+    if (row.status === "deleted") assert.deepEqual(await filesOf(p.key), [], label);
+    else assert.deepEqual([(await filesOf(p.key)).length, await publicStatus(p.id)], [3, 200], label);
     if (first === "deleted" && second === "deleted") assert.deepEqual(answers.map((r) => r.status).sort(), [200, 409]);
   }
 });
 
 test("deleting the camera while its photo is being approved leaves no public file", async () => {
   for (let i = 0; i < 6; i++) {
-    const camera = api.createCamera(api.createPhone(mod.id).id, uploader.id);
+    const camera = await api.createCamera((await api.createPhone(mod.id)).id, uploader.id);
     const up = await api.request("POST", "/api/upload/photo/upload", {
       token: uploader.token, body: api.form(jpeg, { cameraId: camera, widthPx: 64, heightPx: 48 }),
     });
@@ -250,17 +252,16 @@ test("deleting the camera while its photo is being approved leaves no public fil
       decide(up.body.id, { status: "verified" }),
       sleep(i % 3).then(() => api.request("DELETE", `/api/cameras/${camera}`, { token: mod2.token })),
     ]);
-    assert.deepEqual(filesOf(camera), []);
+    assert.deepEqual(await filesOf(camera), []);
   }
 });
 
 test("media queue: videos is always an empty array, paging applies to photos", async () => {
-  db.delete(schema.photo).run();
-  db.insert(schema.video).values({ id: randomUUID(), uploaderId: uploader.id, cameraId, storageUrl: "storage://videos/a/b.mp4", widthPx: 1, heightPx: 1, fps: 30 }).run();
+  await db.delete(schema.photo);
   const sameTime = new Date(1_700_000_000_000);
   const ids = Array.from({ length: 5 }, () => randomUUID()).sort();
   for (const id of [...ids].reverse()) {
-    db.insert(schema.photo).values({ id, uploaderId: uploader.id, cameraId, storageUrl: `storage://photos/x/${id}.jpg`, widthPx: 1, heightPx: 1, uploadDate: sameTime }).run();
+    await db.insert(schema.photo).values({ id, uploaderId: uploader.id, cameraId, storageUrl: `storage://photos/x/${id}.jpg`, widthPx: 1, heightPx: 1, uploadDate: sameTime });
   }
   const get = async (query = "") => (await api.request("GET", `/api/admin/media/pending${query}`, { token: mod.token })).body;
   const all = await get();
@@ -277,10 +278,10 @@ test("the video routes are gone, the photo metadata route still works", async ()
     const r = await api.request("PATCH", `/api/admin${path}`, { token: mod.token, body: { status: "verified", fps: 30 } });
     assert.deepEqual([r.status, r.body.code], [404, "NOT_FOUND"]);
   }
-  const id = db.select().from(schema.photo).all()[0]!.id;
+  const id = (await db.select().from(schema.photo))[0]!.id;
   const edit = (body: unknown) => api.request("PATCH", `/api/admin/media/photos/${id}/metadata`, { token: mod.token, body });
   assert.equal((await edit({ exifIso: 200, exifDigitalZoom: 2 })).status, 200);
-  assert.deepEqual([photoRow(id).exifIso, photoRow(id).exifDigitalZoom], [200, 2]);
+  assert.deepEqual([(await photoRow(id)).exifIso, (await photoRow(id)).exifDigitalZoom], [200, 2]);
   assert.equal((await edit({ exifDigitalZoom: 0.5 })).body.field, "exifDigitalZoom");
   assert.equal((await edit('"text"')).status, 400);
 });

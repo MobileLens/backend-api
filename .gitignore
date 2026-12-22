@@ -11,3 +11,9 @@ storage/
 backup.env
 restic-password
 backups/
+
+# Cloudflare: wynik budowania i lokalne dane; sekrety podawane przy wdrożeniu
+.cloudflare/
+.wrangler/
+.dev.vars*
+secrets*.json

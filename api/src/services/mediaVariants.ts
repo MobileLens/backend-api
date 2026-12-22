@@ -1,12 +1,8 @@
-import { existsSync } from "node:fs";
-import { unlink } from "node:fs/promises";
-import { ne, eq, isNotNull } from "drizzle-orm";
+import { env } from "cloudflare:workers";
+import { eq, lte, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { photo, reviewMedia, smartphone } from "../db/schema.js";
-import {
-  BUCKETS, filePath, locateFile, parseStorageUrl, variantKey, type BucketName, type Variant,
-} from "../lib/storage.js";
-import { RASTER_EXTS, runImageJob, writeWebpVariant } from "../lib/images.js";
+import { variantJob } from "../db/schema.js";
+import { makesVariants, parseStorageUrl, r2Key, variantKey, type Variant } from "../lib/storage.js";
 
 type Spec = { variant: Variant; width: number; quality: number };
 
@@ -16,69 +12,81 @@ export const VARIANT_SPECS: Record<"photo" | "review" | "device", Spec[]> = {
   review: [{ variant: "w480", width: 480, quality: 75 }, { variant: "w1280", width: 1280, quality: 82 }],
   device: [{ variant: "w512", width: 512, quality: 80 }, { variant: "w1024", width: 1024, quality: 82 }],
 };
+export type VariantKind = keyof typeof VARIANT_SPECS;
 
-function extOf(key: string): string {
-  const m = /\.([a-z0-9]+)$/i.exec(key);
-  return m ? m[1]!.toLowerCase() : "";
-}
+/** Cloudflare Images nie przyjmuje większych plików. */
+export const IMAGES_MAX_BYTES = 20 * 1024 * 1024;
 
-/**
- * Tworzy brakujące miniatury pliku (w kolejce, jedno przetwarzanie naraz), w tym samym katalogu
- * co oryginał (publicznym albo prywatnym). Zwraca liczbę utworzonych plików.
- * Formaty, których sharp nie obsługuje (HEIC) i filmy są pomijane - klient dostaje wtedy null.
- */
-export async function ensureVariants(bucket: BucketName, key: string, kind: keyof typeof VARIANT_SPECS): Promise<number> {
-  if (!RASTER_EXTS.has(extOf(key))) return 0;
-  // AVIF jak HEIC: bez miniatur, klient pokazuje oryginał. Wyjątek to zdjęcia telefonów, które wysyła tylko moderator.
-  if (extOf(key) === "avif" && kind !== "device") return 0;
-  return runImageJob(async () => {
-    let made = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const loc = await locateFile(bucket, key);
-      if (!loc) return made;
-      const dests: string[] = [];
-      for (const s of VARIANT_SPECS[kind]) {
-        const dest = filePath(bucket, variantKey(key, s.variant), loc.visibility);
-        if (existsSync(dest)) continue;
-        try {
-          await writeWebpVariant(loc.path, dest, s.width, s.quality);
-          dests.push(dest);
-        } catch (err) {
-          console.error(`[variants] ${bucket}/${key} ${s.variant} failed:`, (err as Error).message);
-        }
-      }
-      // Oryginał mógł w tym czasie zmienić katalog (decyzja moderatora, ukrycie recenzji) albo zniknąć. Miniatury
-      // zapisane w starym katalogu kasujemy i robimy od nowa; po tym sprawdzeniu przeniesie je już setVisibility.
-      if ((await locateFile(bucket, key))?.visibility === loc.visibility) return made + dests.length;
-      for (const d of dests) await unlink(d).catch(() => {});
-    }
-    return made;
-  });
-}
+const RETRY_AFTER_MIN = [5, 30, 120, 720]; // kolejne próby; potem zostaje sam oryginał
 
 /**
- * Jednorazowe uzupełnienie miniatur dla plików sprzed tej wersji. Startuje w tle po uruchomieniu
- * serwera, przetwarza pliki po kolei i pomija te, które już mają miniatury (można je bezpiecznie
- * powtarzać przy każdym starcie).
+ * Tworzy miniatury pliku. Nigdy nie rzuca błędu: nieudane trafiają do variant_job i próbujemy ponownie (retryVariants).
+ * Pliki za duże i formaty bez miniatur są pomijane - klient dostaje wtedy oryginał.
  */
-export function startVariantBackfill(delayMs = 15_000): void {
-  setTimeout(async () => {
+export async function ensureVariants(url: string, kind: VariantKind): Promise<void> {
+  try {
+    await makeVariants(url, kind);
+  } catch (err) {
+    console.error(`[variants] ${url} failed:`, err);
+    await db.insert(variantJob).values({ storageUrl: url, kind, nextAt: new Date(Date.now() + RETRY_AFTER_MIN[0]! * 60_000) })
+      .onConflictDoNothing();
+  }
+}
+
+async function makeVariants(url: string, kind: VariantKind): Promise<void> {
+  const parsed = parseStorageUrl(url);
+  if (!parsed || !makesVariants(parsed.key)) return;
+  const original = r2Key(parsed.bucket, parsed.key);
+  const made = await Promise.all(VARIANT_SPECS[kind].map(async ({ variant, width, quality }) => {
+    const source = await env.MEDIA.get(original);
+    if (!source) return null;
+    if (source.size > IMAGES_MAX_BYTES) { await source.body.cancel(); return null; }
+    const image = await env.IMAGES.input(source.body).transform({ width, fit: "scale-down" }).output({ format: "image/webp", quality });
+    const key = r2Key(parsed.bucket, variantKey(parsed.key, variant));
+    await env.MEDIA.put(key, await image.response().arrayBuffer());
+    return key;
+  }));
+  // oryginał usunięty w trakcie: jego miniatur nikt by już nie skasował
+  const keys = made.filter((k) => k !== null);
+  if (keys.length > 0 && !(await env.MEDIA.head(original))) await env.MEDIA.delete(keys);
+}
+
+/** Ponawia nieudane miniatury (co 5 minut, index.ts). Zwraca liczbę udanych. */
+export async function retryVariants(now = Date.now()): Promise<number> {
+  const jobs = await db.select().from(variantJob).where(lte(variantJob.nextAt, new Date(now))).orderBy(variantJob.nextAt).limit(20);
+  let done = 0;
+  for (const job of jobs) {
+    const mine = eq(variantJob.storageUrl, job.storageUrl);
     try {
-      const jobs: { bucket: BucketName; key: string; kind: keyof typeof VARIANT_SPECS }[] = [];
-      const add = (url: string | null, kind: keyof typeof VARIANT_SPECS) => {
-        const p = url ? parseStorageUrl(url) : null;
-        if (p) jobs.push({ bucket: p.bucket, key: p.key, kind });
-      };
-      for (const r of await db.select({ u: photo.storageUrl }).from(photo).where(ne(photo.status, "deleted"))) add(r.u, "photo");
-      for (const r of await db.select({ u: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.type, "photo"))) add(r.u, "review");
-      for (const r of await db.select({ u: smartphone.imageUrl }).from(smartphone).where(isNotNull(smartphone.imageUrl))) {
-        if (r.u && parseStorageUrl(r.u)?.bucket === BUCKETS.deviceImages) add(r.u, "device");
-      }
-      let made = 0;
-      for (const j of jobs) made += await ensureVariants(j.bucket, j.key, j.kind);
-      if (made > 0) console.log(`[variants] backfill: ${made} thumbnails created for ${jobs.length} files`);
+      await makeVariants(job.storageUrl, job.kind);
+      await db.delete(variantJob).where(mine);
+      done++;
     } catch (err) {
-      console.error("[variants] backfill failed:", err);
+      const wait = RETRY_AFTER_MIN[job.attempts + 1];
+      console.error(`[variants] ${job.storageUrl} failed again${wait ? "" : ", giving up"}:`, err);
+      if (wait === undefined) await db.delete(variantJob).where(mine);
+      else await db.update(variantJob).set({ attempts: sql`${variantJob.attempts} + 1`, nextAt: new Date(now + wait * 60_000) }).where(mine);
     }
-  }, delayMs).unref();
+  }
+  return done;
+}
+
+/**
+ * Zmniejsza zapisany obraz do `maxSide` px dłuższego boku, w tym samym formacie. Gdy się nie uda, zostaje większy.
+ * GIF-y się nie zmieniają (animacje).
+ */
+export async function downscaleStored(url: string, maxSide: number): Promise<void> {
+  const parsed = parseStorageUrl(url)!;
+  const format = ({ jpg: "image/jpeg", png: "image/png", webp: "image/webp" } as const)[parsed.key.split(".").pop() as "jpg"];
+  if (!format) return;
+  const key = r2Key(parsed.bucket, parsed.key);
+  try {
+    const source = await env.MEDIA.get(key);
+    if (!source) return;
+    const image = await env.IMAGES.input(source.body).transform({ width: maxSide, height: maxSide, fit: "scale-down" })
+      .output({ format, quality: 85 });
+    await env.MEDIA.put(key, await image.response().arrayBuffer());
+  } catch (err) {
+    console.error("[images] downscale failed:", err);
+  }
 }

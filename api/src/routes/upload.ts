@@ -1,22 +1,19 @@
 import { Hono, type Context, type Next } from "hono";
 import { eq, and, ne, desc, sql, type SQL } from "drizzle-orm";
+import { isForeignKeyError } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { photo, camera } from "../db/schema.js";
+import { photo, camera, reviewUpload } from "../db/schema.js";
 import { requireAuth, requireRole } from "../middleware/requireAuth.js";
-import {
-  storeFile, TMP_DIR, storageUrl, type Visibility, publicUrl, mediaUrl, deleteStoredObject, BUCKETS, type BucketName,
-  variantUrl, freeDiskBytes,
-} from "../lib/storage.js";
+import { storageUrl, publicUrl, mediaUrl, deleteStoredObject, BUCKETS, r2Key, variantUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
-import { MIN_FREE_DISK_BYTES } from "../lib/limits.js";
 import { tooMany } from "../lib/rateLimit.js";
 import { tidyNumber } from "../lib/numbers.js";
-import { parseMultipartUpload, UploadError, type ParsedUpload } from "../lib/multipart.js";
+import { parseMultipartUpload, UploadError } from "../lib/multipart.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
-import { sniffFile, stripMetadataInPlace, downscaleInPlace, readDimensions, runImageJob } from "../lib/images.js";
+import { sniffFile, storeStripped, readDimensions } from "../lib/images.js";
 import { addDailyBytes, secondsToNextDay, takeDaily, usageDay } from "../services/dailyUsage.js";
-import { ensureVariants } from "../services/mediaVariants.js";
+import { downscaleStored, ensureVariants } from "../services/mediaVariants.js";
 import { phoneSummaries } from "../services/phones.js";
 
 type Variables = HonoVariables & { onReceived?: (bytes: number) => void };
@@ -33,17 +30,7 @@ function declaredBytes(c: Ctx): number | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-// Kontrole przed uploadem, w tej kolejności: konto, wolne miejsce, rozmiar, limit dzienny. Wszystkie odpowiadają
-// przed odczytaniem treści; resztę niechcianego żądania odbiera albo ucina @hono/node-server.
-
-/** Gdy na dysku zostało mało miejsca, nie przyjmujemy nowych plików (baza i logi muszą mieć gdzie pisać). */
-async function diskSpace(c: Ctx, next: Next) {
-  const free = await freeDiskBytes();
-  if (free !== null && free < MIN_FREE_DISK_BYTES) {
-    return fail(c, 503, "UPLOADS_PAUSED", "Uploads are paused for now. Please try again later.");
-  }
-  await next();
-}
+// Kontrole przed uploadem, w tej kolejności: konto, rozmiar, limit dzienny. Wszystkie odpowiadają przed odczytaniem treści.
 
 /**
  * Za duże żądanie odpada od razu i nie zużywa limitu dziennego, bo nic nie zostało odebrane.
@@ -57,28 +44,28 @@ async function photoLimit(c: Ctx, next: Next) {
 }
 
 /**
- * Dzienny limit plików i bajtów na użytkownika. Nieudany upload też się liczy, bo zajął łącze, dysk i procesor.
+ * Dzienny limit plików i bajtów na użytkownika. Nieudany upload też się liczy, bo zajął łącze i procesor.
  * Bez Content-Length zajmujemy największy dozwolony rozmiar, a po obsłudze żądania oddajemy nadwyżkę.
  */
 async function dailyUploads(c: Ctx, next: Next) {
   const user = c.get("user"), day = usageDay(), declared = declaredBytes(c);
-  if (!takeDaily(user, "upload", { bytes: declared ?? PHOTO_BODY_MAX, day })) return tooMany(c, secondsToNextDay());
+  if (!(await takeDaily(user, "upload", { bytes: declared ?? PHOTO_BODY_MAX, day }))) return tooMany(c, secondsToNextDay());
   if (declared !== null) return next();
   let received = 0;
   c.set("onReceived", (bytes) => { received = bytes; });
   try { await next(); }
-  finally { addDailyBytes(user.id, "upload", received - PHOTO_BODY_MAX, day); }
+  finally { await addDailyBytes(user.id, "upload", received - PHOTO_BODY_MAX, day); }
 }
 
 /**
- * Odbiera upload strumieniowo (plik ląduje na dysku tymczasowym, nie w RAM).
+ * Odbiera upload strumieniowo (duży plik ląduje w R2, nie w pamięci).
  * UWAGA dla klientów: pola wymagane (np. cameraId, widthPx, heightPx) muszą być
  * wysłane PRZED polem "file".
  */
 async function receive(c: Ctx, required: string[]) {
   try {
     const upload = await parseMultipartUpload(c.req.raw, {
-      maxFileBytes: PHOTO_MAX, maxBodyBytes: PHOTO_BODY_MAX, required, tmpDir: TMP_DIR, onReceived: c.get("onReceived"),
+      maxFileBytes: PHOTO_MAX, maxBodyBytes: PHOTO_BODY_MAX, required, onReceived: c.get("onReceived"),
     });
     return { upload } as const;
   } catch (err) {
@@ -104,23 +91,7 @@ function optionalNumber(fields: Record<string, string>, key: string): number | n
   return Number.isFinite(n) ? tidyNumber(n) : null;
 }
 
-/**
- * Zdjęcia do galerii i obrazy recenzji lądują w katalogu PRYWATNYM i stają się publiczne dopiero po
- * weryfikacji (moderator) albo opublikowaniu recenzji. Obrazy urządzeń (moderator) są od razu publiczne.
- */
-async function putFile(
-  bucket: BucketName, objectKey: string, upload: ParsedUpload, visibility: Visibility = "private",
-) {
-  // Caddy ustala Content-Type po rozszerzeniu pliku, a rozszerzenie pochodzi z rozpoznanej zawartości.
-  await storeFile(bucket, objectKey, upload.file.path, visibility);
-}
-
-/** Naruszenie klucza obcego SQLite (np. aparat usunięty między sprawdzeniem a zapisem). */
-function isForeignKeyError(err: unknown): boolean {
-  return (err as { code?: string } | null)?.code === "SQLITE_CONSTRAINT_FOREIGNKEY";
-}
-
-/** Jeśli zapis rekordu się nie uda, nie zostawiamy osieroconego pliku na dysku. */
+/** Jeśli zapis rekordu się nie uda, nie zostawiamy osieroconego pliku. */
 async function removeOrphan(url: string) {
   try {
     await deleteStoredObject(url);
@@ -134,7 +105,7 @@ const DEVICE_IMAGE_SIDE = 1600;            // dłuższy bok zdjęcia telefonu w 
 const unsupported = (c: Ctx, what: string) =>
   fail(c, 400, "UNSUPPORTED_MEDIA_TYPE", `Unsupported file type. Accepted: ${what}`);
 
-uploadRouter.post("/photo/upload", requireAuth, diskSpace, photoLimit, dailyUploads, async (c) => {
+uploadRouter.post("/photo/upload", requireAuth, photoLimit, dailyUploads, async (c) => {
   const user = c.get("user");
   const r = await receive(c, ["cameraId", "widthPx", "heightPx"]);
   if ("error" in r) return r.error;
@@ -156,16 +127,14 @@ uploadRouter.post("/photo/upload", requireAuth, diskSpace, photoLimit, dailyUplo
     if (!cam[0]) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
 
     // typ pliku z jego zawartości, nie z nagłówka klienta
-    const type = await sniffFile(upload.file.path);
+    const type = await sniffFile(upload.file);
     if (!type) return unsupported(c, "JPEG, PNG, WebP, GIF, HEIC, AVIF");
 
-    // Z EXIF zostają dane aparatu (model, obiektyw, ogniskowa, przysłona, czas, ISO, data);
-    // GPS, numery seryjne i dane właściciela są usuwane.
-    await stripMetadataInPlace(upload.file.path, type.ext, "camera");
-
+    // Zdjęcie jest prywatne, dopóki nie zatwierdzi go moderator. Z EXIF zostają dane aparatu (model, obiektyw, ogniskowa,
+    // przysłona, czas, ISO, data); GPS, numery seryjne i dane właściciela są usuwane.
     const objectKey = `${cameraId}/${randomUUID()}.${type.ext}`;
     const stored = storageUrl(BUCKETS.photos, objectKey);
-    await putFile(BUCKETS.photos, objectKey, upload);
+    await storeStripped(upload.file, r2Key(BUCKETS.photos, objectKey), type.ext, "camera");
 
     const newPhoto = {
       id:               randomUUID(),
@@ -191,7 +160,7 @@ uploadRouter.post("/photo/upload", requireAuth, diskSpace, photoLimit, dailyUplo
       if (isForeignKeyError(err)) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
       throw err;
     }
-    await ensureVariants(BUCKETS.photos, objectKey, "photo");
+    await ensureVariants(stored, "photo");
     // usunięcie w trakcie tworzenia miniatur: miniatury powstały już po skasowaniu plików, sprzątamy je
     const saved = (await db.select({ status: photo.status }).from(photo).where(eq(photo.id, newPhoto.id)))[0];
     if (!saved || saved.status === "deleted") await removeOrphan(stored);
@@ -262,22 +231,26 @@ uploadRouter.get("/photos/mine", requireAuth, async (c) => {
 
 // Obraz do recenzji: maks. 60 MB, w pełnej rozdzielczości (bez ponownego kodowania),
 // z danymi aparatu w EXIF (bez GPS i numerów seryjnych) i miniaturami 480 px oraz 1280 px.
-uploadRouter.post("/review-media/upload", requireAuth, diskSpace, photoLimit, dailyUploads, async (c) => {
+uploadRouter.post("/review-media/upload", requireAuth, photoLimit, dailyUploads, async (c) => {
   const r = await receive(c, []);
   if ("error" in r) return r.error;
   const { upload } = r;
 
   try {
-    const type = await sniffFile(upload.file.path);
+    const type = await sniffFile(upload.file);
     if (!type) return unsupported(c, "JPEG, PNG, WebP, GIF, HEIC, AVIF");
 
-    await stripMetadataInPlace(upload.file.path, type.ext, "camera");
-    const dims = await runImageJob(() => readDimensions(upload.file.path));
-
+    const dims = await readDimensions(upload.file, type.ext);
     const objectKey = `${randomUUID()}.${type.ext}`;
-    await putFile(BUCKETS.reviewMedia, objectKey, upload);
     const stored = storageUrl(BUCKETS.reviewMedia, objectKey);
-    await ensureVariants(BUCKETS.reviewMedia, objectKey, "review");
+    await storeStripped(upload.file, r2Key(BUCKETS.reviewMedia, objectKey), type.ext, "camera");
+    try {
+      await db.insert(reviewUpload).values({ storageUrl: stored, createdAt: new Date() });
+    } catch (err) {
+      await removeOrphan(stored); // bez tego wiersza nikt by pliku nie podpiął ani nie posprzątał
+      throw err;
+    }
+    await ensureVariants(stored, "review");
 
     // plik jest prywatny do czasu opublikowania recenzji; autor dostaje podpisany link do podglądu
     return c.json({
@@ -296,23 +269,23 @@ uploadRouter.post("/review-media/upload", requireAuth, diskSpace, photoLimit, da
 });
 
 // Zdjęcie telefonu do katalogu (moderator): zmniejszane do 1600 px, bez metadanych, z miniaturami 512 i 1024 px.
-// Nie wlicza się do limitu dziennego, który dotyczy zdjęć użytkowników; przed pełnym dyskiem chroni diskSpace.
-uploadRouter.post("/device-image/upload", requireRole("moderator"), diskSpace, photoLimit, async (c) => {
+// Nie wlicza się do limitu dziennego, który dotyczy zdjęć użytkowników. HEIC i AVIF nie: przeglądarki albo Cloudflare Images
+// ich nie obsługują, a to zdjęcie widzą wszyscy.
+uploadRouter.post("/device-image/upload", requireRole("moderator"), photoLimit, async (c) => {
   const r = await receive(c, []);
   if ("error" in r) return r.error;
   const { upload } = r;
 
   try {
-    const type = await sniffFile(upload.file.path);
-    if (!type || type.ext === "heic") return unsupported(c, "JPEG, PNG, WebP, GIF, AVIF");
+    const type = await sniffFile(upload.file);
+    if (!type || type.ext === "heic" || type.ext === "avif") return unsupported(c, "JPEG, PNG, WebP, GIF");
 
-    await stripMetadataInPlace(upload.file.path, type.ext, "orientation");
-    await runImageJob(() => downscaleInPlace(upload.file.path, type.ext, DEVICE_IMAGE_SIDE));
-
+    const dims = await readDimensions(upload.file, type.ext);
     const objectKey = `${randomUUID()}.${type.ext}`;
-    await putFile(BUCKETS.deviceImages, objectKey, upload, "public");
     const stored = storageUrl(BUCKETS.deviceImages, objectKey);
-    await ensureVariants(BUCKETS.deviceImages, objectKey, "device");
+    await storeStripped(upload.file, r2Key(BUCKETS.deviceImages, objectKey), type.ext, "orientation");
+    if (!dims || Math.max(dims.width, dims.height) > DEVICE_IMAGE_SIDE) await downscaleStored(stored, DEVICE_IMAGE_SIDE);
+    await ensureVariants(stored, "device");
 
     return c.json({
       objectKey, storageUrl: stored, url: publicUrl(stored),

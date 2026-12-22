@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { etag } from "hono/etag";
-import { db, naturalKey } from "../db/index.js";
+import { atomically } from "../db/atomically.js";
+import { db } from "../db/index.js";
 import { smartphone, camera, brand, photo, smartphoneBuildModel } from "../db/schema.js";
 import { eq, and, sql, desc, asc, gte, type SQL, inArray } from "drizzle-orm";
 import { requireRole, requireAuth, hasRole } from "../middleware/requireAuth.js";
@@ -15,14 +16,15 @@ import {
   getSmartphoneDetail, getSmartphoneDetails, parseBuildModels, findPhoneIdByBuildModels,
   attachFreeBuildModels, buildModelConflict, insertBuildModels, replaceBuildModels, mergeSmartphones, buildModelKey,
 } from "../services/phones.js";
-import { addBrand, brandIdsNamed, dropBrandIfAbandoned, findBrandId, takeNewBrand } from "../services/brands.js";
-import { catalogueChanged } from "../services/catalogueCache.js";
-import { currentPhoneId } from "../services/phoneRedirects.js";
+import { brandIdsNamed, dropBrandIfAbandoned, findBrandId, newBrand, takeNewBrand } from "../services/brands.js";
+import { giveBackDaily, usageDay } from "../services/dailyUsage.js";
+import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
 import { addView } from "../services/phoneViews.js";
 import { clientIp } from "../lib/clientIp.js";
+import { take } from "../lib/counter.js";
 import { fail } from "../lib/errors.js";
-import { NEW_PHONES_PER_DAY } from "../lib/limits.js";
-import { cleanName, RAW_NAME_MAX } from "../lib/names.js";
+import { COUNTED_ONCE, NEW_PHONES_PER_DAY } from "../lib/limits.js";
+import { cleanName, RAW_NAME_MAX, naturalKey } from "../lib/names.js";
 import { checkAddress, limitUser, logLimitOnce } from "../lib/rateLimit.js";
 import { clampPage } from "../lib/requests.js";
 import type { HonoVariables } from "../types/honoTypes.js";
@@ -31,31 +33,20 @@ import { randomUUID } from "node:crypto";
 const smartphonesRouter = new Hono<{ Variables: HonoVariables }>();
 type Ctx = Context<{ Variables: HonoVariables }>;
 
-// Deduplikacja wyświetleń: ten sam IP może zwiększyć licznik tego samego
-// telefonu najwyżej raz na 30 minut (w pamięci procesu).
-const VIEW_DEDUPE_MS = 30 * 60 * 1000;
-const recentViews = new Map<string, number>();
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, ts] of recentViews) {
-    if (now - ts > VIEW_DEDUPE_MS) recentViews.delete(key);
-  }
-}, 10 * 60 * 1000).unref();
-
 // Katalog nie zawiera danych zależnych od użytkownika, więc odpowiedzi mogą być krótko
 // przechowywane w cache klienta; ETag pozwala odświeżyć je odpowiedzią 304 bez treści.
 // Czasy są krótkie, żeby zmiany moderatora (weryfikacja, nowe aparaty) były szybko widoczne.
 const CATALOGUE_CACHE = "public, max-age=30, stale-while-revalidate=120";
 function publicCache(c: Ctx) { c.header("Cache-Control", CATALOGUE_CACHE); }
 
+const NEW_BRAND = "new brand"; // id telefonów to UUID, więc się z tym nie pomyli
 const DATE_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 
 const parseFail = (c: Ctx, e: ParseError) =>
   fail(c, 400, e.code, e.message, e.field ? { field: e.field } : undefined);
 
 /** Osobny limit na adres dla zapytań z filtrami aparatu (najdroższych); null = wolno. */
-const checkCameraFilters = (c: Ctx, q: CatalogueQuery) => (hasCameraFilters(q) ? checkAddress(c, "cameraFilters") : null);
+const checkCameraFilters = async (c: Ctx, q: CatalogueQuery) => (hasCameraFilters(q) ? checkAddress(c, "cameraFilters") : null);
 
 /**
  * Zakresy filtrów wyszukiwarki z wartości obecnych w katalogu (koła wyboru w aplikacjach):
@@ -89,7 +80,7 @@ smartphonesRouter.get("/compare", etag({ weak: true }), async (c) => {
   if (ids.length > 4) return fail(c, 400, "TOO_MANY_IDS", "You can compare at most 4 phones");
   publicCache(c);
   // scalone telefony pod starym id; dwa telefony scalone w jeden są w odpowiedzi raz
-  return c.json(await getSmartphoneDetails([...new Set(ids.map(currentPhoneId))]));
+  return c.json(await getSmartphoneDetails([...new Set(await currentPhoneIds(ids))]));
 });
 
 /**
@@ -103,7 +94,7 @@ smartphonesRouter.get("/by-model", async (c) => {
   const brandName = cleanName(c.req.query("brand") ?? "");
   if (!model) return fail(c, 400, "MISSING_FIELDS", "model is required", { field: "model" });
 
-  const brandCond: SQL[] = brandName ? [inArray(smartphone.brandId, brandIdsNamed(brandName))] : [];
+  const brandCond: SQL[] = brandName ? [inArray(smartphone.brandId, await brandIdsNamed(brandName))] : [];
   const byCode = await db.select({ id: smartphone.id }).from(smartphoneBuildModel)
     .innerJoin(smartphone, eq(smartphoneBuildModel.smartphoneId, smartphone.id))
     .leftJoin(brand, eq(smartphone.brandId, brand.id))
@@ -146,7 +137,7 @@ smartphonesRouter.get("/by-model", async (c) => {
 smartphonesRouter.get("/", etag({ weak: true }), async (c) => {
   const parsed = parseCatalogueQuery((n) => c.req.query(n), (n) => c.req.queries(n));
   if (!parsed.ok) return parseFail(c, parsed.error);
-  const denied = checkCameraFilters(c, parsed.value);
+  const denied = await checkCameraFilters(c, parsed.value);
   if (denied) return denied;
   publicCache(c);
   return c.json(await searchCatalogue(parsed.value));
@@ -168,7 +159,7 @@ smartphonesRouter.post("/search", async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = parseCatalogueBody(body);
   if (!parsed.ok) return parseFail(c, parsed.error);
-  const denied = checkCameraFilters(c, parsed.value);
+  const denied = await checkCameraFilters(c, parsed.value);
   if (denied) return denied;
   return c.json(await searchCatalogue(parsed.value));
 });
@@ -177,7 +168,7 @@ smartphonesRouter.post("/search", async (c) => {
 // Tylko odczyt: nie zwiększa viewCount (patrz POST /:id/view).
 // Id telefonu scalonego z innym (stare linki, ulubione gościa) zwraca telefon docelowy, z jego nowym id.
 smartphonesRouter.get("/:id", etag({ weak: true }), async (c) => {
-  const detail = await getSmartphoneDetail(currentPhoneId(c.req.param("id") as string));
+  const detail = await getSmartphoneDetail(await currentPhoneId(c.req.param("id") as string));
   if (!detail) return fail(c, 404, "NOT_FOUND", "Not found");
   publicCache(c);
   return c.json(detail);
@@ -200,9 +191,9 @@ function galleryFilter(c: Ctx, smartphoneId: string, statusCond: SQL): { where: 
 }
 
 // Galeria zdjęć: photo nie ma smartphoneId, więc join idzie przez camera.
-// thumbUrl (480 px) i mediumUrl (1280 px) to miniatury WebP; null, gdy ich jeszcze nie ma - wtedy url.
+// thumbUrl (480 px) i mediumUrl (1280 px) to miniatury WebP; null, gdy format ich nie ma - wtedy url.
 smartphonesRouter.get("/:id/photos", async (c) => {
-  const id = currentPhoneId(c.req.param("id") as string);
+  const id = await currentPhoneId(c.req.param("id") as string);
   const { page, limit, offset } = clampPage(c, 20, 50);
   const f = galleryFilter(c, id, eq(photo.status, "verified"));
   if ("error" in f) return f.error;
@@ -251,21 +242,14 @@ smartphonesRouter.get("/:id/photos", async (c) => {
 // Liczy wyświetlenie. Frontend woła to raz, przy wejściu na ekran szczegółów.
 // Do viewCount trafia z opóźnieniem do 5 minut (services/phoneViews.ts).
 smartphonesRouter.post("/:id/view", async (c) => {
-  const id = currentPhoneId(c.req.param("id") as string);
+  const id = await currentPhoneId(c.req.param("id") as string);
 
-  const key = `${clientIp(c) ?? "unknown"}::${id}`;
-  const now = Date.now();
-
-  const last = recentViews.get(key);
-  if (last && now - last < VIEW_DEDUPE_MS) {
-    return c.json({ counted: false });
-  }
-
-  const phone = db.select({ id: smartphone.id }).from(smartphone).where(eq(smartphone.id, id)).all()[0];
+  const phone = (await db.select({ id: smartphone.id }).from(smartphone).where(eq(smartphone.id, id)))[0];
   if (!phone) return fail(c, 404, "NOT_FOUND", "Not found");
+  // ten sam adres zwiększa licznik tego samego telefonu najwyżej raz na 30 minut
+  if (await take(`view ${clientIp(c) ?? "unknown"} ${id}`, COUNTED_ONCE) !== null) return c.json({ counted: false });
 
-  addView(id);
-  recentViews.set(key, now);
+  await addView(id);
   return c.json({ counted: true });
 });
 
@@ -374,58 +358,71 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
     createdAt:   new Date(),
   };
 
-  // Szukanie, limity i zapis w jednej transakcji. Każda odmowa jest przed pierwszym zapisem, więc nic po niej nie zostaje.
-  // Wynik: id istniejącego telefonu, odpowiedź z odmową albo null (dodano newPhone).
-  const found = db.transaction((tx): string | Response | null => {
+  // Szukanie, limity i zapis razem; po odmowie nic nie zostaje.
+  // Wynik: id istniejącego telefonu, odpowiedź z odmową, NEW_BRAND (brakuje marki) albo null (dodano newPhone).
+  let brandCreated = false;
+  const save = (brandAllowed: boolean) => atomically(["catalogue"], async (w): Promise<string | Response | null> => {
+    brandCreated = false;
     // 1. kod modelu z urządzenia już jest w katalogu
-    const byCode = findPhoneIdByBuildModels(buildModels, tx);
+    const byCode = await findPhoneIdByBuildModels(buildModels);
     if (byCode) return byCode;
 
     // 2. marka (null = nowa)
     const brandId = brandIdIn
-      ? tx.select({ id: brand.id }).from(brand).where(eq(brand.id, brandIdIn)).all()[0]?.id ?? null
-      : findBrandId(brandName, tx);
+      ? (await db.select({ id: brand.id }).from(brand).where(eq(brand.id, brandIdIn)))[0]?.id ?? null
+      : await findBrandId(brandName);
     if (brandIdIn && !brandId) return fail(c, 404, "BRAND_NOT_FOUND", "Brand not found");
 
     // 3. duplikat: ta sama marka + ten sam model (bez względu na wielkość liter)
-    const dup = brandId && tx.select({ id: smartphone.id }).from(smartphone).where(and(
+    const dup = brandId && (await db.select({ id: smartphone.id }).from(smartphone).where(and(
       eq(smartphone.brandId, brandId),
       sql`lower(${smartphone.modelName}) = ${modelName.toLowerCase()}`,
-    )).all()[0];
+    )))[0];
     if (dup) return dup.id;
 
     // 4. limity
     if (!isStaff) {
       const since = new Date(Date.now() - 24 * 3600 * 1000);
-      const n = tx.select({ n: sql<number>`count(*)` }).from(smartphone)
-        .where(and(eq(smartphone.addedBy, user.id), gte(smartphone.createdAt, since))).all()[0]?.n ?? 0;
+      const n = (await db.select({ n: sql<number>`count(*)` }).from(smartphone)
+        .where(and(eq(smartphone.addedBy, user.id), gte(smartphone.createdAt, since))))[0]?.n ?? 0;
       if (n >= NEW_PHONES_PER_DAY) {
         logLimitOnce(`phone user:${user.id}`, 24 * 3600);
         return fail(c, 429, "PHONE_LIMIT_REACHED", `You can add at most ${NEW_PHONES_PER_DAY} new phones per day`);
       }
     }
-    // ten sam kod co przy telefonach: aplikacje mają do niego komunikat "spróbuj jutro"
-    if (!brandId && !takeNewBrand(tx, user)) {
-      return fail(c, 429, "PHONE_LIMIT_REACHED", "Too many new brands today. Please try again tomorrow.");
-    }
+    if (!brandId && !brandAllowed) return NEW_BRAND;
 
     // 5. zapis
-    newPhone.brandId = brandId ?? addBrand(tx, brandName, null, user.id)!.id;
-    tx.insert(smartphone).values({ ...newPhone, sortKey: naturalKey(modelName) }).run();
-    insertBuildModels(tx, newPhone.id, buildModels, user.id);
+    const added = brandId ? null : newBrand(brandName, null, user.id);
+    if (added) { brandCreated = true; w.add(db.insert(brand).values(added)); }
+    newPhone.brandId = brandId ?? added!.id;
+    w.add(db.insert(smartphone).values({ ...newPhone, sortKey: naturalKey(modelName) }));
+    insertBuildModels(w, newPhone.id, buildModels, user.id);
     return null;
-  }, { behavior: "immediate" });
+  });
+
+  // Miejsce w limicie nowych marek zajmujemy dopiero, gdy marki naprawdę brakuje, i oddajemy, gdy jednak nie powstała.
+  let found = await save(false);
+  if (found === NEW_BRAND) {
+    const day = usageDay();
+    if (!(await takeNewBrand(user))) {
+      // ten sam kod co przy telefonach: aplikacje mają do niego komunikat "spróbuj jutro"
+      return fail(c, 429, "PHONE_LIMIT_REACHED", "Too many new brands today. Please try again tomorrow.");
+    }
+    found = await save(true);
+    if (!brandCreated && !isStaff) await giveBackDaily(user.id, "brand", day);
+  }
 
   if (found instanceof Response) return found;
-  if (found !== null) {
-    if (attachFreeBuildModels(user, found, buildModels) > 0) catalogueChanged();
+  if (typeof found === "string") {
+    await attachFreeBuildModels(user, found, buildModels);
     const detail = await getSmartphoneDetail(found);
     if (includeDetail) return c.json({ ...detail, existing: true }, 200);
-    const { cameras: _cameras, brandName: _b, brandLogoUrl: _l, ...row } = detail!;
+    if (!detail) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found"); // usunięty przed chwilą
+    const { cameras: _cameras, brandName: _b, brandLogoUrl: _l, ...row } = detail;
     return c.json({ ...row, existing: true }, 200);
   }
 
-  catalogueChanged();
   if (includeDetail) return c.json({ ...(await getSmartphoneDetail(newPhone.id)), existing: false }, 201);
   return c.json({
     ...newPhone,
@@ -440,7 +437,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
 
 /**
  * Scalenie duplikatów (moderator): telefon z treści { sourceId } zostaje włączony do telefonu z adresu.
- * Aparaty ze zdjęciami i filmami, recenzje, ulubione i kody modelu przechodzą do telefonu docelowego,
+ * Aparaty ze zdjęciami, recenzje, ulubione i kody modelu przechodzą do telefonu docelowego,
  * a duplikat jest usuwany (jego id prowadzi odtąd do telefonu docelowego). Zwraca szczegóły telefonu docelowego i liczbę przeniesionych elementów.
  */
 smartphonesRouter.post("/:id/merge", requireRole("moderator"), limitUser("writes"), async (c) => {
@@ -451,11 +448,10 @@ smartphonesRouter.post("/:id/merge", requireRole("moderator"), limitUser("writes
   if (sourceId === targetId) return fail(c, 400, "MERGE_SAME_PHONE", "A phone cannot be merged into itself");
 
   const result = await mergeSmartphones(targetId, sourceId, c.get("user").id);
-  if (result.missing === "target") return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
-  if (result.missing === "source") {
+  if ("missing" in result && result.missing === "target") return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
+  if ("missing" in result) {
     return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Source smartphone not found", { field: "sourceId" });
   }
-  catalogueChanged();
   return c.json({ ok: true, moved: result.moved, smartphone: await getSmartphoneDetail(targetId) });
 });
 
@@ -490,15 +486,14 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
   const imageSource = readImageSource(c, body);
   if (imageSource instanceof Response) return imageSource;
 
-  // odmowy są przed pierwszym zapisem, więc nic po nich nie zostaje
-  const denied = db.transaction((tx): Response | null => {
-    const existing = tx.select({ brandId: smartphone.brandId, imageUrl: smartphone.imageUrl }).from(smartphone)
-      .where(eq(smartphone.id, id)).all()[0];
+  const denied = await atomically(["catalogue"], async (w): Promise<Response | null> => {
+    const existing = (await db.select({ brandId: smartphone.brandId, imageUrl: smartphone.imageUrl }).from(smartphone)
+      .where(eq(smartphone.id, id)))[0];
     if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
-    if (brandId && !tx.select({ id: brand.id }).from(brand).where(eq(brand.id, brandId)).all()[0]) {
+    if (brandId && !(await db.select({ id: brand.id }).from(brand).where(eq(brand.id, brandId)))[0]) {
       return fail(c, 404, "BRAND_NOT_FOUND", "Brand not found");
     }
-    const conflict = buildModels && buildModelConflict(tx, id, buildModels);
+    const conflict = buildModels && await buildModelConflict(id, buildModels);
     if (conflict) {
       return fail(c, 409, "BUILD_MODEL_TAKEN", `Build model ${conflict.buildModel} belongs to another phone`, {
         field: "buildModels", buildModel: conflict.buildModel, smartphoneId: conflict.smartphoneId,
@@ -518,37 +513,34 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
     if (releaseDate !== undefined) updates.releaseDate = releaseDate;
     if (brandId)                   updates.brandId     = brandId;
 
-    tx.update(smartphone).set(updates).where(eq(smartphone.id, id)).run();
-    if (buildModels) replaceBuildModels(tx, id, buildModels, user.id);
-    if (brandId && brandId !== existing.brandId) dropBrandIfAbandoned(tx, existing.brandId);
+    w.add(db.update(smartphone).set(updates).where(eq(smartphone.id, id)));
+    if (buildModels) replaceBuildModels(w, id, buildModels, user.id);
+    if (brandId && brandId !== existing.brandId) dropBrandIfAbandoned(w, existing.brandId);
     return null;
-  }, { behavior: "immediate" });
+  });
   if (denied) return denied;
 
-  catalogueChanged();
   return c.json({ ok: true });
 });
 
 
-// Usunięcie telefonu razem z jego aparatami, zdjęciami i filmami (zdjęcia i filmy blokowały
-// wcześniej usunięcie, bo ich klucz obcy do aparatu ma ON DELETE RESTRICT).
+// Usunięcie telefonu razem z jego aparatami i zdjęciami.
 smartphonesRouter.delete("/:id", requireRole("admin"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
-  // Wszystkie wiersze w jednej transakcji: albo znika całość, albo nic. Pliki dopiero po niej.
-  const files = db.transaction((tx) => {
-    const phone = tx.select({ brandId: smartphone.brandId }).from(smartphone).where(eq(smartphone.id, id)).all()[0];
+  // Wszystkie wiersze jednym zapisem: albo znika całość, albo nic. Pliki dopiero po nim.
+  const files = await atomically(["catalogue", "photos", "reviews"], async (w) => {
+    const phone = (await db.select({ brandId: smartphone.brandId }).from(smartphone).where(eq(smartphone.id, id)))[0];
     if (!phone) return null;
-    const cameraIds = tx.select({ id: camera.id }).from(camera).where(eq(camera.smartphoneId, id)).all().map((r) => r.id);
-    const cameraFiles = deleteCameraRows(tx, cameraIds).files;
+    const cameraIds = (await db.select({ id: camera.id }).from(camera).where(eq(camera.smartphoneId, id))).map((r) => r.id);
+    const cameraFiles = (await deleteCameraRows(w, cameraIds)).files;
     // recenzje porównawcze zostają (z kolejnym telefonem jako głównym); recenzje tylko o tym telefonie
-    // znikają kaskadowo razem z nim, a ich pliki usuwamy z dysku
-    const reviewFiles = detachPhoneFromReviews(tx, id);
-    tx.delete(smartphone).where(eq(smartphone.id, id)).run();
-    dropBrandIfAbandoned(tx, phone.brandId);
+    // znikają kaskadowo razem z nim, a ich pliki usuwamy
+    const reviewFiles = await detachPhoneFromReviews(w, id);
+    w.add(db.delete(smartphone).where(eq(smartphone.id, id)));
+    dropBrandIfAbandoned(w, phone.brandId);
     return [...cameraFiles, ...reviewFiles];
-  }, { behavior: "immediate" });
+  });
   if (!files) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
-  catalogueChanged();
   await deleteFiles(files);
   return c.json({ ok: true });
 });

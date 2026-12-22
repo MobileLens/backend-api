@@ -16,13 +16,13 @@ const submit = (token: string, smartphoneId: string, over: object = {}) =>
 const decide = (id: string, body: object, token = mod.token) =>
   api.request("PATCH", `/api/cameras/${id}/review`, { token, body });
 const publicCameras = async (phoneId: string) => (await api.request("GET", `/api/cameras?smartphone_id=${phoneId}`)).body as any[];
-const notificationsOf = (userId: string) => db.select().from(schema.notification).where(eq(schema.notification.userId, userId)).all()
+const notificationsOf = async (userId: string) => (await db.select().from(schema.notification).where(eq(schema.notification.userId, userId)))
   .map((n) => ({ type: n.type, payload: JSON.parse(n.payload) }));
 const modesOf = (list: any[]) => list.map((m) => `${m.widthPx}x${m.heightPx}@${m.fpsMax}`);
 
 test("a submission is validated and nothing is saved when it is wrong", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   assert.equal((await api.request("POST", "/api/cameras", { body: { smartphoneId: phone.id, ...SPEC } })).status, 401);
   const cases: [object, number, string, string?][] = [
     [{ type: undefined }, 400, "MISSING_FIELDS"],
@@ -42,7 +42,7 @@ test("a submission is validated and nothing is saved when it is wrong", async ()
 
 test("double submission and an identical approved camera are refused, new video modes are not", async () => {
   const u = await api.createUser(), other = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const answers = await Promise.all([submit(u.token, phone.id), submit(u.token, phone.id)]);
   assert.deepEqual(answers.map((r) => r.status).sort(), [201, 409]);
   const created = answers.find((r) => r.status === 201)!.body;
@@ -57,7 +57,7 @@ test("double submission and an identical approved camera are refused, new video 
 
 test("review: only moderators, and only one decision", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const id = (await submit(u.token, phone.id)).body.id;
   assert.deepEqual(await publicCameras(phone.id), []);
   assert.equal((await decide(id, { status: "approved" }, u.token)).status, 403);
@@ -67,19 +67,19 @@ test("review: only moderators, and only one decision", async () => {
   const answers = await Promise.all([decide(id, { status: "approved", aperture: 1.8 }), decide(id, { status: "rejected" })]);
   assert.deepEqual(answers.map((r) => r.status).sort(), [200, 409]);
   assert.equal(answers.find((r) => r.status === 409)!.body.code, "ALREADY_REVIEWED");
-  assert.equal(notificationsOf(u.id).length, 1);
+  assert.equal((await notificationsOf(u.id)).length, 1);
 });
 
 test("reason: checked, stored, sent to the submitter, and hidden from everyone else", async () => {
   const u = await api.createUser(), stranger = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const rejected = (await submit(u.token, phone.id)).body.id;
   for (const reason of ["x".repeat(501), 5, ["a"]]) {
     const r = await decide(rejected, { status: "rejected", reason });
     assert.deepEqual([r.status, r.body.code, r.body.field], [400, "INVALID_FIELD", "reason"]);
   }
   assert.equal((await decide(rejected, { status: "rejected", reason: `  ${"x".repeat(500)}  ` })).status, 200);
-  assert.deepEqual(notificationsOf(u.id), [{
+  assert.deepEqual(await notificationsOf(u.id), [{
     type: "camera_reviewed", payload: { cameraId: rejected, smartphoneId: phone.id, status: "rejected", reason: "x".repeat(500) },
   }]);
   const mine = (await api.request("GET", "/api/cameras/mine", { token: u.token })).body;
@@ -100,24 +100,24 @@ test("reason: checked, stored, sent to the submitter, and hidden from everyone e
 
 test("without a reason the payload has no reason field and null is stored", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const id = (await submit(u.token, phone.id)).body.id;
   await decide(id, { status: "rejected", reason: "   " });
-  assert.deepEqual(Object.keys(notificationsOf(u.id)[0]!.payload), ["cameraId", "smartphoneId", "status"]);
+  assert.deepEqual(Object.keys((await notificationsOf(u.id))[0]!.payload), ["cameraId", "smartphoneId", "status"]);
   assert.equal((await api.request("GET", "/api/cameras/mine", { token: u.token })).body[0].reviewReason, null);
 });
 
 test("a submission merged into an existing lens leaves its reason out of the lens", async () => {
   const owner = await api.createUser(), u = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const lens = (await submit(owner.token, phone.id)).body.id;
   await decide(lens, { status: "approved", reason: "for the owner" });
   const update = (await submit(u.token, phone.id, { aperture: 1.6 })).body.id;
   const r = await decide(update, { status: "approved", reason: "for the second user" });
   assert.equal(r.body.mergedInto, lens);
   assert.equal(r.body.camera.aperture, 1.6);
-  assert.equal(notificationsOf(u.id)[0]!.payload.reason, "for the second user");
-  assert.equal(notificationsOf(u.id)[0]!.payload.cameraId, lens);
+  assert.equal((await notificationsOf(u.id))[0]!.payload.reason, "for the second user");
+  assert.equal((await notificationsOf(u.id))[0]!.payload.cameraId, lens);
   const mine = (await api.request("GET", "/api/cameras/mine", { token: owner.token })).body;
   assert.equal(mine[0].reviewReason, "for the owner");
   assert.deepEqual((await publicCameras(phone.id)).map((c) => c.id), [lens]);
@@ -125,7 +125,7 @@ test("a submission merged into an existing lens leaves its reason out of the len
 
 test("video modes: submitted, replaced as a whole, removed with [], and untouched by other edits", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const id = (await submit(u.token, phone.id, { videoModes: MODES })).body.id;
   await decide(id, { status: "approved" });
   assert.deepEqual(modesOf((await publicCameras(phone.id))[0].videoModes), ["1920x1080@240", "3840x2160@60"]);
@@ -142,7 +142,7 @@ test("video modes: submitted, replaced as a whole, removed with [], and untouche
 
 test("facets, which are kept in memory, follow every change of a camera", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const hasOddMode = async () => JSON.stringify((await api.request("GET", "/api/smartphones/facets")).body).includes("1234");
   assert.equal(await hasOddMode(), false);
   const id = (await submit(u.token, phone.id, { videoModes: [{ widthPx: 1280, heightPx: 720, fpsMax: 1234 }] })).body.id;
@@ -159,7 +159,7 @@ test("facets, which are kept in memory, follow every change of a camera", async 
 
 test("the aggregation job refreshes the facets too", async () => {
   const { runAggregationPipeline } = await import("../src/services/cameraAggregation.js");
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const facets = async () => (await api.request("GET", "/api/smartphones/facets")).text;
   assert.ok(!(await facets()).includes("1111"));
   for (let i = 0; i < 3; i++) {
@@ -173,11 +173,11 @@ test("the aggregation job refreshes the facets too", async () => {
 });
 
 test("pending queue: the old array without parameters, pages with them", async () => {
-  db.update(schema.camera).set({ status: "rejected" }).where(eq(schema.camera.status, "pending")).run();
+  await db.update(schema.camera).set({ status: "rejected" }).where(eq(schema.camera.status, "pending"));
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
+  const phone = await api.createPhone(mod.id);
   const sameTime = new Date(1_700_000_000_000); // ta sama sekunda: o kolejności rozstrzyga id
-  const ids = Array.from({ length: 5 }, () => api.createCamera(phone.id, u.id, { status: "pending", submittedAt: sameTime })).sort();
+  const ids = (await Promise.all(Array.from({ length: 5 }, () => api.createCamera(phone.id, u.id, { status: "pending", submittedAt: sameTime })))).sort();
   assert.equal((await api.request("GET", "/api/cameras/pending", { token: u.token })).status, 403);
 
   const all = await api.request("GET", "/api/cameras/pending", { token: mod.token });
@@ -197,25 +197,25 @@ test("pending queue: the old array without parameters, pages with them", async (
 
 test("deleting a camera removes its photos from the database and the disk", async () => {
   const u = await api.createUser();
-  const phone = api.createPhone(mod.id);
-  const id = api.createCamera(phone.id, u.id);
+  const phone = await api.createPhone(mod.id);
+  const id = await api.createCamera(phone.id, u.id);
   const up = await api.request("POST", "/api/upload/photo/upload", {
     token: u.token, body: api.form(await api.jpeg(), { cameraId: id, widthPx: 64, heightPx: 48 }),
   });
   assert.equal(up.status, 201);
-  assert.ok(api.storedFiles().some((f) => f.includes(up.body.objectKey)));
+  assert.ok((await api.storedFiles()).some((f) => f.includes(up.body.objectKey)));
   assert.equal((await api.request("DELETE", `/api/cameras/${id}`, { token: u.token })).status, 403);
   const r = await api.request("DELETE", `/api/cameras/${id}`, { token: mod.token });
   assert.deepEqual(r.body, { ok: true, deletedPhotos: 1, deletedVideos: 0 });
-  assert.deepEqual(api.storedFiles().filter((f) => f.includes(id)), []);
+  assert.deepEqual((await api.storedFiles()).filter((f) => f.includes(id)), [`trash/photos/${up.body.objectKey}`]);
   assert.equal((await api.request("DELETE", `/api/cameras/${id}`, { token: mod.token })).body.code, "CAMERA_NOT_FOUND");
 });
 
 test("30 submissions a day; refused ones do not count", async () => {
   const u = await api.createUser();
   for (let i = 0; i < 3; i++) assert.equal((await submit(u.token, "missing")).status, 404);
-  for (let i = 0; i < 30; i++) assert.equal((await submit(u.token, api.createPhone(mod.id).id)).status, 201, `submission ${i + 1}`);
-  const phone = api.createPhone(mod.id);
+  for (let i = 0; i < 30; i++) assert.equal((await submit(u.token, (await api.createPhone(mod.id)).id)).status, 201, `submission ${i + 1}`);
+  const phone = await api.createPhone(mod.id);
   const r = await submit(u.token, phone.id);
   assert.deepEqual([r.status, r.body.code], [429, "RATE_LIMITED"]);
   assert.ok(Number(r.headers.get("Retry-After")) > 0);
@@ -224,10 +224,10 @@ test("30 submissions a day; refused ones do not count", async () => {
 
 test("the id of a merged phone still works when listing and submitting cameras", async () => {
   const u = await api.createUser();
-  const target = api.createPhone(mod.id), source = api.createPhone(mod.id);
+  const target = await api.createPhone(mod.id), source = await api.createPhone(mod.id);
   const merged = await api.request("POST", `/api/smartphones/${target.id}/merge`, { token: mod.token, body: { sourceId: source.id } });
   assert.equal(merged.status, 200);
-  const lens = api.createCamera(target.id, u.id);
+  const lens = await api.createCamera(target.id, u.id);
   assert.deepEqual((await publicCameras(source.id)).map((x) => x.id), [lens]);
   const r = await submit(u.token, source.id, { type: "tele", focalLengthMm: 18 });
   assert.equal(r.status, 201);

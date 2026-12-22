@@ -1,36 +1,28 @@
 import { createHash } from "node:crypto";
+import { revisionOf } from "../db/atomically.js";
 
-// Gotowe odpowiedzi katalogu w pamięci. Każda zmiana telefonu, aparatu lub marki musi wywołać catalogueChanged()
-// (po zatwierdzeniu transakcji).
+// Gotowe odpowiedzi katalogu w pamięci jednej instancji Workera. Wpis jest ważny, dopóki nie zmieni się numer wersji
+// katalogu w bazie (db/atomically.ts), więc zmianę zrobioną przez inną instancję widać od razu.
 
-type Entry = { at: number; value: unknown };
+type Entry = { at: number; revision: number; value: unknown };
 
-const FIXED_TTL_MS = 10 * 60 * 1000;  // zabezpieczenie na wypadek zmian w bazie z pominięciem API
-const SEARCH_TTL_MS = 30 * 1000;      // tyle samo co max-age listy; obejmuje też licznik wyświetleń i nowe miniatury
+const FIXED_TTL_MS = 10 * 60 * 1000;
+const SEARCH_TTL_MS = 30 * 1000;      // tyle samo co max-age listy; obejmuje też licznik wyświetleń, który nie zmienia numeru wersji
 const MAX_SEARCHES = 200;
 
 const fixed = new Map<string, Entry>();
 const searches = new Map<string, Entry>();
-let generation = 0;
-
-export function catalogueChanged(): void {
-  generation++;
-  fixed.clear();
-  searches.clear();
-}
 
 async function through<T>(map: Map<string, Entry>, key: string, ttl: number, max: number, load: () => Promise<T>): Promise<T> {
+  // Numer czytamy przed danymi: po zmianie w trakcie liczenia wynik dostanie stary numer i nikt go już nie użyje.
+  const revision = await revisionOf("catalogue");
   const now = Date.now();
   const hit = map.get(key);
-  if (hit && now - hit.at < ttl) return hit.value as T;
-  const startedAt = generation;
+  if (hit && hit.revision === revision && now - hit.at < ttl) return hit.value as T;
   const value = await load();
-  // zmiana w trakcie liczenia: wynik może być już nieaktualny, więc go nie zapamiętujemy
-  if (startedAt === generation) {
-    map.delete(key);
-    if (map.size >= max) map.delete(map.keys().next().value!);
-    map.set(key, { at: now, value });
-  }
+  map.delete(key);
+  if (map.size >= max) map.delete(map.keys().next().value!);
+  map.set(key, { at: now, revision, value });
   return value;
 }
 

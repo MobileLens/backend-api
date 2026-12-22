@@ -6,23 +6,30 @@ const GB = 1024 ** 3;
 
 export type Rule = { max: number; windowMs: number };
 
-/** Na adres IP (IPv6: na sieć /64), licznik w pamięci. */
+/** Na adres IP (IPv6: na sieć /64) i minutę. Liczy je Cloudflare; te wartości czyta cloudflare.config.ts. */
 export const PER_ADDRESS = {
-  api:           { max: 600,  windowMs: MINUTE },  // wszystko pod /api razem (bez podpisanych linków do plików)
-  signedMedia:   { max: 3000, windowMs: MINUTE },  // /api/media/private - panel moderatora wczytuje setki miniatur naraz
-  catalogue:     { max: 300,  windowMs: MINUTE },  // listy, wyszukiwanie i strony telefonów; nie obniżać: arkusz filtrów iOS pobiera cały katalog po 50
-  cameraFilters: { max: 60,   windowMs: MINUTE },  // wyszukiwanie z filtrami aparatu (najdroższe zapytania)
-  counters:      { max: 60,   windowMs: MINUTE },  // liczenie wyświetleń i wizyt
-  signUp:        { max: 20,   windowMs: HOUR },
-} as const satisfies Record<string, Rule>;
+  api:           600,   // wszystko pod /api razem (bez podpisanych linków do plików)
+  signedMedia:   3000,  // /api/media/private - panel moderatora wczytuje setki miniatur naraz
+  catalogue:     300,   // listy, wyszukiwanie i strony telefonów; nie obniżać: arkusz filtrów iOS pobiera cały katalog po 50
+  cameraFilters: 60,    // wyszukiwanie z filtrami aparatu (najdroższe zapytania)
+  counters:      60,    // liczenie wyświetleń i wizyt
+} as const;
+export type AddressLimit = keyof typeof PER_ADDRESS;
 
-/** Na użytkownika, licznik w pamięci. */
+/** Rejestracje z jednego adresu, licznik w D1. */
+export const SIGN_UPS_PER_ADDRESS: Rule = { max: 20, windowMs: HOUR };
+
+/** Na użytkownika i minutę. Liczy je Cloudflare jak wyżej. */
 export const PER_USER = {
-  comments: { max: 5,  windowMs: MINUTE },
-  writes:   { max: 60, windowMs: MINUTE },         // polubienia, zgłoszenia i edycje razem
+  comments: 5,
+  writes:   60, // polubienia, zgłoszenia i edycje razem
   // osobno i wyżej: aplikacja Android usuwa zaznaczone ulubione i cofa to po jednym żądaniu na telefon
-  favorites: { max: 300, windowMs: MINUTE },
-} as const satisfies Record<string, Rule>;
+  favorites: 300,
+} as const;
+export type UserLimit = keyof typeof PER_USER;
+
+/** Wyświetlenie telefonu i wizyta liczą się raz na tyle czasu dla jednego adresu. */
+export const COUNTED_ONCE: Rule = { max: 1, windowMs: 30 * MINUTE };
 
 /** Na użytkownika i dobę (UTC), licznik w bazie (daily_usage), więc wdrożenie go nie zeruje. */
 export const PER_DAY = {
@@ -52,6 +59,3 @@ export const MAILS_PER_ADDRESS: Rule = { max: 3, windowMs: HOUR };
 /** Treść żądania poza /api/upload. */
 export const MAX_BODY_BYTES = 1024 * 1024;
 
-/** Poniżej tylu wolnych bajtów na dysku wysyłanie plików jest wstrzymane (503 UPLOADS_PAUSED). */
-const minFreeDiskGb = Number(process.env["MIN_FREE_DISK_GB"]?.trim() || 5); // puste albo błędne = 5, wyłącza dopiero jawne 0
-export const MIN_FREE_DISK_BYTES = (Number.isFinite(minFreeDiskGb) ? minFreeDiskGb : 5) * GB;

@@ -1,10 +1,12 @@
 import { Hono } from "hono";
+import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { notification, review, smartphoneRedirect } from "../db/schema.js";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { notification, review } from "../db/schema.js";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
 import { clampPage } from "../lib/requests.js";
+import { currentPhoneIds } from "../services/phoneRedirects.js";
 import { phoneSummaries } from "../services/phones.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -21,17 +23,16 @@ const texts = (values: unknown[]) => [...new Set(values.filter((v): v is string 
 
 /** Krótkie opisy telefonów z powiadomień. Id telefonu scalonego z innym prowadzi do tamtego. */
 async function phonesOf(ids: string[]) {
-  const moved = new Map(db.select({ from: smartphoneRedirect.oldId, to: smartphoneRedirect.smartphoneId })
-    .from(smartphoneRedirect).where(inArray(smartphoneRedirect.oldId, ids)).all().map((r) => [r.from, r.to]));
-  const phones = await phoneSummaries(ids.map((id) => moved.get(id) ?? id));
-  return new Map(ids.map((id) => [id, phones.get(moved.get(id) ?? id)]));
+  const current = await currentPhoneIds(ids);
+  const phones = await phoneSummaries(current);
+  return new Map(ids.map((id, i) => [id, phones.get(current[i]!)]));
 }
 
 /** Tytuły recenzji z powiadomień - tylko tych, które odbiorca może zobaczyć (własne i opublikowane). */
-function reviewsOf(ids: string[], userId: string) {
-  return new Map(db.select({ id: review.id, title: review.title }).from(review)
-    .where(and(inArray(review.id, ids), or(eq(review.authorId, userId), eq(review.status, "published"))))
-    .all().map((r) => [r.id, r]));
+async function reviewsOf(ids: string[], userId: string) {
+  return new Map((await db.select({ id: review.id, title: review.title }).from(review)
+    .where(and(inList(review.id, ids), or(eq(review.authorId, userId), eq(review.status, "published")))))
+    .map((r) => [r.id, r]));
 }
 
 /**
@@ -41,7 +42,7 @@ function reviewsOf(ids: string[], userId: string) {
 async function withSubjects(rows: (typeof notification.$inferSelect)[], userId: string) {
   const list = rows.map(present);
   const phones = await phonesOf(texts(list.map((n) => n.payload["smartphoneId"])));
-  const reviews = reviewsOf(texts(list.map((n) => n.payload["reviewId"])), userId);
+  const reviews = await reviewsOf(texts(list.map((n) => n.payload["reviewId"])), userId);
   return list.map((n) => ({
     ...n,
     phone: phones.get(n.payload["smartphoneId"] as string) ?? null,

@@ -1,36 +1,10 @@
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { camera } from "../db/schema.js";
-import { sensorApprox, sensorApproxFields, sensorDiagonalMm } from "../lib/sensorApprox.js";
+import { sensorApprox, sensorDiagonalMm } from "../lib/sensorApprox.js";
 import { sensorDenominatorOf } from "../lib/cameraSpec.js";
 
 type CameraRow = typeof camera.$inferSelect;
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
-/** Przelicza przybliżenie dla jednego aparatu (np. po zmianie danych przez agregację). */
-export function refreshSensorApprox(tx: Tx | typeof db, cameraId: string): void {
-  const r = tx.select().from(camera).where(eq(camera.id, cameraId)).all()[0];
-  if (!r) return;
-  const f = sensorApproxFields(r);
-  if (f.sensorDenominatorApprox !== r.sensorDenominatorApprox || f.sensorFormatApprox !== r.sensorFormatApprox) {
-    tx.update(camera).set(f).where(eq(camera.id, cameraId)).run();
-  }
-}
-
-/** Przy starcie: przybliżenie dla wszystkich aparatów (przelicza tylko te, w których coś się zmieniło). */
-export function backfillSensorApprox(): number {
-  return db.transaction((tx) => {
-    let n = 0;
-    for (const r of tx.select().from(camera).all()) {
-      const f = sensorApproxFields(r);
-      if (f.sensorDenominatorApprox !== r.sensorDenominatorApprox || f.sensorFormatApprox !== r.sensorFormatApprox) {
-        tx.update(camera).set(f).where(eq(camera.id, r.id)).run();
-        n++;
-      }
-    }
-    return n;
-  });
-}
 
 // ── porządki: sensorFormat wyliczony kiedyś przez aplikację zamiast podany przez człowieka ──────────────
 
@@ -88,9 +62,9 @@ export type SensorFormatCandidate = {
 };
 
 /** Zatwierdzone aparaty, których sensorFormat wygląda na wyliczony i nie był sprawdzony przez moderatora. */
-export function sensorFormatCandidates(): SensorFormatCandidate[] {
-  const rows = db.select().from(camera)
-    .where(and(eq(camera.status, "approved"), isNotNull(camera.sensorFormat), isNull(camera.sensorFormatReviewedAt))).all();
+export async function sensorFormatCandidates(): Promise<SensorFormatCandidate[]> {
+  const rows = await db.select().from(camera)
+    .where(and(eq(camera.status, "approved"), isNotNull(camera.sensorFormat), isNull(camera.sensorFormatReviewedAt)));
   const out: SensorFormatCandidate[] = [];
   for (const r of rows) {
     const m = matchedFormula(r);

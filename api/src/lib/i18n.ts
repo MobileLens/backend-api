@@ -78,7 +78,7 @@ const PL: Record<string, string> = {
   INVALID_SMARTPHONES:      "Nieprawidłowa lista telefonów recenzji",
   RATE_LIMITED:             "Zbyt wiele żądań. Spróbuj ponownie później",
   BODY_TOO_LARGE:           "Treść żądania jest zbyt duża (maks. 1 MB)",
-  UPLOADS_PAUSED:           "Wysyłanie plików jest chwilowo wstrzymane. Spróbuj ponownie później",
+  BUSY:                     "Serwer jest zajęty. Spróbuj ponownie za chwilę",
   BRAND_EXISTS:             "Marka o tej nazwie już istnieje",
   BRAND_IN_USE:             "Nie można usunąć marki, która ma telefony",
   ALREADY_REPORTED:         "To już zostało przez Ciebie zgłoszone",

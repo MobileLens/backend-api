@@ -9,7 +9,7 @@ after(() => api.close());
 const signIn = (email: string, ip: string, headers: Record<string, string> = {}, query = "") =>
   api.request("POST", `/api/auth/sign-in/email${query}`, { body: { email, password: "Wrong1234!pass" }, ip, headers });
 
-test("better-auth's 429 has our shape, counts X-Real-IP and ignores X-Forwarded-For", async () => {
+test("better-auth's 429 has our shape, counts CF-Connecting-IP and ignores X-Forwarded-For", async () => {
   for (let i = 0; i < 3; i++) {
     assert.equal((await signIn(`a${i}@example.com`, "203.0.113.5", { "X-Forwarded-For": `198.51.100.${i}` })).status, 401);
   }

@@ -4,11 +4,12 @@ import { cors } from "hono/cors";
 import {
   authRouter, brandsRouter, smartphonesRouter, camerasRouter,
   uploadRouter, reviewsRouter, favoritesRouter, adminRouter, accountRouter,
-  notificationsRouter, statsRouter, mediaRouter, reportsRouter, adminReportsRouter, adminBuildModelsRouter,
+  notificationsRouter, statsRouter, mediaRouter, publicMediaRouter, reportsRouter, adminReportsRouter, adminBuildModelsRouter,
 } from "./routes/index.js";
 import { fail } from "./lib/errors.js";
 import { MAX_BODY_BYTES } from "./lib/limits.js";
 import { addressLimits } from "./lib/rateLimit.js";
+import { BusyError } from "./db/atomically.js";
 import { pingDatabase } from "./db/index.js";
 
 export const app = new Hono();
@@ -57,8 +58,7 @@ const countedBody = bodyLimit({ maxSize: MAX_BODY_BYTES, onError: bodyTooLarge }
 app.use("*", async (c, next) => {
   if (c.req.path.startsWith("/api/upload/")) return next();
   const headers = c.req.raw.headers;
-  // Znana długość: odmowa bez dotykania treści. bodyLimit zaczyna ją czytać, a przerwane czytanie zrywa połączenie,
-  // którym Caddy mógł już wysłać następne żądanie.
+  // Znana długość: odmowa bez dotykania treści.
   if (headers.has("content-length") && !headers.has("transfer-encoding")) {
     return Number(headers.get("content-length")) <= MAX_BODY_BYTES ? next() : bodyTooLarge(c);
   }
@@ -66,9 +66,9 @@ app.use("*", async (c, next) => {
 });
 
 
-app.get("/health", (c) => {
+app.get("/health", async (c) => {
   try {
-    pingDatabase();
+    await pingDatabase();
     return c.json({ status: "ok", ts: new Date().toISOString() });
   } catch (err) {
     console.error("[health] database check failed:", err);
@@ -93,20 +93,21 @@ app.route("/api/notifications", notificationsRouter);
 app.route("/api/stats",       statsRouter);
 app.route("/api/media",       mediaRouter);
 app.route("/api/reports",     reportsRouter);
+app.route("/media",           publicMediaRouter);
 
 
 
 // Adres strony (frontendu). Wejście przeglądarką na domenę API poza /api (np. po linku z maila
 // z callbackURL "/" albo "/account") przekierowuje na tę samą ścieżkę na stronie zamiast 404.
 const FRONTEND_URL = (() => {
-  const raw = (process.env["FRONTEND_URL"] ?? "https://mobilens.me").trim().replace(/\/+$/, "");
+  const raw = (process.env["FRONTEND_URL"] ?? "https://mobilens.tech").trim().replace(/\/+$/, "");
   return /^https?:\/\/[^/]+$/.test(raw) ? raw : null;
 })();
 
 app.notFound((c) => {
   const path = c.req.path;
   const isPage = (c.req.method === "GET" || c.req.method === "HEAD")
-    && !path.startsWith("/api/") && path !== "/api" && path !== "/health" && !path.startsWith("/.well-known/");
+    && !path.startsWith("/api/") && path !== "/api" && path !== "/health" && !path.startsWith("/media/") && !path.startsWith("/.well-known/");
   if (FRONTEND_URL && isPage) {
     const query = new URL(c.req.url).search;
     // ścieżka zawsze zaczyna się od "/", a host jest stały - nie da się przekierować na inną domenę
@@ -116,6 +117,11 @@ app.notFound((c) => {
 });
 
 app.onError((err, c) => {
+  // baza zmieniała się pod żądaniem kilka razy z rzędu (db/atomically.ts); nic nie zostało zapisane
+  if (err instanceof BusyError) {
+    c.header("Retry-After", "1");
+    return fail(c, 503, "BUSY", "The server is busy. Please try again.");
+  }
   console.error("[error]", err);
   return fail(c, 500, "INTERNAL_ERROR", "Internal server error");
 });
