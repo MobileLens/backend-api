@@ -16,7 +16,8 @@
     "lint": "oxlint --type-aware src test scripts",
     "test": "node --import tsx --import ./test/workers-stub.ts --test \"test/**/*.test.ts\"",
     "generate": "drizzle-kit generate",
-    "data": "tsx scripts/migrate.ts"
+    "data": "tsx scripts/migrate.ts",
+    "storage": "tsx scripts/storage.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261217.1",

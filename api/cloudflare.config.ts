@@ -6,8 +6,8 @@ import { PER_ADDRESS, PER_USER, STAFF_MULTIPLIER } from "./src/lib/limits.ts";
 // Sekrety (BETTER_AUTH_SECRET, D1_REST_API_TOKEN) nie są w repozytorium: DEPLOY.md.
 
 /** Z `cf auth whoami` i z odpowiedzi na `cf d1 create`. To nie są sekrety. */
-const ACCOUNT_ID = "";
-const DATABASE_ID = { staging: "", production: "" };
+const ACCOUNT_ID = "ed959b471f82bc5c8fbd5e75737f5ab9";
+const DATABASE_ID = { staging: "b43bcf2d-bdda-4299-adb5-176036388f9a", production: "ea1ac217-0356-47da-9905-abb8dc9ee595" };
 
 /** Baza na tym komputerze; ten sam numer jest w `npm run migrate:local`. */
 const LOCAL_DATABASE_ID = "00000000-0000-4000-8000-000000000000";
@@ -83,9 +83,9 @@ export default defineConfig(({ mode }) => {
         // Tam trafia ktoś, kto otworzy w przeglądarce adres API spoza /api
         FRONTEND_URL: bindings.text(SITE),
         MAIL_FROM: bindings.text("Mobilens <no-reply@mobilens.tech>"),
-        // Potwierdzanie adresu e-mail przy rejestracji. Włącz dopiero, gdy testowy mail naprawdę dojdzie:
-        // bez wysłanego maila nikt nowy się nie zaloguje.
-        EMAIL_VERIFICATION: bindings.text("false"),
+        // Potwierdzanie adresu e-mail przy rejestracji. Wymaga działającej poczty: bez maila nikt nowy się nie zaloguje.
+        // Lokalnie wyłączone, bo maile trafiają tylko do logu.
+        EMAIL_VERIFICATION: bindings.text(live ? "true" : "false"),
         // "false" wyłącza limity na adres IP
         ADDRESS_LIMITS: bindings.text("true"),
         // "true": powiadomienia photo_reviewed i review_comment. Dopiero gdy aplikacje je obsługują.
