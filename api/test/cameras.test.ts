@@ -29,7 +29,7 @@ test("a submission is validated and nothing is saved when it is wrong", async ()
     [{ type: "zoom" }, 400, "INVALID_FIELD", "type"],
     [{ aperture: 0 }, 400, "INVALID_FIELD", "aperture"],
     [{ focalLengthMm: "6.9" }, 400, "INVALID_FIELD", "focalLengthMm"],
-    [{ photoResolutionsMp: [108] }, 400, "INVALID_FIELD", "photoResolutionsMp"],
+    [{ photoResolutionsMp: [200] }, 400, "INVALID_FIELD", "photoResolutionsMp"],
     [{ videoModes: [{ widthPx: 3840, heightPx: 2160, fpsMax: 9000 }] }, 400, "INVALID_FIELD", "videoModes.fpsMax"],
     [{ smartphoneId: "missing" }, 404, "SMARTPHONE_NOT_FOUND"],
   ];

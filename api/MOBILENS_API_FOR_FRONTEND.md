@@ -54,7 +54,7 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
    "sensorFormat":"1/1.28","photoWidthPx":8160,"photoHeightPx":6144,"aspectRatio":"4:3","note":null,
    "videoModes":[{"widthPx":3840,"heightPx":2160,"fpsMax":60,"note":null}]}
   ```
-  Ranges: focal length 0.5–100, aperture 0.5–32, equivalent 1–20 times the physical focal length, pixel pitch 0.1–10, MP 0.1–500. `photoResolutionsMp`: an optional list of photo resolutions (section 17); the old `activeResolutionMp` is still accepted and turned into a list. Variable aperture requires `apertureNarrow > aperture`; optical zoom requires `focalLengthMaxMm > focalLengthMm`. Validation error: `400 INVALID_FIELD` + `field`.
+  Ranges: focal length 0.5–100, aperture 0.5–32, equivalent 1–20 times the physical focal length, pixel pitch 0.1–10, MP 0.1–500. `photoResolutionsMp`: an optional list of photo resolutions (section 17); a value may be larger than `resolutionMp`, because some camera apps upscale, but at most 3 times; the old `activeResolutionMp` is still accepted and turned into a list. Variable aperture requires `apertureNarrow > aperture`; optical zoom requires `focalLengthMaxMm > focalLengthMm`. Validation error: `400 INVALID_FIELD` + `field`.
   Optional fields (may be left out or sent as `null`; `""` = `null`): `sensorFormat`: the sensor size without the inch sign, with a decimal point: `"1/1.28"`, `"1/2.55"`, `"1"`; `photoWidthPx`/`photoHeightPx`: max photo dimensions (integers 1–30000; the longer side always goes to `photoWidthPx`; if you send portrait dimensions, the backend swaps them itself); `aspectRatio`: sensor proportions `"4:3"`, `"3:2"`, `"1:1"`, `"16:9"`; `note`: a moderator's note (≤500 characters), shown as a footnote under the specification; only a moderator sets it (from an ordinary user it is ignored). `PATCH /api/cameras/:id` and `PATCH /api/cameras/:id/review` accept the same fields.
   The response contains `samples` (sample photo coverage for variable aperture/zoom).
 - **Adding a phone to the catalogue (the "My phone" → "Submit to database" screen):** `POST /api/smartphones` (any signed-in user) `{brandName | brandId, modelName, releaseDate?}`. The mobile app only knows text (e.g. `Build.MANUFACTURER`/`Build.MODEL`), so send `brandName`: the brand is matched ignoring letter case and created when missing. Response: `201` a new entry (`verified:false` until a moderator confirms it) or `200` with `existing:true` when this model of this brand already exists (use the returned `id`). Then submit the camera: `POST /api/cameras` with that `id`. Limit: 10 new phones per day (`429 PHONE_LIMIT_REACHED`; no limit for moderators). Errors: `MISSING_FIELDS`, `BRAND_NOT_FOUND` (404), `INVALID_FIELD` (`field`).
@@ -151,7 +151,7 @@ type Camera = {                     // GET /api/cameras?smartphone_id, items in 
   sensorId: string | null; sensor: Sensor | null; // section 21
   photoModes: PhotoMode[];
   resolutionMp: number | null;      // physical number of sensor pixels (MP), e.g. 48, 50, 200
-  photoResolutionsMp: number[];     // photo resolutions in the camera app, descending, e.g. [48, 24, 12]; [] = unknown (section 17)
+  photoResolutionsMp: number[];     // photo resolutions in the camera app, descending, e.g. [48, 24, 12]; [] = unknown; may exceed resolutionMp (section 17)
   activeResolutionMp: number | null; // backward compatibility: max(photoResolutionsMp), or resolutionMp when the list is empty
   afZones: number | null; ois: "none" | "optical" | "sensor_shift" | null; // null = unknown
   variableAperture: boolean; apertureNarrow: number | null; opticalZoom: boolean; focalLengthMaxMm: number | null;
@@ -485,13 +485,14 @@ Examples: pixel 1.0 µm, 48.77 MP, 8064×6048 → `1/1.59`; 13.2×8.8 mm → `1`
 - **New** `photoResolutionsMp: number[]`: the resolutions the camera app actually offers: iPhone 16 main `[48, 24, 12]`, Pixel 8 main `[12.5]`, S24 Ultra main `[200, 50, 12]`. We don't call this "binned": some modes (e.g. 24 MP on the iPhone) are computational, not binning.
 - `pixelPitchUm`: unchanged: the physical pixel size. The backend doesn't save the pixel size after binning.
 - `activeResolutionMp`: stays in responses for old clients, **read-only**: `max(photoResolutionsMp)`, and `resolutionMp` when the list is empty. Existing cameras got the list `[previous activeResolutionMp]` in a migration.
+- **A photo size may be larger than the sensor's** (since 2026-12-23), because some camera apps upscale: the Galaxy S20 FE telephoto has an 8 MP sensor and saves 12 MP photos → `resolutionMp: 8`, `photoResolutionsMp: [12]`. So `activeResolutionMp` / `maxPhotoResolutionMp` can be larger than `resolutionMp` too. `resolutionMp` is always the sensor's: never fill it in from a photo's size, and don't raise it to match the list.
 
 **Writing** (`POST /api/cameras`, `PATCH /api/cameras/:id`, `PATCH /api/cameras/:id/review`):
 - `photoResolutionsMp: [48, 24, 12]`: the full list replaces the previous one; `[]` or `null` = unknown (clears the list). No field in PATCH = no change; in POST = `[]`.
 - The backend sorts descending, removes repeats (`[12, 48, 24, 12]` → `[48, 24, 12]`) and cleans up float32 noise.
-- Validation → `400 INVALID_FIELD`, `field: "photoResolutionsMp"`: not an array, a non-numeric value, a value outside 0.1–500, a value > `resolutionMp × 1.02`, more than 8 different values. It also applies to a PATCH that lowers `resolutionMp` below a value in the list.
+- Validation → `400 INVALID_FIELD`, `field: "photoResolutionsMp"`: not an array, a non-numeric value, a value outside 0.1–500, a value > `resolutionMp × 3` (probably swapped or mistyped; not checked when `resolutionMp` is unknown), more than 8 different values. It also applies to a PATCH that lowers `resolutionMp` below a third of a value in the list, and to approving a submission that is merged into an existing lens.
 - **Transition period:** the old `activeResolutionMp: X` (without `photoResolutionsMp`) → the list `[X]`. When both fields arrive, `photoResolutionsMp` wins. Error in the old field: `field: "activeResolutionMp"`. Eventually `activeResolutionMp` will stop being accepted, so move to the list.
-- Merging submissions (consensus): the list from the earliest submission, without values larger than the consensus `resolutionMp` × 1.02.
+- Merging submissions (consensus): one submission is chosen as a whole, with its own list.
 
 **Reading:** `photoResolutionsMp` is wherever there is a camera: phone details, `/compare`, `GET /api/cameras?smartphone_id`, `/cameras/mine`, `/cameras/pending`, POST/PATCH responses.
 
@@ -501,8 +502,9 @@ Examples: pixel 1.0 µm, 48.77 MP, 8064×6048 → `1/1.59`; 13.2×8.8 mm → `1`
   - the list has ≥ 2 values → "Photos: 48 · 24 · 12 MP";
   - the list has 1 value smaller than `resolutionMp` → "Photos: 12.5 MP only";
   - the list has 1 value equal to `resolutionMp` (within 2%) → nothing or "Photos: 48 MP";
+  - the list has 1 value larger than `resolutionMp` (by more than 2%) → "Photos: 12 MP (upscaled)";
   - empty list → nothing.
-- **The client computes the effective pixel size after binning; the backend doesn't save it.** For each value `v` in the list smaller than `resolutionMp`: `k = resolutionMp / v`; if `k` is within 3% of `n²` for an integer `n ≥ 2`, the pixel size = `pixelPitchUm × n`. Show the largest such size, e.g. "2.4 µm binned (12.5 MP)". When no value fits (e.g. 48 → 24 MP, k = 2, a computational mode), show nothing.
+- **The client computes the effective pixel size after binning; the backend doesn't save it.** For each value `v` in the list smaller than `resolutionMp`: `k = resolutionMp / v`; if `k` is within 3% of `n²` for an integer `n ≥ 2`, the pixel size = `pixelPitchUm × n`. Show the largest such size, e.g. "2.4 µm binned (12.5 MP)". When no value fits (e.g. 48 → 24 MP, k = 2, a computational mode), show nothing. **Never compute a binned pixel size from a value larger than `resolutionMp`**: the photo was upscaled, not binned, and its pixels say nothing about the sensor's.
 
 ```ts
 function binnedPitch(c: Camera): { pitchUm: number; mp: number } | null {
@@ -522,6 +524,7 @@ Examples:
 - iPhone 16 main (48 MP, 1.0 µm, `[48, 24, 12]`): 48/24 = 2 (not a square, a computational mode), 48/12 = 4 = 2² → "2.0 µm binned (12 MP)".
 - Pixel 8 main (50 MP, 1.2 µm, `[12.5]`): 50/12.5 = 4 → "2.4 µm binned (12.5 MP)".
 - S24 Ultra main (200 MP, 0.6 µm, `[200, 50, 12]`): 200/50 = 4 → 1.2 µm; 200/12 = 16.7, 4% away from 16 (> 3%) → skipped; result "1.2 µm binned (50 MP)".
+- Galaxy S20 FE telephoto (8 MP, `[12]`): 12 > 8, upscaled → nothing.
 
 **Filters and facets:** `resolution_min`/`resolution_max` (`GET /api/smartphones`), `resolutionMin`/`resolutionMax` in `POST /api/smartphones/search` and `resolutionMpMin/Max` in `/facets` concern **`resolutionMp` (the sensor)**, not photo resolutions. Pixel 8 (50 MP sensor, 12.5 MP photos) passes `resolution_min=50`.
 
@@ -703,6 +706,9 @@ type Sensor = {
 - `photoModes` replaces the complete list (up to eight; `[]` clears it). Give a pair of pixel dimensions, MP, or both
   within 2%. Optional `binningFactor` is per side (2 means 2×2); at most one `isDefault: true`. The server also returns
   the descending unique `photoResolutionsMp` for older clients. Rich modes take priority over the older lists.
+- A mode may be larger than the sensor, up to 3 × `sensorResolutionMp`, because some camera apps upscale (section 17); above that
+  → `400 INVALID_FIELD`, `field: "photoResolutionsMp"`. Don't compute a binned pixel pitch from such a mode, and leave its
+  `binningFactor` out. It never changes `sensorResolutionMp`, the resolution filters or the estimated sensor size.
 - `sensorModel` identifies the shared sensor (case-insensitive). Moderators can `PATCH /api/cameras/sensors/:id`
   with any native fields except `id` and `model`. This changes shared metadata, never a phone's active area or crop.
 - `GET /api/smartphones`: `sensor_id` or `sensor_model` (exact, case-insensitive); POST search camera filters

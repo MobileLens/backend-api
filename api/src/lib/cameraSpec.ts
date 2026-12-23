@@ -120,7 +120,9 @@ const RANGES = {
 
 export const PHOTO_RES_MAX_COUNT = 8;
 const PHOTO_RES_RANGE = [0.1, 500] as const;
-const PHOTO_RES_TOLERANCE = 1.02; // a photo may have slightly more MP than the declared sensor (rounding)
+// Some camera apps upscale (an 8 MP telephoto saving 12 MP photos). Below 4, so that the MP of a sensor and of its
+// 2x2-binned photos entered the wrong way round (12.5 and 50) are still refused.
+const PHOTO_RES_MAX_UPSCALE = 3;
 
 /** Resolution in answers, for backward compatibility: the largest in the list, or the sensor resolution. */
 export function activeResolutionOf(list: number[], resolutionMp: number | null): number | null {
@@ -132,7 +134,7 @@ export function activeResolutionOf(list: number[], resolutionMp: number | null):
  * `activeResolutionMp` X -> [X]. Neither (or null / []) -> [] = unknown.
  */
 function parsePhotoResolutions(input: Record<string, unknown>, resolutionMp: number | null): { ok: true; value: number[] } | Invalid {
-  const max = resolutionMp === null ? PHOTO_RES_RANGE[1] : resolutionMp * PHOTO_RES_TOLERANCE;
+  const max = resolutionMp === null ? PHOTO_RES_RANGE[1] : tidyNumber(resolutionMp * PHOTO_RES_MAX_UPSCALE);
   const raw = input["photoResolutionsMp"];
   if (raw !== undefined && raw !== null) {
     const F = "photoResolutionsMp";
@@ -144,7 +146,7 @@ function parsePhotoResolutions(input: Record<string, unknown>, resolutionMp: num
       if (n === null || n < PHOTO_RES_RANGE[0] || n > PHOTO_RES_RANGE[1]) {
         return bad(F, `photoResolutionsMp values must be numbers between ${PHOTO_RES_RANGE[0]} and ${PHOTO_RES_RANGE[1]}`);
       }
-      if (n > max) return bad(F, `photoResolutionsMp values cannot exceed resolutionMp (${resolutionMp}) by more than 2%`);
+      if (n > max) return bad(F, `photoResolutionsMp values cannot be more than ${PHOTO_RES_MAX_UPSCALE} times resolutionMp (${resolutionMp})`);
       vals.push(n);
     }
     const list = [...new Set(vals)].sort((a, b) => b - a);
@@ -157,7 +159,7 @@ function parsePhotoResolutions(input: Record<string, unknown>, resolutionMp: num
   if (n === null || n < PHOTO_RES_RANGE[0] || n > PHOTO_RES_RANGE[1]) {
     return bad("activeResolutionMp", `activeResolutionMp must be a number between ${PHOTO_RES_RANGE[0]} and ${PHOTO_RES_RANGE[1]}`);
   }
-  if (n > max) return bad("activeResolutionMp", "activeResolutionMp cannot exceed resolutionMp");
+  if (n > max) return bad("activeResolutionMp", `activeResolutionMp cannot be more than ${PHOTO_RES_MAX_UPSCALE} times resolutionMp (${resolutionMp})`);
   return { ok: true, value: [n] };
 }
 
