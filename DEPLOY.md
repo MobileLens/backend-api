@@ -171,7 +171,7 @@ The values are in `cloudflare.config.ts`, with descriptions. A change takes effe
 | `EMAIL_VERIFICATION` | on in staging and production; turn it off only if e-mail stops working |
 | `NEW_NOTIFICATION_TYPES` | when both apps and the website support `photo_reviewed` and `review_comment` |
 | `REQUIRE_IMAGE_SOURCE` | when the web panel sends the source, author and licence of a phone picture |
-| `AUTO_AGGREGATION` | when camera submissions should be approved by agreement of several people instead of a moderator |
+| `AUTO_AGGREGATION` | on: at least 3 people who agree approve a camera, unless a moderator has submitted, corrected, reviewed or deleted that lens; turn it off if moderators should review every submission |
 
 Cloudflare counts the per-minute limits (`api/src/lib/limits.ts`) separately in each location and approximately. Daily, sign-in and
 e-mail limits are in the database and are exact.
