@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, exists, gte, inArray, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { brand, camera, cameraVideoMode, smartphone, smartphoneBuildModel } from "../db/schema.js";
+import { brand, camera, cameraEquivalence, cameraVideoMode, smartphone, smartphoneBuildModel } from "../db/schema.js";
 import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE, SENSOR_MODEL_MAX } from "../lib/cameraSpec.js";
 import { publicUrl, variantUrl } from "../lib/storage.js";
 import { cachedFixed, cachedSearch } from "./catalogueCache.js";
@@ -292,12 +292,11 @@ export function parseCatalogueBody(body: unknown): Parsed<CatalogueQuery> {
 }
 
 // ── building the query ────────────────────────────────────────────────────────────────────────────
-// Equivalent = value * crop factor. Sensor size: the format's denominator ("1/1.28" -> 1.28);
-// when the camera has no given format, the backend's approximation (lib/sensorApprox.ts).
-const EQ_FOCAL      = sql`(${camera.focalLengthMm} * ${camera.cropFactor})`;
-const EQ_FOCAL_MAX  = sql`(COALESCE(${camera.focalLengthMaxMm}, ${camera.focalLengthMm}) * ${camera.cropFactor})`;
-const EQ_APERTURE   = sql`(${camera.aperture} * ${camera.cropFactor})`;
-const EQ_APERTURE_N = sql`(COALESCE(${camera.apertureNarrow}, ${camera.aperture}) * ${camera.cropFactor})`;
+// Keep exact focal boundaries: (supplied / physical) * physical can miss an inclusive filter.
+const EQ_FOCAL      = cameraEquivalence.focal;
+const EQ_FOCAL_MAX  = sql`COALESCE(${camera.focalLengthMaxMm} * ${cameraEquivalence.multiplier}, ${EQ_FOCAL})`;
+const EQ_APERTURE   = sql`(${camera.aperture} * ${cameraEquivalence.multiplier})`;
+const EQ_APERTURE_N = sql`(COALESCE(${camera.apertureNarrow}, ${camera.aperture}) * ${cameraEquivalence.multiplier})`;
 const SENSOR_DEN    = sql`COALESCE(${camera.sensorDenominator}, ${camera.sensorDenominatorApprox})`;
 
 /**
@@ -377,10 +376,11 @@ function whereOf(q: CatalogueQuery): SQL | undefined {
 
   // each camera filter = a separate EXISTS (the phone must have e.g. both a wide and a tele)
   for (const f of q.cameras) {
-    conds.push(exists(
-      db.select({ one: sql`1` }).from(camera)
-        .where(and(eq(camera.smartphoneId, smartphone.id), sql`${camera.status} = 'approved'`, ...cameraConds(f))),
-    ));
+    const match = db.select({ one: sql`1` }).from(camera);
+    if ([f.eqFocalMin, f.eqFocalMax, f.eqApertureMin, f.eqApertureMax].some((v) => v !== undefined)) {
+      match.innerJoin(cameraEquivalence, eq(cameraEquivalence.cameraId, camera.id));
+    }
+    conds.push(exists(match.where(and(eq(camera.smartphoneId, smartphone.id), sql`${camera.status} = 'approved'`, ...cameraConds(f)))));
   }
   if (q.allBackCamerasVideo) conds.push(allBackCamerasVideoCond(q.allBackCamerasVideo));
   if (q.frontCameraCountMin !== undefined) {
@@ -514,7 +514,8 @@ async function loadFacets(verified?: boolean): Promise<{ types: Record<(typeof C
     sensorDenominatorMax: sql<number | null>`max(${SENSOR_DEN})`,
     resolutionMpMin: sql<number | null>`min(${camera.resolutionMp})`,
     resolutionMpMax: sql<number | null>`max(${camera.resolutionMp})`,
-  }).from(camera).innerJoin(smartphone, eq(camera.smartphoneId, smartphone.id)).where(where).groupBy(camera.type, camera.facing);
+  }).from(camera).innerJoin(cameraEquivalence, eq(cameraEquivalence.cameraId, camera.id))
+    .innerJoin(smartphone, eq(camera.smartphoneId, smartphone.id)).where(where).groupBy(camera.type, camera.facing);
 
   // Modes: longer side (modes are sometimes saved in portrait) and fps
   const modes: ModeRow[] = await db.selectDistinct({

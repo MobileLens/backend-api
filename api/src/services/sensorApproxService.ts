@@ -16,8 +16,8 @@ type CameraRow = typeof camera.$inferSelect;
 const OLD_FORMULAS: { name: string; denominator: (r: CameraRow) => number | null }[] = [
   { name: "backend-approx (18/16 mm per inch)", denominator: (r) => sensorApprox(r)?.denominator ?? null },
   { name: "cropFactor / 2.7", denominator: (r) => (r.cropFactor ? r.cropFactor / 2.7 : null) },
-  { name: "16 mm per inch (pixels x pitch)", denominator: (r) => perInch(sensorDiagonalMm({ ...r, cropFactor: null }), 16) },
-  { name: "18 mm per inch (pixels x pitch)", denominator: (r) => perInch(sensorDiagonalMm({ ...r, cropFactor: null }), 18) },
+  { name: "16 mm per inch (pixels x pitch)", denominator: (r) => perInch(sensorDiagonalMm(r), 16) },
+  { name: "18 mm per inch (pixels x pitch)", denominator: (r) => perInch(sensorDiagonalMm(r), 18) },
   { name: "16 mm per inch (43.27 / crop)", denominator: (r) => perInch(r.cropFactor ? 43.27 / r.cropFactor : null, 16) },
   { name: "18 mm per inch (43.27 / crop)", denominator: (r) => perInch(r.cropFactor ? 43.27 / r.cropFactor : null, 18) },
 ];

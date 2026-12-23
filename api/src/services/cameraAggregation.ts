@@ -1,6 +1,7 @@
 import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
-import { camera } from "../db/schema.js";
+import { camera, EQUIVALENT_SOURCES } from "../db/schema.js";
+import { selectCameras, type CameraRead } from "./cameraDetails.js";
 import { and, asc, eq } from "drizzle-orm";
 import { inList } from "../db/helpers.js";
 import { approvedSameLens, sameFocalLength } from "./cameraTwins.js";
@@ -10,11 +11,11 @@ const OUTLIER_THRESHOLD = 0.20;
 const MIN_AGREEMENT = 0.66;
 
 type CameraRow = typeof camera.$inferSelect;
-type NumericKey = "focalLengthMm" | "aperture" | "cropFactor" | "pixelPitchUm" | "resolutionMp";
+type NumericKey = "focalLengthMm" | "aperture" | "equivalenceMultiplier" | "pixelPitchUm" | "resolutionMp";
 type DiscreteKey = "afZones" | "ois";
 
 const NUMERIC_KEYS: NumericKey[] = [
-  "focalLengthMm", "aperture", "cropFactor",
+  "focalLengthMm", "aperture", "equivalenceMultiplier",
   "pixelPitchUm", "resolutionMp",
 ];
 const DISCRETE_KEYS: DiscreteKey[] = ["afZones", "ois"];
@@ -40,8 +41,8 @@ function mode<T extends string | number>(all: (T | null)[]): T | null {
   return best;
 }
 
-type Complete = CameraRow & Record<NumericKey, number>;
-const complete = (row: CameraRow): row is Complete => NUMERIC_KEYS.every((k) => row[k] !== null);
+type Complete = CameraRead & Record<NumericKey, number>;
+const complete = (row: CameraRead): row is Complete => NUMERIC_KEYS.every((k) => row[k] !== null);
 
 function findOutliers(rows: Complete[]): Set<string> {
   const outlierIds = new Set<string>();
@@ -76,7 +77,7 @@ async function aggregateGroup(group: CameraRow[]) {
   if (group.length < MIN_SUBMISSIONS) return;
   await atomically(["catalogue"], async (w) => {
     // A retry must not vote using a row that has since been corrected or reviewed.
-    const rows = await db.select().from(camera).where(and(eq(camera.status, "pending"), inList(camera.id, group.map((r) => r.id))))
+    const rows = await selectCameras().where(and(eq(camera.status, "pending"), inList(camera.id, group.map((r) => r.id))))
       .orderBy(asc(camera.submittedAt), asc(camera.id));
     if (rows.length < MIN_SUBMISSIONS || !rows.every((r) => sameGroup(group[0]!, r))) return;
     if (!rows.every(complete)) return; // leave incomplete sensor data for a moderator
@@ -88,7 +89,9 @@ async function aggregateGroup(group: CameraRow[]) {
     // pitch and resolution that don't belong together, or invalidate the lens's zoom endpoints.
     const targets = NUMERIC_KEYS.map((key) => ({ key, value: median(clean.map((r) => r[key])) }));
     const distance = (r: Complete) => targets.reduce((n, { key, value }) => n + Math.abs(r[key] - value) / value, 0);
-    const winner = clean.sort((a, b) => distance(a) - distance(b))[0]!;
+    const priority = (r: Complete) => r.equivalentFocalLengthSource === null ? -1 : EQUIVALENT_SOURCES.indexOf(r.equivalentFocalLengthSource);
+    const winner = clean.sort((a, b) => priority(b) - priority(a) || distance(a) - distance(b))[0]!;
+    if (rows.some((r) => priority(r) > priority(winner))) return; // conflicting stronger source: manual review
     if (await approvedSameLens(winner)) return; // only moderators can change an existing lens
     const review = { reviewedAt: new Date(), reviewedBy: null };
     w.add(

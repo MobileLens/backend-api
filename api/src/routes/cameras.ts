@@ -10,7 +10,7 @@ import { notify } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
 import { normalizeCameraFields, validateVideoModes, sampleCoverage, sampleCoverageMany } from "../lib/cameraSpec.js";
-import { cameraDetails, cameraInput, linkSensor, replacePhotoModes, sensorEdit, type PhotoMode } from "../services/cameraDetails.js";
+import { cameraDetails, cameraInput, linkSensor, replacePhotoModes, selectCameras, sensorEdit, type CameraRead, type PhotoMode } from "../services/cameraDetails.js";
 import { phoneSummaries, videoModesOf } from "../services/phones.js";
 import { deleteCamerasWithMedia } from "../services/cameraDeletion.js";
 import { approvedTwin, approvedSameLens, bringsNewData, mergeSubmissionIntoLens, replaceVideoModes, sameFocalLength } from "../services/cameraTwins.js";
@@ -23,7 +23,8 @@ import { randomUUID } from "node:crypto";
 const camerasRouter = new Hono<{ Variables: HonoVariables }>();
 
 const SPEC_KEYS = [
-  "type", "facing", "focalLengthMm", "aperture", "cropFactorReported", "pixelPitchUm", "resolutionMp",
+  "type", "facing", "focalLengthMm", "aperture", "pixelPitchUm", "resolutionMp",
+  "equivalentFocalLengthMm", "equivalentFocalLengthSource",
   "sensorWidthMm", "sensorHeightMm", "photoModes",
   "activeResolutionMp", "photoResolutionsMp", "afZones", "ois", "variableAperture", "apertureNarrow", "opticalZoom", "focalLengthMaxMm",
   "sensorFormat", "sensorModel", "photoWidthPx", "photoHeightPx", "aspectRatio", "note",
@@ -50,7 +51,7 @@ camerasRouter.patch("/sensors/:id", requireRole("moderator"), limitUser("writes"
 });
 
 /** List of submissions with sample coverage, video modes and a short phone description, fetched in bulk. */
-async function decorateList(rows: (typeof camera.$inferSelect)[]) {
+async function decorateList(rows: CameraRead[]) {
   const samples = await sampleCoverageMany(rows);
   const phones = await phoneSummaries(rows.map((r) => r.smartphoneId));
   const modes = await videoModesOf(rows.map((r) => r.id));
@@ -76,7 +77,7 @@ function parseVideoModesPatch(body: Record<string, unknown>):
 
 /** The camera after the change, with video modes (the PATCH answer). */
 async function cameraWithModes(id: string) {
-  const row = (await db.select().from(camera).where(eq(camera.id, id)))[0];
+  const row = (await selectCameras().where(eq(camera.id, id)))[0];
   if (!row) return null;
   return { ...(await cameraDetails([row]))[0]!, videoModes: (await videoModesOf([id])).get(id) ?? [] };
 }
@@ -85,7 +86,7 @@ camerasRouter.get("/", async (c) => {
   const smartphoneId = c.req.query("smartphone_id");
   if (!smartphoneId) return fail(c, 400, "SMARTPHONE_ID_REQUIRED", "smartphone_id is required");
 
-  const rows = await db.select().from(camera)
+  const rows = await selectCameras()
     .where(and(eq(camera.smartphoneId, await currentPhoneId(smartphoneId)), eq(camera.status, "approved")));
 
   const modes = await videoModesOf(rows.map((r) => r.id));
@@ -96,7 +97,7 @@ camerasRouter.get("/", async (c) => {
 // The signed-in user's submissions with their review status (BPMN 2.4).
 camerasRouter.get("/mine", requireAuth, async (c) => {
   const user = c.get("user");
-  const rows = await db.select().from(camera)
+  const rows = await selectCameras()
     .where(eq(camera.submitterId, user.id)).orderBy(desc(camera.submittedAt), desc(camera.id));
   return c.json(await decorateList(rows));
 });
@@ -134,7 +135,7 @@ camerasRouter.post("/:id/sensor-format-review", requireRole("moderator"), limitU
 // Without parameters the whole queue as an array; with ?page= or ?limit= a page {data, page, limit, total}.
 camerasRouter.get("/pending", requireRole("moderator"), async (c) => {
   const pending = eq(camera.status, "pending");
-  const query = db.select().from(camera).where(pending).orderBy(asc(camera.submittedAt), asc(camera.id));
+  const query = selectCameras().where(pending).orderBy(asc(camera.submittedAt), asc(camera.id));
   if (!wantsPage(c)) return c.json(await decorateList(await query));
 
   const p = parsePage(c);
@@ -156,7 +157,7 @@ camerasRouter.post("/", requireAuth, limitDaily("camera"), async (c) => {
   }
 
   // Data validation (BPMN 2.4: "Data validation"): an invalid submission does not reach the database.
-  const spec = cameraInput(specChanges(body));
+  const spec = cameraInput(specChanges(body), undefined, hasRole(user.role, "moderator") ? "moderator" : "submitter");
   if (!spec.ok) return fail(c, 400, "INVALID_FIELD", spec.message, { field: spec.field });
   // Only a moderator sets the note under the specification; from an ordinary user it is ignored.
   if (!hasRole(user.role, "moderator")) spec.data.note = null;
@@ -243,7 +244,7 @@ camerasRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), async
   const denied = await atomically(["catalogue"], async (w) => {
     const existing = (await db.select().from(camera).where(eq(camera.id, id)))[0];
     if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
-    const spec = cameraInput(changes, existing);
+    const spec = cameraInput(changes, existing, "moderator");
     if (!spec.ok) return fail(c, 400, "INVALID_FIELD", spec.message, { field: spec.field });
     if (!modes.ok) return fail(c, 400, "INVALID_FIELD", modes.message, { field: modes.field });
     const sensorId = await linkSensor(w, spec.data.sensorModel);
@@ -289,7 +290,7 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes")
     let photoModes: PhotoMode[] | null = null;
     if (status === "approved") {
       const changes = specChanges(body);
-      const spec = cameraInput(changes, existing);
+      const spec = cameraInput(changes, existing, "moderator");
       if (!spec.ok) return fail(c, 400, "INVALID_FIELD", spec.message, { field: spec.field });
       Object.assign(updates, spec.data);
       if ("sensorFormat" in changes) updates.sensorFormatReviewedAt = new Date();

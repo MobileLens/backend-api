@@ -92,7 +92,7 @@ deployment. The previous version of the code can be brought back in the dashboar
 
 1. Before allowing incomplete measurements, make sure clients can display unknown crop, pixel pitch and MP as `null`
    (frontend API, section 21). Existing numeric values are not recalculated. Take a D1 backup or record a Time Travel bookmark.
-2. Apply all three migrations in order before deploying the Worker. `0014` links sensor models, keeps legacy crop values and
+2. Apply all three migrations in order before deploying the Worker. `0014` links sensor models and
    copies MP lists without guessing dimensions. `0015` snapshots existing submissions and approved specifications.
    `0016` enforces uniqueness (including rotated video modes) and adds the approved-only `camera_catalogue` view.
 3. Verify `PRAGMA foreign_key_check` returns no rows and compare `SELECT count(*) FROM camera_catalogue` with
@@ -103,6 +103,16 @@ The `camera` table still supplies IDs for pending sample uploads and older Worke
 before the camera update in the same D1 batch so each `camera_revision` contains the final modes. When a submission is
 merged, `camera_submission.camera_id` follows the surviving lens while the original spec and submitter stay unchanged.
 Old Workers do not maintain the new metadata; avoid editing cameras during a rollback.
+
+### Lens equivalents (0018)
+
+Record a D1 Time Travel bookmark, pause camera edits and apply `0018_lens_equivalence` before deploying the
+matching Worker. The migration adds the lens equivalent and its source without backfilling any camera data.
+Older Workers can read the schema but do not resolve the new equivalents. Keep edits paused during rollback as well.
+
+On staging, repeat the foreign-key and catalogue count checks above. Verify that a 6.86 mm lens with a
+24 mm EXIF equivalent still returns 24 mm after adding 9.6 × 7.2 mm active dimensions, including in an exact
+24 mm search. Enable [new mobile submissions](api/IOS_LENS_EQUIVALENCE.md) only after the Worker is live.
 
 ## First administrator
 

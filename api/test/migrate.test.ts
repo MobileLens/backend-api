@@ -82,7 +82,7 @@ test("the VPS database becomes a Cloudflare one, and its data arrives unchanged"
   ready.close();
 });
 
-test("legacy cameras keep their crop and restore their original submission and all revisions once", () => {
+test("restore the original submission and all revisions without deriving lens data from old multipliers", () => {
   const source = oldDatabase(`
     UPDATE camera SET status='approved', sensor_model='Sony IMX989', photo_resolutions_mp='[50,12]';
     INSERT INTO camera_video_mode (id,camera_id,width_px,height_px,fps_max)
@@ -93,7 +93,9 @@ test("legacy cameras keep their crop and restore their original submission and a
   const ready = new DatabaseSync(path);
   const target = emptyTarget();
   try {
-    assert.deepEqual(Object.values(ready.prepare("SELECT crop_factor, crop_factor_reported, crop_factor_source FROM camera").get()!), [3.5, 3.5, "legacy"]);
+    assert.deepEqual(Object.values(ready.prepare("SELECT equivalent_focal_length_mm, equivalent_focal_length_source FROM camera").get()!), [null, null]);
+    assert.equal(ready.prepare("SELECT effective_source FROM camera_equivalence").get()!["effective_source"], "sensor_estimate");
+    assert.throws(() => ready.exec("UPDATE camera SET equivalent_focal_length_mm=24, equivalent_focal_length_source='legacy'"), /CHECK constraint/);
     assert.equal(ready.prepare("SELECT count(*) AS n FROM camera_video_mode").get()!["n"], 1);
     assert.equal(ready.prepare("SELECT count(*) AS n FROM camera_photo_mode").get()!["n"], 2);
     ready.exec("UPDATE camera SET aperture=2");

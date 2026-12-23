@@ -1,7 +1,7 @@
 import { and, eq, ne } from "drizzle-orm";
 import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { photo } from "../db/schema.js";
+import { EQUIVALENT_SOURCES, photo } from "../db/schema.js";
 import { tidyNumber } from "./numbers.js";
 import { FULL_FRAME_DIAGONAL_MM, sensorApproxFields, sensorDiagonalMm } from "./sensorApprox.js";
 
@@ -13,10 +13,12 @@ export type CameraSpec = {
   type: (typeof CAMERA_TYPES)[number];
   facing: (typeof FACINGS)[number];
   focalLengthMm: number;
+  equivalentFocalLengthMm: number | null;
+  equivalentFocalLengthSource: (typeof EQUIVALENT_SOURCES)[number] | null;
   aperture: number;
-  cropFactor: number | null;
-  cropFactorReported: number | null;
-  cropFactorSource: "calculated" | "reported" | "estimated" | "legacy" | "unknown";
+  cropFactor: null;
+  cropFactorReported: null;
+  cropFactorSource: "unknown";
   sensorWidthMm: number | null;
   sensorHeightMm: number | null;
   pixelPitchUm: number | null;
@@ -60,11 +62,9 @@ export function normalizeCameraFields(input: Record<string, unknown>): Record<st
       delete fields[alias];
     }
   }
-  // Only the server writes the effective crop and provenance. Keep the stored values intact on PATCH.
-  if (!Object.hasOwn(fields, "cropFactorReported") && Object.hasOwn(fields, "cropFactor")) {
-    fields["cropFactorReported"] = fields["cropFactor"];
-  }
+  // Response aliases are not evidence for a lens equivalent.
   delete fields["cropFactor"];
+  delete fields["cropFactorReported"];
   delete fields["cropFactorSource"];
   return fields;
 }
@@ -270,33 +270,28 @@ export function validateCameraSpec(raw: Record<string, unknown>): { ok: true; da
   if ((sensorWidthMm === null) !== (sensorHeightMm === null)) {
     return bad(sensorWidthMm === null ? "sensorWidthMm" : "sensorHeightMm", "Provide both active sensor dimensions or neither");
   }
-  const cropFactorReported = num(input["cropFactorReported"]);
-  if (input["cropFactorReported"] != null && (cropFactorReported === null || cropFactorReported < 1 || cropFactorReported > 20)) {
-    const field = Object.hasOwn(raw, "cropFactorReported") ? "cropFactorReported" : "cropFactor";
-    return bad(field, `${field} must be a number between 1 and 20 or null`);
+  // Store the lens measurement, never a derived sensor crop. The D1 view resolves fallbacks on read.
+  const focal = out["focalLengthMm"]!;
+  const equivalentFocalLengthMm = input["equivalentFocalLengthMm"] ?? null;
+  const source = input["equivalentFocalLengthSource"] ?? null;
+  if (equivalentFocalLengthMm !== null && (typeof equivalentFocalLengthMm !== "number" || !Number.isFinite(equivalentFocalLengthMm) ||
+    equivalentFocalLengthMm < focal || equivalentFocalLengthMm > 20 * focal)) {
+    return bad("equivalentFocalLengthMm", "The equivalent must be between 1 and 20 times the physical focal length");
+  }
+  if ((equivalentFocalLengthMm === null) !== (source === null) ||
+    (source !== null && !(EQUIVALENT_SOURCES as readonly unknown[]).includes(source))) {
+    return bad("equivalentFocalLengthSource", "Supply the equivalent and its source together");
   }
 
-  // A cropped/binned photo does not describe the native sensor area.
   const sensor = {
     sensorWidthMm, sensorHeightMm, aspectRatio: ar.value,
     pixelPitchUm, resolutionMp,
   };
-  let cropFactor: number | null;
-  let cropFactorSource: CameraSpec["cropFactorSource"];
-  if (sensorWidthMm === null && cropFactorReported === null && (pixelPitchUm === null || resolutionMp === null)) {
-    cropFactor = null;
-    cropFactorSource = "unknown";
-  } else if (sensorWidthMm !== null || cropFactorReported === null) {
+  if (sensorWidthMm !== null || (equivalentFocalLengthMm === null && pixelPitchUm !== null && resolutionMp !== null)) {
     const diagonal = sensorDiagonalMm(sensor);
-    if (diagonal === null) return bad("cropFactor", "Cannot determine sensor diagonal");
-    cropFactor = FULL_FRAME_DIAGONAL_MM / diagonal;
-    cropFactorSource = sensorWidthMm !== null ? "calculated" : "estimated";
-    if (!(cropFactor >= 1 && cropFactor <= 20)) return bad("cropFactor", "Derived cropFactor must be between 1 and 20");
-  } else {
-    cropFactor = cropFactorReported;
-    // Only a merged, unchanged migrated row carries both stored crop values and a legacy source.
-    cropFactorSource = raw["cropFactorSource"] === "legacy" && raw["cropFactorReported"] === raw["cropFactor"]
-      ? "legacy" : "reported";
+    if (!diagonal || diagonal > FULL_FRAME_DIAGONAL_MM || diagonal < FULL_FRAME_DIAGONAL_MM / 20) {
+      return bad("sensorWidthMm", "Sensor dimensions are outside the supported range");
+    }
   }
 
   // Sensor model (e.g. "Sony IMX989", "Samsung ISOCELL HP2"): any text, whitespace collapsed.
@@ -318,9 +313,11 @@ export function validateCameraSpec(raw: Record<string, unknown>): { ok: true; da
       facing: facing as CameraSpec["facing"],
       focalLengthMm: out["focalLengthMm"]!,
       aperture: out["aperture"]!,
-      cropFactor,
-      cropFactorReported,
-      cropFactorSource,
+      equivalentFocalLengthMm,
+      equivalentFocalLengthSource: source as CameraSpec["equivalentFocalLengthSource"],
+      cropFactor: null,
+      cropFactorReported: null,
+      cropFactorSource: "unknown",
       sensorWidthMm,
       sensorHeightMm,
       pixelPitchUm,
@@ -337,7 +334,7 @@ export function validateCameraSpec(raw: Record<string, unknown>): { ok: true; da
       sensorModel,
       sensorDenominator: sensorDenominatorOf(sf.value),
       // the approximation always comes from the camera data (also when sensorFormat is given, as a hint)
-      ...sensorApproxFields({ ...sensor, cropFactor, photoWidthPx, photoHeightPx }),
+      ...sensorApproxFields({ ...sensor, photoWidthPx, photoHeightPx }),
       photoWidthPx,
       photoHeightPx,
       aspectRatio: ar.value,

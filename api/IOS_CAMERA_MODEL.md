@@ -1,5 +1,7 @@
 # Mobilens iOS: migrating camera data
 
+[Notatka dla iOS: ekwiwalent obiektywu bez wymiarów matrycy](IOS_LENS_EQUIVALENCE.md)
+
 For the iOS app using Swift, AVFoundation and Image I/O. The [API contract](MOBILENS_API_FOR_FRONTEND.md#21-camera-geometry-and-modes)
 defines the wire fields. Use your existing API client and Bearer token. Production is `https://api.mobilens.tech`;
 do not connect the app directly to Cloudflare D1 or R2.
@@ -35,7 +37,11 @@ struct CameraDTO: Decodable {
     let focalLengthMm, aperture: Double
     let focalLengthMaxMm, apertureNarrow: Double?
     let pixelPitchUm, resolutionMp, activeResolutionMp: Double?
-    let sensorWidthMm, sensorHeightMm, cropFactor, cropFactorReported: Double?
+    let sensorWidthMm, sensorHeightMm, cropFactor: Double?
+    let equivalentFocalLengthMm, equivalentFocalLengthMaxMm, equivalenceMultiplier: Double?
+    let equivalentAperture, equivalentApertureNarrow: Double?
+    let equivalentFocalLengthSource: String?
+    let equivalenceIsApproximate: Bool?
     let cropFactorSource, sensorId, sensorModel, sensorFormat, sensorFormatApprox: String?
     let sensor: SensorDTO?
     let photoModes: [PhotoModeDTO]?
@@ -48,13 +54,17 @@ struct CameraDTO: Decodable {
         return photoResolutionsMp ?? activeResolutionMp.map { [$0] } ?? []
     }
 
-    var equivalentMinMm: Double? { cropFactor.map { focalLengthMm * $0 } }
+    var equivalentMinMm: Double? {
+        equivalentFocalLengthMm ?? cropFactor.map { focalLengthMm * $0 }
+    }
+    var showApproximation: Bool {
+        equivalenceIsApproximate ?? (cropFactorSource == "calculated" || cropFactorSource == "estimated")
+    }
 }
 ```
 
-- Keep `cropFactorSource` forward-compatible. A missing source with a saved crop is legacy, not a new measurement.
-  `calculated` uses active millimetres; `reported` uses the supplied multiplier; `estimated` uses native pitch, MP
-  and aspect; `unknown` has no usable multiplier. Never substitute `1` for an unknown crop.
+- Use `equivalentFocalLengthSource` for provenance. Only `sensor_dimensions` and `sensor_estimate` are
+  approximations. Keep the old crop keys for older responses only. Never substitute `1` for an unknown multiplier.
 - If using SwiftData/Core Data, migrate stored measurements to optional values and add the new fields or refresh the
   cached DTOs. Preserve offline drafts. Don't copy a cached effective crop into `cropFactorReported`.
 - Distinguish missing `photoModes` from `[]`. The latter means no known modes, even when `activeResolutionMp`
@@ -70,7 +80,7 @@ struct CameraDTO: Decodable {
    If either required value is unavailable, ask for it or save a draft. Never insert a 35 mm equivalent instead.
 3. AVFoundation does not generally provide verified active sensor dimensions in millimetres or native pixel pitch.
    Omit both dimensions unless independently known for this lens. Do not reverse-engineer them from a field of view,
-   a 48 MP label, a 12 MP photo, or the ratio of two EXIF focal lengths. A camera with unknown crop is valid.
+   a 48 MP label, a 12 MP photo, or the ratio of two EXIF focal lengths. A lens equivalent needs no sensor measurements.
 4. On iOS 16+, `device.activeFormat.supportedMaxPhotoDimensions` gives candidate output dimensions for that format.
    Include only still sizes your capture pipeline actually offers for this lens. The selected `maxPhotoDimensions`
    is a ceiling, not a complete list. On older systems use confirmed output sizes or omit `photoModes`.
@@ -79,7 +89,7 @@ struct CameraDTO: Decodable {
 ### Example: a fixed lens with one known output size
 
 `POST /api/cameras` (JSON). Replace the example phone ID with the catalogue ID. The example intentionally omits
-sensor measurements and a crop report. Expect `201`, a pending camera `id`, `cropFactor: null`, `cropFactorSource: "unknown"`
+sensor measurements. Expect `201`, a pending camera `id`, a 24 mm equivalent, equivalent f/6.23 without `≈`
 and a mode of about 12.19 MP. This is an example, not a device specification.
 
 ```json
@@ -87,7 +97,9 @@ and a mode of about 12.19 MP. This is an example, not a device specification.
   "smartphoneId": "example-phone",
   "type": "wide",
   "facing": "back",
-  "focalLengthMinMm": 6.9,
+  "focalLengthMinMm": 6.86,
+  "equivalentFocalLengthMm": 24,
+  "equivalentFocalLengthSource": "exif",
   "apertureMinFNumber": 1.78,
   "photoModes": [{ "widthPx": 4032, "heightPx": 3024 }]
 }
@@ -101,6 +113,11 @@ The server assigns `sensorId`. A shared `sensor.widthMm` is not the active `sens
 
 Use the original `AVCapturePhoto` file data or original image data from the picker. A `UIImage` round trip may
 drop the metadata. Extract the fields before removing metadata from the upload. Absence is normal.
+
+For the **lens**, prefer a documented base equivalent (`manufacturer`). Otherwise use the two positive EXIF
+focal lengths from the same verified physical lens at its base setting, in a 4:3 capture without digital zoom
+or extra cropping (`exif`). Aspect ratio or a virtual device's 1× label alone is not proof. If unsure, omit
+the equivalent and source. The following helper returns **photo upload** fields, not a camera payload.
 
 ```swift
 import Foundation
@@ -136,13 +153,13 @@ optional EXIF text fields before the `file` part in the multipart body. Keep exi
 Use `String(Double)` for wire values, not a localized formatter. Do not upload a calculated fallback as EXIF.
 
 For the gallery, decode `exifFocalLength35mm: Double?`. Display it directly when present. Otherwise estimate
-`exifFocalLength × camera.cropFactor × exifDigitalZoom` only if all three are known and the correct camera is linked.
+`exifFocalLength × camera.equivalenceMultiplier × exifDigitalZoom` only if all three are known and the correct camera is linked.
 Show `—` otherwise. Never apply crop or zoom to the already-equivalent EXIF value.
 
 ## 4. Update screens and mutations
 
-- **Camera card and comparison:** show physical mm and aperture separately. Multiply the physical endpoints by the
-  effective crop for equivalent ranges. Mark estimates `≈`. Equivalent aperture is a depth-of-field comparison, not
+- **Camera card and comparison:** show physical mm and aperture separately. Read the equivalent endpoints from
+  the API. Mark estimates `≈` using `showApproximation`. Equivalent aperture is a depth-of-field comparison, not
   the exposure f-number. Use `sensorFormat` first, otherwise `≈` plus `sensorFormatApprox`, otherwise `—`.
 - **Search:** use `URLComponents` and `URLQueryItem` for `sensor_id` or `sensor_model` on `GET /api/smartphones`.
   In `POST /api/smartphones/search`, put `sensorId` or `sensorModel` inside the relevant `cameras` item.
@@ -158,8 +175,8 @@ Show `—` otherwise. Never apply crop or zoom to the already-equivalent EXIF va
 ## 5. Acceptance checks
 
 - Decode an old cached camera without new fields, then the example above. Neither should fail or show `0 MP` as a sensor fact.
-- Add verified `sensorWidthMm: 9.6`, `sensorHeightMm: 7.2` and `cropFactorReported: 4.7` to a fresh fixture.
-  Expect `calculated`, effective crop ≈3.606 and the report still 4.7. Clear both dimensions; the report becomes effective.
+- Add `sensorWidthMm: 9.6`, `sensorHeightMm: 7.2` to the example: expect `exif` and **24 mm**.
+  Clear `equivalentFocalLengthMm` with an explicit `null`: expect `sensor_dimensions` and multiplier ≈3.606.
 - Test a HEIC with EXIF equivalent 48 mm and zoom 2: show **48 mm**, not 96. Test a stripped image with no EXIF.
 - Confirm a virtual camera does not generate an extra lens; an aperture-only edit preserves existing rich modes.
 - Verify a request with one dimension missing on creation shows the server's `400 INVALID_FIELD` beside the field.

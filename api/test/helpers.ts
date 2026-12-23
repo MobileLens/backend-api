@@ -130,7 +130,7 @@ export async function startApi(env: Record<string, string> = {}) {
     const id = randomUUID();
     await db.insert(schema.camera).values({
       id, smartphoneId, submitterId, status: "approved", type: "wide", facing: "back",
-      focalLengthMm: 6.9, aperture: 1.7, cropFactor: 3.5, pixelPitchUm: 1.2, resolutionMp: 50, activeResolutionMp: 50, ...over,
+      focalLengthMm: 6.9, aperture: 1.7, cropFactorSource: "unknown", pixelPitchUm: 1.2, resolutionMp: 50, activeResolutionMp: 50, ...over,
     });
     return id;
   }

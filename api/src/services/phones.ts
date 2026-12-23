@@ -8,7 +8,7 @@ import {
 import { publicUrl, variantUrl } from "../lib/storage.js";
 import { dropBrandIfAbandoned } from "./brands.js";
 import { deleteFiles } from "./cameraDeletion.js";
-import { cameraDetails } from "./cameraDetails.js";
+import { cameraDetails, selectCameras } from "./cameraDetails.js";
 import { giveBackDaily, takeDaily, usageDay } from "./dailyUsage.js";
 import { redirectPhone } from "./phoneRedirects.js";
 import { abandonedPicture } from "./pictures.js";
@@ -137,7 +137,7 @@ export async function getSmartphoneDetails(ids: string[]) {
       .from(smartphone)
       .leftJoin(brand, eq(smartphone.brandId, brand.id))
       .where(inList(smartphone.id, unique)),
-    db.select().from(camera)
+    selectCameras()
       .where(and(inList(camera.smartphoneId, unique), eq(camera.status, "approved")))
       .orderBy(asc(camera.submittedAt), asc(camera.id)),
     buildModelsOf(unique),

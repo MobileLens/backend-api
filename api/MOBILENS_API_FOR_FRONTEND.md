@@ -35,13 +35,12 @@ Mobile implementation guides: [iOS (Swift)](IOS_CAMERA_MODEL.md) · [Android (Ko
 - `GET /api/cameras?smartphone_id=<id>` (required; approved cameras)
 - `GET /api/reviews?smartphone_id=<id>` (published), `GET /api/reviews/:id`, `GET /api/reviews/:id/comments`
 
-## 3a. Equivalent values (35 mm) are computed by the FRONTEND
+## 3a. Equivalent values (35 mm)
 
-Check `cropFactor` for `null` first (unknown → no equivalent); see section 21 for provenance.
-For lens specifications, convert on the client from the camera's fields. For individual photos, prefer `exifFocalLength35mm` when available.
-- equivalent focal length = `focalLengthMm * cropFactor`
-- equivalent aperture = `aperture * cropFactor` (e.g. f/1.68 at crop 3.74 → f/6.3)
-- with variable aperture / zoom, also compute them for `apertureNarrow` and `focalLengthMaxMm`
+Use the camera's `equivalentFocalLengthMm` and `equivalentAperture`, plus `equivalentFocalLengthMaxMm`
+and `equivalentApertureNarrow` for optical zoom / variable aperture. Show `≈` only when `equivalenceIsApproximate`
+is true; show `—` for missing values. For individual photos prefer `exifFocalLength35mm`. See section 21 for provenance.
+
 The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_max` in `GET /api/smartphones`.
 
 ## 4. Signed-in user
@@ -55,7 +54,7 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
    "sensorFormat":"1/1.28","photoWidthPx":8160,"photoHeightPx":6144,"aspectRatio":"4:3","note":null,
    "videoModes":[{"widthPx":3840,"heightPx":2160,"fpsMax":60,"note":null}]}
   ```
-  Ranges: focal length 0.5–100, aperture 0.5–32, crop 1–20, pixel pitch 0.1–10, MP 0.1–500. `photoResolutionsMp`: an optional list of photo resolutions (section 17); the old `activeResolutionMp` is still accepted and turned into a list. Variable aperture requires `apertureNarrow > aperture`; optical zoom requires `focalLengthMaxMm > focalLengthMm`. Validation error: `400 INVALID_FIELD` + `field`.
+  Ranges: focal length 0.5–100, aperture 0.5–32, equivalent 1–20 times the physical focal length, pixel pitch 0.1–10, MP 0.1–500. `photoResolutionsMp`: an optional list of photo resolutions (section 17); the old `activeResolutionMp` is still accepted and turned into a list. Variable aperture requires `apertureNarrow > aperture`; optical zoom requires `focalLengthMaxMm > focalLengthMm`. Validation error: `400 INVALID_FIELD` + `field`.
   Optional fields (may be left out or sent as `null`; `""` = `null`): `sensorFormat`: the sensor size without the inch sign, with a decimal point: `"1/1.28"`, `"1/2.55"`, `"1"`; `photoWidthPx`/`photoHeightPx`: max photo dimensions (integers 1–30000; the longer side always goes to `photoWidthPx`; if you send portrait dimensions, the backend swaps them itself); `aspectRatio`: sensor proportions `"4:3"`, `"3:2"`, `"1:1"`, `"16:9"`; `note`: a moderator's note (≤500 characters), shown as a footnote under the specification; only a moderator sets it (from an ordinary user it is ignored). `PATCH /api/cameras/:id` and `PATCH /api/cameras/:id/review` accept the same fields.
   The response contains `samples` (sample photo coverage for variable aperture/zoom).
 - **Adding a phone to the catalogue (the "My phone" → "Submit to database" screen):** `POST /api/smartphones` (any signed-in user) `{brandName | brandId, modelName, releaseDate?}`. The mobile app only knows text (e.g. `Build.MANUFACTURER`/`Build.MODEL`), so send `brandName`: the brand is matched ignoring letter case and created when missing. Response: `201` a new entry (`verified:false` until a moderator confirms it) or `200` with `existing:true` when this model of this brand already exists (use the returned `id`). Then submit the camera: `POST /api/cameras` with that `id`. Limit: 10 new phones per day (`429 PHONE_LIMIT_REACHED`; no limit for moderators). Errors: `MISSING_FIELDS`, `BRAND_NOT_FOUND` (404), `INVALID_FIELD` (`field`).
@@ -121,7 +120,7 @@ type PhoneListItem = {              // GET /api/smartphones -> Paged<PhoneListIt
 type FacetRange = {                 // one camera type in GET /api/smartphones/facets
   count: number;                    // number of approved rear cameras of this type; 0 -> other fields null, fpsValues []
   eqFocalMin: number | null; eqFocalMax: number | null;       // equivalent focal length (mm); max includes optical zoom
-  eqApertureMin: number | null; eqApertureMax: number | null; // equivalent aperture (f * crop); max includes variable aperture
+  eqApertureMin: number | null; eqApertureMax: number | null; // f-number × equivalenceMultiplier; max includes variable aperture
   sensorDenominatorMin: number | null; sensorDenominatorMax: number | null; // "1/1.28" -> 1.28 (without sensorFormat: sensorDenominatorApprox)
   resolutionMpMin: number | null; resolutionMpMax: number | null; // from resolutionMp (the sensor), not from photos
   fpsValues: number[];              // unique fpsMax of video modes, ascending
@@ -142,9 +141,13 @@ type Camera = {                     // GET /api/cameras?smartphone_id, items in 
   status: "pending" | "approved" | "rejected"; submittedAt: string; reviewedAt: string | null;
   type: "wide" | "ultrawide" | "tele" | "macro" | "other"; facing: "back" | "front" | "other";
   focalLengthMm: number; aperture: number; cropFactor: number | null; pixelPitchUm: number | null;
+  equivalentFocalLengthMm: number | null; equivalentFocalLengthMaxMm: number | null;
+  equivalentFocalLengthSource: "moderator" | "manufacturer" | "exif" | "sensor_dimensions" | "sensor_estimate" | "unknown";
+  equivalentAperture: number | null; equivalentApertureNarrow: number | null;
+  equivalenceMultiplier: number | null; equivalenceIsApproximate: boolean;
   sensorWidthMm: number | null; sensorHeightMm: number | null; // physical active area
   cropFactorReported: number | null;
-  cropFactorSource: "calculated" | "reported" | "estimated" | "legacy" | "unknown";
+  cropFactorSource: "reported" | "estimated" | "unknown";
   sensorId: string | null; sensor: Sensor | null; // section 21
   photoModes: PhotoMode[];
   resolutionMp: number | null;      // physical number of sensor pixels (MP), e.g. 48, 50, 200
@@ -186,7 +189,7 @@ type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<
   exifIso: number | null;           // ISO (integer)
   exifShutterSpeed: number | null;  // exposure time in seconds, e.g. 0.00136799 = 1/731 s
   exifDigitalZoom: number | null;   // digital zoom of the saved frame relative to the camera's field of view: 1 = no zoom, 2 = 2x crop, null = unknown
-                                    // fallback only if all known: exifFocalLength * camera.cropFactor * exifDigitalZoom
+                                    // fallback only if all known: exifFocalLength * camera.equivalenceMultiplier * exifDigitalZoom
 };   // response: { data, page, limit, total }
 
 // ── reviews ──
@@ -422,7 +425,7 @@ The server sends the e-mails (sender `Mobilens <no-reply@mobilens.tech>`), text 
 - `sort=brand` (brand, then model) and natural sorting of names (`S8, S9, S20`, `Pixel 9, 10`) in the list, `/search` and `/api/brands`.
 - Search: `videoMinWidth`/`videoMinFps` in `cameras[]`, `allBackCamerasVideo`, `frontCameraCountMin`; `GET /api/smartphones/facets` with `videoMaxFpsByWidth` (thresholds 854/1280/1920/3840/7680) and `front`.
 - Cameras: `sensorModel`, `videoModes` editable by a moderator (PATCH), `fpsMax` limit 2000, `ois`/`afZones` may be `null`.
-- Photos in the gallery and `/upload/photos/mine`: `exifFocalLength`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (1–100 or `null`; the frame's 35 mm equivalent = focal length × crop × zoom).
+- Photos in the gallery and `/upload/photos/mine`: `exifFocalLength`, `exifFocalLength35mm`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (1–100 or `null`). See section 21 for the frame's equivalent.
 - Numbers without float32 noise (6 significant digits; 2.4000000953 → 2.4).
 - Opening the API's domain in a browser outside `/api` (e.g. `https://api.mobilens.tech/account`) → `302` to `https://mobilens.tech/account`.
 
@@ -448,14 +451,13 @@ The `≈` sign only with an approximation. Optionally a tooltip "Approximated fr
 1. Sensor diagonal:
    - first, if provided, `hypot(sensorWidthMm, sensorHeightMm)` in mm;
    - with `pixelPitchUm` and `resolutionMp`: pixels = `photoWidthPx × photoHeightPx` if their product differs from `resolutionMp × 10⁶` by ≤ 5%; otherwise (e.g. a binned 12.5 MP photo from a 50 MP sensor) width = `√(MP·10⁶·r)`, height = width / r, where r = the photo's proportions → `aspectRatio` → 4:3. Diagonal [mm] = `hypot(width, height) × pixelPitchUm / 1000`;
-   - otherwise with `cropFactor`: diagonal = `43.27 / cropFactor`;
-   - otherwise: `null`.
+   - otherwise: `null`. A lens equivalent is not a sensor measurement.
 2. Denominator = `(diagonal < 8 mm ? 18 : 16) / diagonal`, rounded to 0.01.
 3. Format: denominator ≥ 1.05 → `"1/" + denominator` (no unnecessary zeros, `"1/3.6"`); otherwise inches = 1/denominator with 1 decimal place (`"1"`, `"1.4"`).
 
-Examples: crop 6.13 → `1/2.55`; crop 8.65 → `1/3.6`; pixel 1.0 µm, 8064×6048 → `1/1.59`; 13.2×8.8 mm → `1`.
+Examples: pixel 1.0 µm, 48.77 MP, 8064×6048 → `1/1.59`; 13.2×8.8 mm → `1`.
 
-**Filters and facets:** `SENSOR_DEN = sensorDenominator ?? sensorDenominatorApprox` in `sensor_den_min/max` (`GET /api/smartphones`), `sensorDenominatorMin/Max` in `POST /api/smartphones/search` and in `GET /api/smartphones/facets`. A given value always wins. Change from the old `cropFactor/2.7`: e.g. crop 6.13 is now ≈2.55 (was 2.27), so it no longer passes `sensorDenominatorMax: 2.3`.
+**Filters and facets:** `SENSOR_DEN = sensorDenominator ?? sensorDenominatorApprox` in `sensor_den_min/max` (`GET /api/smartphones`), `sensorDenominatorMin/Max` in `POST /api/smartphones/search` and in `GET /api/smartphones/facets`. A given value always wins.
 
 **Clean-up (moderator)**: nothing is cleared automatically:
 - `GET /api/cameras/sensor-format-review` → `{data: Candidate[], total}`: approved cameras whose `sensorFormat` matches one of the old formulas (a value that looks computed) and which a moderator hasn't checked yet.
@@ -655,15 +657,31 @@ Old fields and response shapes work as before, apart from the removed video endp
 
 ## 21. Camera geometry and modes
 
-On camera POST/PATCH and approval, send **both** active dimensions in millimetres or neither. Clear both with `null`.
-Do not substitute a photo's cropped dimensions or an optical-format label. `cropFactor` in responses is the effective
-35 mm multiplier. The server selects its `cropFactorSource`:
+**Lens input:** keep `focalLengthMm` physical. On `POST /api/cameras`, optionally send `equivalentFocalLengthMm`
+and `equivalentFocalLengthSource` together (`manufacturer` or `exif`). The equivalent must be 1–20 times
+the physical focal length. Use a verified base view of the same physical lens, at the short end for optical zoom.
+Do not copy arbitrary gallery EXIF. See the [iOS note](IOS_LENS_EQUIVALENCE.md).
 
-- `calculated`: `hypot(36,24) / hypot(sensorWidthMm,sensorHeightMm)`. A submitted `cropFactorReported` is kept separately.
-- `reported`: no dimensions; use the provided `cropFactorReported` (old input `cropFactor` is an alias).
-- `legacy`: existing multiplier preserved without reinterpreting past data.
-- `estimated`: neither supplied; estimate from native pitch, sensor MP and sensor aspect (default 4:3), never from a photo mode.
-- `unknown`: insufficient information. Allow `null` for crop, native pitch, sensor MP and maximum output MP in DTOs.
+**Moderation:** an explicit equivalent without a source on moderator PATCH/approval defaults to `moderator`.
+Omit both fields to preserve the existing value, or send `equivalentFocalLengthMm: null` to clear it.
+When merging submissions the priority is `moderator` > `manufacturer` > `exif`. Send millimetres, not a ratio.
+The API ignores `cropFactor` and `cropFactorReported` on writes.
+
+**Read:** the API returns effective values. A supplied equivalent always wins. `equivalenceMultiplier` is
+`equivalentFocalLengthMm / focalLengthMm`; `equivalentAperture` is `aperture × equivalenceMultiplier`.
+For example, physical 6.86 mm, f/1.78, EXIF 24 mm → 24 mm, f/6.23 without `≈`. Round only for display.
+The multiplier also applies to the optional far and narrow endpoints. Never submit computed response fields.
+
+**Sensor:** send both active dimensions in mm or neither; clear both with `null`. A cropped photo or optical-format
+label is not a measurement. Only when no lens equivalent is available does the API estimate it, in this order:
+
+- `sensor_dimensions`: `hypot(36,24) / hypot(sensorWidthMm,sensorHeightMm)` as multiplier.
+- `sensor_estimate`: native pitch, sensor MP and sensor aspect (default 4:3), never a photo mode.
+- `unknown`: no multiplier or equivalents (`null`). Allow nullable pitch, sensor MP and maximum output MP too.
+
+Only the first two fallbacks set `equivalenceIsApproximate: true`. Compatibility `cropFactor` is the effective
+multiplier, not sensor geometry. `cropFactorSource` is `estimated` for either fallback, `reported` for supplied
+data, `unknown` if missing. Older servers could return `calculated`.
 
 Use the following explicit aliases in new clients. Old names are still returned and accepted. Explicit names take precedence:
 `sensorResolutionMp` (`resolutionMp`), `nativePixelPitchUm` (`pixelPitchUm`), `maxPhotoResolutionMp` (`activeResolutionMp`),
@@ -690,5 +708,5 @@ type Sensor = {
 - `GET /api/smartphones`: `sensor_id` or `sensor_model` (exact, case-insensitive); POST search camera filters
   `sensorId` and `sensorModel`. Equivalent focal ranges match any overlap with the lens's optical range.
 - Photo uploads and moderator metadata accept `exifFocalLength35mm`, separate from physical `exifFocalLength`.
-  It is already equivalent: do not multiply it by crop or digital zoom. If absent, only estimate the frame's
-  equivalent when physical focal length, effective crop and digital zoom are all known.
+  This is a frame value, never automatically promoted to a lens specification. Do not multiply it again.
+  If absent, estimate only when `exifFocalLength`, `equivalenceMultiplier` and `exifDigitalZoom` are all known.

@@ -16,31 +16,33 @@ type Phone = { id: string; brandId: string; modelName: string };
 const update = (p: Phone, set: Partial<typeof smartphone.$inferInsert>) => api.db.update(smartphone).set(set).where(eq(smartphone.id, p.id));
 const addPhone = (brandName: string, modelName: string, verified = true): Promise<Phone> => api.createPhone(mod.id, { brandName, modelName, verified });
 async function addCamera(p: Phone, over: Partial<typeof camera.$inferInsert>, modes: [number, number, number][] = []): Promise<string> {
-  const id = await api.createCamera(p.id, mod.id, over);
+  const id = await api.createCamera(p.id, mod.id, {
+    equivalentFocalLengthSource: over.equivalentFocalLengthMm == null ? null : "manufacturer", ...over,
+  });
   for (const [widthPx, heightPx, fpsMax] of modes) await api.db.insert(cameraVideoMode).values({ id: randomUUID(), cameraId: id, widthPx, heightPx, fpsMax });
   return id;
 }
 
-// ── data: three phones for the filters (equivalent = value * cropFactor) ──────────────────────────
+// ── data: three phones for the filters ──────────────────────────
 const F1 = await addPhone("Filtry", "F1");
 await update(F1, { releaseDate: "2023-05-10" });
-await addCamera(F1, { type: "wide", focalLengthMm: 6, cropFactor: 4, aperture: 1.5, resolutionMp: 50, ois: "optical", sensorDenominator: 1.28 }, [[3840, 2160, 60], [1920, 1080, 240]]);
-await addCamera(F1, { type: "ultrawide", focalLengthMm: 2, cropFactor: 6.5, aperture: 2.2, resolutionMp: 12, ois: "none", sensorDenominator: 2.5 }, [[2160, 3840, 30]]); // a mode saved in portrait
-await addCamera(F1, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 }, [[1920, 1080, 60]]);
+await addCamera(F1, { type: "wide", focalLengthMm: 6, equivalentFocalLengthMm: 24, aperture: 1.5, resolutionMp: 50, ois: "optical", sensorDenominator: 1.28 }, [[3840, 2160, 60], [1920, 1080, 240]]);
+await addCamera(F1, { type: "ultrawide", focalLengthMm: 2, equivalentFocalLengthMm: 13, aperture: 2.2, resolutionMp: 12, ois: "none", sensorDenominator: 2.5 }, [[2160, 3840, 30]]); // a mode saved in portrait
+await addCamera(F1, { type: "wide", facing: "front", focalLengthMm: 3, equivalentFocalLengthMm: 24, aperture: 2, resolutionMp: 12, sensorDenominator: 3 }, [[1920, 1080, 60]]);
 await api.db.insert(smartphoneBuildModel).values({ buildModelKey: "sm-f1x", buildModel: "SM-F1X", smartphoneId: F1.id });
 
 const F2 = await addPhone("Filtry", "F2");
 await update(F2, { releaseDate: "2025-01" });
 await api.db.insert(api.schema.sensor).values({ id: "IMX858", model: "Sony IMX858" });
-const f2wide = await addCamera(F2, { type: "wide", focalLengthMm: 5, cropFactor: 5, aperture: 1.8, variableAperture: true, apertureNarrow: 4, resolutionMp: 200, ois: "sensor_shift", sensorDenominatorApprox: 1.5 }, [[7680, 4320, 30], [1920, 1080, 60]]);
-await addCamera(F2, { type: "tele", focalLengthMm: 15, cropFactor: 5, aperture: 2.8, opticalZoom: true, focalLengthMaxMm: 25, resolutionMp: 48, ois: "optical", sensorDenominator: 2, sensorId: "IMX858", sensorModel: "Sony IMX858" }, [[3840, 2160, 120]]);
-await addCamera(F2, { type: "macro", focalLengthMm: 3, cropFactor: 7, aperture: 2.4, resolutionMp: 5, sensorDenominator: 4, sensorModel: "Macro 5" });
-await addCamera(F2, { type: "wide", facing: "front", focalLengthMm: 3, cropFactor: 7, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
-await addCamera(F2, { type: "ultrawide", facing: "front", focalLengthMm: 2, cropFactor: 8, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
+const f2wide = await addCamera(F2, { type: "wide", focalLengthMm: 5, equivalentFocalLengthMm: 25, aperture: 1.8, variableAperture: true, apertureNarrow: 4, resolutionMp: 200, ois: "sensor_shift", sensorDenominatorApprox: 1.5 }, [[7680, 4320, 30], [1920, 1080, 60]]);
+await addCamera(F2, { type: "tele", focalLengthMm: 15, equivalentFocalLengthMm: 75, aperture: 2.8, opticalZoom: true, focalLengthMaxMm: 25, resolutionMp: 48, ois: "optical", sensorDenominator: 2, sensorId: "IMX858", sensorModel: "Sony IMX858" }, [[3840, 2160, 120]]);
+await addCamera(F2, { type: "macro", focalLengthMm: 3, equivalentFocalLengthMm: 21, aperture: 2.4, resolutionMp: 5, sensorDenominator: 4, sensorModel: "Macro 5" });
+await addCamera(F2, { type: "wide", facing: "front", focalLengthMm: 3, equivalentFocalLengthMm: 21, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
+await addCamera(F2, { type: "ultrawide", facing: "front", focalLengthMm: 2, equivalentFocalLengthMm: 16, aperture: 2, resolutionMp: 12, sensorDenominator: 3 });
 
 const F3 = await addPhone("Filtry", "F3", false);
-await addCamera(F3, { type: "wide", focalLengthMm: 6, cropFactor: 4.5, aperture: 1.9, resolutionMp: 12, sensorDenominator: 1.7 });
-await addCamera(F3, { type: "tele", status: "pending", focalLengthMm: 15, cropFactor: 5, resolutionMp: 48, sensorId: "IMX858", sensorModel: "Sony IMX858" }, [[7680, 4320, 960]]); // not approved: counts nowhere
+await addCamera(F3, { type: "wide", focalLengthMm: 6, equivalentFocalLengthMm: 27, aperture: 1.9, resolutionMp: 12, sensorDenominator: 1.7 });
+await addCamera(F3, { type: "tele", status: "pending", focalLengthMm: 15, equivalentFocalLengthMm: 75, resolutionMp: 48, sensorId: "IMX858", sensorModel: "Sony IMX858" }, [[7680, 4320, 960]]); // not approved: counts nowhere
 
 // ── data for the order, inserted in a different order than expected ───────────────────────────────
 const NATURAL = ["9", "12", "Galaxy S8", "galaxy s9", "Galaxy S20", "Galaxy S20 Ultra", "iPhone 15", "Pixel 9", "PIXEL 10", "realme GT", "Zenfone 10", "Łoś 2", "łoś 10", "Żuk 1"];
@@ -266,7 +268,7 @@ test("a search using every filter at its limit works (D1 allows 100 parameters)"
   const p = await addPhone("Everything", "Phone One");
   await update(p, { releaseDate: "2024-05-10" });
   await addCamera(p, {
-    type: "wide", focalLengthMm: 6, focalLengthMaxMm: 12, opticalZoom: true, cropFactor: 4, aperture: 1.5, variableAperture: true, apertureNarrow: 4,
+    type: "wide", focalLengthMm: 6, focalLengthMaxMm: 12, opticalZoom: true, equivalentFocalLengthMm: 24, aperture: 1.5, variableAperture: true, apertureNarrow: 4,
     resolutionMp: 50, ois: "optical", sensorDenominator: 1.28, sensorId: "IMX858", sensorModel: "Sony IMX858",
   }, [[3840, 2160, 60]]);
   await addCamera(p, { type: "wide", facing: "front" });

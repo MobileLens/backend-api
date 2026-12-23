@@ -9,7 +9,7 @@ const { db, schema } = api;
 const mod = await api.createUser({ role: "moderator" });
 const user = await api.createUser();
 const base = { type: "tele", facing: "back", focalLengthMinMm: 10, apertureMinFNumber: 2,
-  nativePixelPitchUm: 1.2, sensorResolutionMp: 50, sensorModel: "Sony IMX989", cropFactor: 4.7 };
+  nativePixelPitchUm: 1.2, sensorResolutionMp: 50, sensorModel: "Sony IMX989" };
 const submit = (smartphoneId: string, data: object, token = user.token) =>
   api.request("POST", "/api/cameras", { token, body: { smartphoneId, ...base, ...data } });
 const edit = (id: string, body: object) => api.request("PATCH", `/api/cameras/${id}`, { token: mod.token, body });
@@ -18,7 +18,8 @@ const mode = { widthPx: 4000, heightPx: 3000, resolutionMp: 12, binningFactor: 2
 
 test("geometry, sensor identity, rich photo modes and compatibility fields survive approval and merge", async () => {
   const phone = await api.createPhone(mod.id);
-  const r = await submit(phone.id, { sensorWidthMm: 9.6, sensorHeightMm: 7.2, photoModes: [mode] });
+  const r = await submit(phone.id, { sensorWidthMm: 9.6, sensorHeightMm: 7.2, photoModes: [mode],
+    equivalentFocalLengthMm: 47, equivalentFocalLengthSource: "manufacturer" });
   assert.equal(r.status, 201, r.text);
   const { id, sensorId } = r.body;
   assert.ok(sensorId);
@@ -37,9 +38,10 @@ test("geometry, sensor identity, rich photo modes and compatibility fields survi
   assert.equal(original?.cameraId, id);
   assert.equal(original?.status, "merged");
   const cam = (await api.request("GET", `/api/smartphones/${phone.id}`)).body.cameras[0];
-  assert.equal(cam.cropFactorSource, "calculated");
-  assert.equal(cam.cropFactorReported, 4.7);
-  assert.ok(Math.abs(cam.cropFactor - Math.hypot(36, 24) / 12) < 0.0001);
+  assert.equal(cam.equivalentFocalLengthSource, "manufacturer");
+  assert.equal(cam.cropFactorReported, null);
+  assert.equal(cam.cropFactor, 4.7);
+  assert.equal(cam.equivalentFocalLengthMm, 47);
   assert.equal(cam.apertureMinFNumber, 2.2);
   assert.equal(cam.sensor.nativeWidthPx, 8192);
   assert.equal(cam.nativePixelPitchUm, 1.2);

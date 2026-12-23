@@ -24,7 +24,8 @@ sensorFormat = userTypedSensorFormat?.trim()?.takeIf { it.isNotEmpty() }   // ot
 
 - For the Cloudflare API (section 21), send `sensorWidthMm` and `sensorHeightMm` **together** if the
   physical active area is known. Do not use digitally cropped output, zoom ratio or the optical-format denominator.
-  Send a device-reported multiplier as `cropFactorReported` (old `cropFactor` input still works).
+  Send a verified lens equivalent as `equivalentFocalLengthMm` and `equivalentFocalLengthSource`
+  (`manufacturer` or `exif`), not a multiplier. See [the camera guide](ANDROID_CAMERA_MODEL.md).
 - Send native `pixelPitchUm`, `resolutionMp`, `aspectRatio` and output `photoWidthPx`, `photoHeightPx`
   when known. Don't report a binned pixel pitch as native. Missing measurements may be `null`.
 - Don't send `sensorFormatApprox` / `sensorDenominatorApprox` (the backend ignores them).

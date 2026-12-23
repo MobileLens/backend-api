@@ -8,8 +8,7 @@
  *  b) pixelPitchUm: dimensions in pixels x pixel size. photoWidthPx x photoHeightPx only when their
  *     product is within 5% of resolutionMp (the photo is not binned); otherwise dimensions from resolutionMp
  *     and the sensor's aspect ratio (photoWidthPx/photoHeightPx, then aspectRatio, 4:3 by default).
- *  c) otherwise cropFactor: full-frame diagonal / cropFactor.
- *  d) otherwise no approximation.
+ *  c) otherwise no approximation. A lens equivalent is not a sensor measurement.
  * Denominator = (diagonal < 8 ? 18 : 16) / diagonal (the conventional optical "inch"), rounded to 2 places.
  * Format: denominator >= 1.05 -> "1/2.55"; otherwise 1/denominator with 1 decimal place -> "1", "1.1".
  */
@@ -22,7 +21,6 @@ export type SensorApproxInput = {
   photoWidthPx?: number | null;
   photoHeightPx?: number | null;
   aspectRatio?: string | null;
-  cropFactor?: number | null;
 };
 
 export type SensorApprox = { diagonalMm: number; denominator: number; format: string };
@@ -55,10 +53,8 @@ export function sensorDiagonalMm(c: SensorApproxInput): number | null {
       w = Math.sqrt(c.resolutionMp * 1e6 * ratio);
       h = w / ratio;
     }
-    if (w === null && hasPhoto) { w = c.photoWidthPx!; h = c.photoHeightPx!; } // no MP: this is all we have
     if (w !== null && h !== null) return (Math.hypot(w, h) * c.pixelPitchUm) / 1000;
   }
-  if (pos(c.cropFactor)) return FULL_FRAME_DIAGONAL_MM / c.cropFactor;
   return null;
 }
 

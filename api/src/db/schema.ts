@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, index, uniqueIndex, primaryKey, check } from "drizzle-orm/sqlite-core";
+import { sqliteTable, sqliteView, text, integer, real, index, uniqueIndex, primaryKey, check } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
 export const user = sqliteTable("user", {
@@ -156,6 +156,8 @@ export const sensor = sqliteTable("sensor", {
   check("sensor_pitch", sql`native_pixel_pitch_um > 0`),
 ]);
 
+export const EQUIVALENT_SOURCES = ["exif", "manufacturer", "moderator"] as const;
+
 export const camera = sqliteTable("camera", {
   id: text("id").primaryKey(),
   smartphoneId: text("smartphone_id").notNull().references(() => smartphone.id, { onDelete: "cascade" }),
@@ -167,13 +169,17 @@ export const camera = sqliteTable("camera", {
   type: text("type", { enum: ["wide", "ultrawide", "tele", "macro", "other"] }).notNull(),
   facing: text("facing", { enum: ["back", "front", "other"] }).notNull().default("back"),
   focalLengthMm: real("focal_length_mm").notNull(),
+  // Only a supplied 35 mm equivalent at the short end. Geometry is a read-time fallback.
+  equivalentFocalLengthMm: real("equivalent_focal_length_mm"),
+  equivalentFocalLengthSource: text("equivalent_focal_length_source", { enum: EQUIVALENT_SOURCES }),
   aperture: real("aperture").notNull(),
   sensorId: text("sensor_id").references(() => sensor.id, { onDelete: "set null" }),
   sensorWidthMm: real("sensor_width_mm"), // active area, not the full silicon or a digitally cropped frame
   sensorHeightMm: real("sensor_height_mm"),
+  // Retained for the previous Worker during rollout. These columns do not participate in equivalence.
   cropFactorReported: real("crop_factor_reported"),
   cropFactorSource: text("crop_factor_source", { enum: ["calculated", "reported", "estimated", "legacy", "unknown"] }).notNull().default("legacy"),
-  cropFactor: real("crop_factor"), // effective value used by filters and older clients
+  cropFactor: real("crop_factor"),
   pixelPitchUm: real("pixel_pitch_um"),
   resolutionMp: real("resolution_mp"),
   // Computed by the backend: max(photoResolutionsMp), or resolutionMp when the list is empty (backward compatibility).
@@ -196,8 +202,7 @@ export const camera = sqliteTable("camera", {
   note: text("note", { length: 500 }),                // moderator's note about an unusual camera (footnote under the specification)
   // sensor size denominator computed from sensorFormat ("1/1.28" -> 1.28, "1" -> 1), for filtering
   sensorDenominator: real("sensor_denominator"),
-  // Approximate sensor size computed by the backend (lib/sensorApprox.ts) from pixel size and resolution, or from the
-  // crop factor; recomputed on every camera save. sensorFormat stays the value given by a person.
+  // Sensor approximation is independent of the field of view reported for the lens.
   sensorDenominatorApprox: real("sensor_denominator_approx"),
   sensorFormatApprox: text("sensor_format_approx", { length: 16 }),
   // When a moderator gave or confirmed sensorFormat (null = not checked by a moderator).
@@ -210,6 +215,14 @@ export const camera = sqliteTable("camera", {
   index("idx_camera_status").on(t.status),
   index("idx_camera_phone_status").on(t.smartphoneId, t.status),
 ]);
+
+// Defined in 0018. The API, search, facets and aggregation all read the same D1 calculation.
+export const cameraEquivalence = sqliteView("camera_equivalence", {
+  cameraId: text("camera_id").notNull(),
+  multiplier: real("equivalence_multiplier"),
+  focal: real("effective_mm"),
+  source: text("effective_source", { enum: [...EQUIVALENT_SOURCES, "sensor_dimensions", "sensor_estimate", "unknown"] }).notNull(),
+}).existing();
 
 // The immutable submitted specification survives changes to the moderation queue and merging into a lens.
 export const cameraSubmission = sqliteTable("camera_submission", {

@@ -46,21 +46,24 @@ data class CameraDto(
     val sensorWidthMm: Double? = null, val sensorHeightMm: Double? = null,
     val cropFactor: Double? = null, val cropFactorReported: Double? = null,
     val cropFactorSource: String? = null,
+    val equivalentFocalLengthMm: Double? = null, val equivalentFocalLengthMaxMm: Double? = null,
+    val equivalentFocalLengthSource: String? = null, val equivalenceMultiplier: Double? = null,
+    val equivalentAperture: Double? = null, val equivalentApertureNarrow: Double? = null,
+    val equivalenceIsApproximate: Boolean? = null,
     val sensorId: String? = null, val sensorModel: String? = null,
     val sensor: SensorDto? = null,
     val sensorFormat: String? = null, val sensorFormatApprox: String? = null,
     val photoModes: List<PhotoModeDto>? = null,
     val photoResolutionsMp: List<Double>? = null
 ) {
-    val equivalentMinMm get() = cropFactor?.let { focalLengthMm * it }
+    val equivalentMinMm get() = equivalentFocalLengthMm ?: cropFactor?.let { focalLengthMm * it }
     val outputMp get() = photoModes?.map { it.resolutionMp }?.distinct()?.sortedDescending()
         ?: photoResolutionsMp ?: listOfNotNull(activeResolutionMp)
 }
 ```
 
-- Keep the source as a string or use an enum with an unknown fallback. `calculated` uses active dimensions,
-  `reported` a supplied multiplier, `estimated` native pitch/MP/aspect, `legacy` an existing unverified value and
-  `unknown` no multiplier. Treat an older response with a crop but no source as legacy.
+- Keep `equivalentFocalLengthSource` forward-compatible. `sensor_dimensions` and `sensor_estimate` are
+  approximations; `unknown` has no multiplier. On older responses treat `calculated` and `estimated` as estimates.
 - With Room, make the corresponding columns nullable and migrate cached rows. Keep drafts and pending upload IDs.
   Never promote an old client estimate or a cached effective `cropFactor` to `cropFactorReported`.
 - `photoModes == null` permits the legacy fallback; `[]` means no known output modes. Render full modes individually
@@ -118,8 +121,8 @@ for `sensorResolutionMp` only when confirmed. If you only know the JPEG output, 
 ## 3. Build the submission
 
 `POST /api/cameras` (JSON). Replace `example-phone` with the catalogue ID. This synthetic fixture has a 48 MP
-sensor, 12 MP default output and a known 2×2 binning mode. Expect `201`, a pending camera `id`, source `calculated`,
-crop ≈3.606 and `photoResolutionsMp: [48,12]`.
+sensor, 12 MP default output and a known 2×2 binning mode. Expect `201`, a pending camera `id`,
+`equivalentFocalLengthSource: "sensor_dimensions"`, multiplier ≈3.606 and `photoResolutionsMp: [48,12]`.
 
 ```json
 {
@@ -147,8 +150,9 @@ crop ≈3.606 and `photoResolutionsMp: [48,12]`.
 - A verified `sensorModel` links the shared record. Don't put `Build.MODEL` there. `sensor.widthMm` describes
   native silicon; `sensorWidthMm` describes the camera's active area. A supplied `opticalFormat`, e.g. `"1/1.28"`,
   must come from a person or specification, never `sensorFormatApprox`.
-- Send the two active dimensions together or omit both. Only send `cropFactorReported` for an independently known
-  full-frame multiplier (1–20). The server computes the effective value. Do not send `cropFactorSource` or estimates.
+- Send both active dimensions or neither. For a known base view, send `equivalentFocalLengthMm` with
+  `equivalentFocalLengthSource: "manufacturer"` or `"exif"` (same physical lens, no digital zoom or extra crop).
+  Otherwise omit both. Never send an estimate, `cropFactorReported` or an arbitrary gallery frame's equivalent.
 
 ## 4. Extract and upload EXIF
 
@@ -177,13 +181,13 @@ EXIF fields as multipart text **before** the `file` part. Keep existing aperture
 `Double.toString()` for a decimal point regardless of locale. Don't send a calculated equivalent as EXIF.
 
 Decode `exifFocalLength35mm: Double?` in gallery, personal uploads and moderator models. Display it as-is.
-Only when absent, estimate `exifFocalLength × camera.cropFactor × exifDigitalZoom` if all three are known for
+Only when absent, estimate `exifFocalLength × camera.equivalenceMultiplier × exifDigitalZoom` if all three are known for
 the linked lens. Otherwise show `—`. Never multiply a 35 mm EXIF value by crop or zoom again.
 
 ## 5. Screens, edits and retries
 
-- **Details and comparison:** keep physical mm and aperture. Use effective crop to convert both endpoints of a
-  range; distinguish equivalent aperture from the exposure f-number. Show `≈` for estimates and `—` for unknown.
+- **Details and comparison:** keep physical mm and aperture. Use the API's equivalent endpoints;
+  distinguish equivalent aperture from the exposure f-number. Show `≈` if `equivalenceIsApproximate`, `—` if unknown.
   Display `sensorFormat` first, then `≈` plus `sensorFormatApprox`. Never compare unknown sensor sizes as zero.
 - **Search:** encode `sensor_id` or `sensor_model` as query parameters on `GET /api/smartphones`. POST search
   uses `cameras: [{sensorId: …}]` or `cameras: [{sensorModel: …}]`. Matches are exact and case-insensitive.
@@ -200,7 +204,8 @@ the linked lens. Otherwise show `—`. Never multiply a 35 mm EXIF value by crop
 - Decode a legacy camera without `photoModes`, and a new one with `cropFactor`, pitch and sensor MP all `null`.
 - For a 10 × 7.5 mm full array, 8000 × 6000 full pixels and 7680 × 5760 active pixels, expect 9.6 × 7.2 mm.
   A missing matching maximum-resolution pair must not produce invented measurements.
-- Submit the fixture with `cropFactorReported: 4.7`; verify the effective crop stays ≈3.606 and the report stays 4.7.
+- Add `equivalentFocalLengthMm: 24` and `equivalentFocalLengthSource: "manufacturer"` to the fixture.
+  Expect 24 mm without `≈`, multiplier `24 / 6.7` despite the supplied dimensions.
 - Verify two telephotos with different physical focal lengths remain distinct. An unrelated PATCH must preserve rich modes.
 - Check an image with 48 mm equivalent and 2× digital zoom displays **48 mm**, not 96. Test a stripped image and a
   decimal-comma device locale as well.

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, eq, getTableColumns, sql } from "drizzle-orm";
 import type { Writes } from "../db/atomically.js";
 import { inList, insertRows } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { camera, cameraPhotoMode, sensor } from "../db/schema.js";
+import { camera, cameraEquivalence, cameraPhotoMode, sensor } from "../db/schema.js";
 import { cameraAliases, PHOTO_RES_MAX_COUNT, sensorDenominatorOf, validateCameraSpec, type Invalid } from "../lib/cameraSpec.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { parseAspectRatio } from "../lib/sensorApprox.js";
@@ -45,10 +45,23 @@ function parseModes(input: unknown): PhotoMode[] | Invalid {
 }
 
 /** A partial edit never replaces rich mode details unless the client actually changes the list. */
-export function cameraInput(changes: Record<string, unknown>, existing?: Camera) {
+export function cameraInput(changes: Record<string, unknown>, existing?: Camera, actor: "submitter" | "moderator" | "merge" = "submitter") {
   const input: Record<string, unknown> = { ...existing, ...changes };
-  if (existing?.cropFactorSource === "legacy" && !("cropFactorReported" in changes)) {
-    input["cropFactorReported"] = existing.cropFactor; // includes rows written during the rollout
+  const invalidSource = (): Invalid => ({ ok: false, field: "equivalentFocalLengthSource", message: "Provide a lens equivalent and a valid source" });
+  if (actor !== "merge") {
+    const source = changes["equivalentFocalLengthSource"];
+    if (source === "moderator" && actor !== "moderator") return invalidSource();
+    if ("equivalentFocalLengthMm" in changes) {
+      if (changes["equivalentFocalLengthMm"] === null) {
+        if (source != null) return invalidSource();
+        input["equivalentFocalLengthSource"] = null;
+      } else if (source == null) {
+        if (actor !== "moderator") return invalidSource();
+        input["equivalentFocalLengthSource"] = "moderator";
+      }
+    } else if ("equivalentFocalLengthSource" in changes) {
+      return invalidSource();
+    }
   }
   if ("activeResolutionMp" in changes && !("photoResolutionsMp" in changes)) delete input["photoResolutionsMp"];
   else delete input["activeResolutionMp"];
@@ -122,13 +135,38 @@ export function sensorEdit(current: Sensor, changes: Record<string, unknown>): I
   return { ok: true, data };
 }
 
-export async function cameraDetails<T extends Camera>(rows: T[]) {
+// Keep write paths on the raw camera table. Only read paths receive fallbacks and compatibility aliases.
+export function selectCameras() {
+  return db.select({
+    ...getTableColumns(camera),
+    equivalenceMultiplier: cameraEquivalence.multiplier,
+    effectiveMm: cameraEquivalence.focal,
+    effectiveSource: cameraEquivalence.source,
+  }).from(camera).innerJoin(cameraEquivalence, eq(camera.id, cameraEquivalence.cameraId));
+}
+
+export type CameraRead = Awaited<ReturnType<typeof selectCameras>>[number];
+
+export async function cameraDetails(rows: CameraRead[]) {
   const ids = [...new Set(rows.flatMap((c) => c.sensorId ? [c.sensorId] : []))];
   const [modes, sensors] = await Promise.all([photoModesOf(rows),
     ids.length ? db.select().from(sensor).where(inList(sensor.id, ids)) : []]);
   const byId = new Map(sensors.map((s) => [s.id, s]));
-  return rows.map((c) => ({
-    ...c, ...cameraAliases(c), sensor: c.sensorId ? byId.get(c.sensorId) ?? null : null,
-    photoModes: modes.get(c.id) ?? [],
-  }));
+  return rows.map(({ effectiveMm, effectiveSource, ...c }) => {
+    const multiplier = c.equivalenceMultiplier;
+    const equivalent = (value: number | null) => multiplier === null || value === null ? null : value * multiplier;
+    const approximate = effectiveSource === "sensor_dimensions" || effectiveSource === "sensor_estimate";
+    return {
+      ...c, ...cameraAliases(c), sensor: c.sensorId ? byId.get(c.sensorId) ?? null : null,
+      photoModes: modes.get(c.id) ?? [],
+      equivalentFocalLengthMm: effectiveMm,
+      equivalentFocalLengthSource: effectiveSource,
+      equivalentFocalLengthMaxMm: equivalent(c.focalLengthMaxMm),
+      equivalentAperture: equivalent(c.aperture),
+      equivalentApertureNarrow: equivalent(c.apertureNarrow),
+      equivalenceIsApproximate: approximate,
+      cropFactor: multiplier,
+      cropFactorSource: approximate ? "estimated" : effectiveSource === "unknown" ? "unknown" : "reported",
+    };
+  });
 }

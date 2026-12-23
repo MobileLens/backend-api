@@ -2,7 +2,7 @@ import { and, eq, ne } from "drizzle-orm";
 import type { Writes } from "../db/atomically.js";
 import { insertRows } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { camera, cameraSubmission, cameraVideoMode, photo } from "../db/schema.js";
+import { camera, cameraSubmission, cameraVideoMode, EQUIVALENT_SOURCES, photo } from "../db/schema.js";
 import { cameraInput, photoModesOf, replacePhotoModes, type PhotoMode } from "./cameraDetails.js";
 import { randomUUID } from "node:crypto";
 
@@ -66,7 +66,7 @@ const modeKey = (m: VideoModeIn) => `${Math.max(m.widthPx, m.heightPx)}x${Math.m
 
 /** Fields a submission can fill in or change in an existing lens (without the moderator's note). */
 const UPDATABLE_KEYS = [
-  "cropFactor", "cropFactorReported", "sensorWidthMm", "sensorHeightMm", "pixelPitchUm", "photoResolutionsMp", "afZones", "ois", "variableAperture", "apertureNarrow",
+  "equivalentFocalLengthMm", "equivalentFocalLengthSource", "sensorWidthMm", "sensorHeightMm", "pixelPitchUm", "photoResolutionsMp", "afZones", "ois", "variableAperture", "apertureNarrow",
   "opticalZoom", "focalLengthMaxMm", "sensorFormat", "sensorModel", "photoWidthPx", "photoHeightPx", "aspectRatio",
 ] as const;
 
@@ -123,14 +123,20 @@ export async function mergeSubmissionIntoLens(
   // or a sensor size from the manufacturer's specification).
   const known = Object.fromEntries(Object.entries(specOnly).filter(([, v]) => v !== null && v !== undefined));
   const lens = (await db.select().from(camera).where(eq(camera.id, lensId)))[0]!;
-  // A sparse update must not replace rich modes with [] or downgrade an active-area crop to a report.
+  // A sparse or lower-priority submission must not overwrite a corrected base field of view.
+  const rank = (s: typeof lens.equivalentFocalLengthSource) => s === null ? -1 : EQUIVALENT_SOURCES.indexOf(s);
+  if (rank(spec.equivalentFocalLengthSource) < rank(lens.equivalentFocalLengthSource)) {
+    delete known["equivalentFocalLengthMm"];
+    delete known["equivalentFocalLengthSource"];
+  }
+  // A sparse update must not replace rich modes with [].
   const submitted = photoModes ?? (await photoModesOf([spec])).get(submissionId) ?? [];
   const rich = submitted.some((m) => m.widthPx !== null || m.binningFactor !== null || m.isDefault);
   if (!photoModes && !submitted.length) {
     delete known["photoResolutionsMp"];
     delete known["activeResolutionMp"];
   }
-  const validated = cameraInput(photoModes || rich ? { ...known, photoModes: submitted } : known, lens);
+  const validated = cameraInput(photoModes || rich ? { ...known, photoModes: submitted } : known, lens, "merge");
   if (!validated.ok) return validated;
   if (validated.modes) replacePhotoModes(w, lensId, validated.modes);
 
