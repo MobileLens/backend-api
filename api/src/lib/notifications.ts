@@ -8,7 +8,7 @@ import { notification } from "../db/schema.js";
  * Notification types (the client builds the text from `type` and `payload`):
  *  - promotion_offer    -> the user was offered a promotion to reviewer {offerId, offeredBy}
  *  - promotion_decision -> the person who offered it gets the user's decision {offerId, userId, decision}
- *  - camera_reviewed    -> a moderator reviewed a camera submission {cameraId, smartphoneId, status, reason?}
+ *  - camera_reviewed    -> a moderator, or agreement of several people, decided about a camera submission {cameraId, smartphoneId, status, reason?}
  *  - review_status      -> moderation changed a review's status {reviewId, status, reason?}
  *  - role_changed       -> an administrator changed the role {previousRole, newRole}
  * Grouped (NEW_TYPES), sent only with NEW_NOTIFICATION_TYPES=true, because older apps don't know them:

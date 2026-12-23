@@ -22,8 +22,8 @@ export default {
     // every 5 minutes
     await attempt("views", flushViews);
     await attempt("variants", () => retryVariants());
-    // Automatic aggregation of submissions (consensus) is OFF by default: following the process from the thesis
-    // (BPMN 2.4), a moderator reviews every submission. Turn it on deliberately with AUTO_AGGREGATION=true.
+    // Approval by agreement of several people, next to the moderators' review from the thesis (BPMN 2.4).
+    // It never decides about a lens a moderator has dealt with. AUTO_AGGREGATION=false turns it off.
     if (process.env["AUTO_AGGREGATION"] === "true") await attempt("aggregation", runAggregationPipeline);
   },
 } satisfies ExportedHandler<Cloudflare.Env>;

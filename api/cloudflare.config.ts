@@ -96,8 +96,9 @@ export default defineConfig(({ mode }) => {
         NEW_NOTIFICATION_TYPES: bindings.text("false"),
         // "true": a phone picture needs a source, author and licence. Only once the web panel sends them.
         REQUIRE_IMAGE_SOURCE: bindings.text("false"),
-        // "true": camera submissions are approved automatically when several people agree, not by a moderator
-        AUTO_AGGREGATION: bindings.text("false"),
+        // "true": camera submissions are approved automatically when several people agree, except for lenses
+        // that a moderator has dealt with (services/cameraAggregation.ts)
+        AUTO_AGGREGATION: bindings.text("true"),
       },
     },
   };
