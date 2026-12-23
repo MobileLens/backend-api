@@ -7,7 +7,7 @@ Mobile implementation guides: [iOS (Swift)](IOS_CAMERA_MODEL.md) · [Android (Ko
 
 ## 1. General rules
 - **Auth:** Bearer token. After sign-in/sign-up the response has `token`; send `Authorization: Bearer <token>`. Keep the token in memory/storage and don't rely on cookies.
-- **CORS/Origin:** the backend accepts only origins from `ALLOWED_ORIGINS` on the server, matched exactly (scheme + host, no path and no trailing `/`). In production that is now only `https://mobilens.tech`; on staging also `http://localhost:5173`. Any other origin (e.g. `127.0.0.1`, another port) → no CORS headers / `403 INVALID_ORIGIN` on auth. A new origin is added in the API configuration and deployed. Mobile apps don't send `Origin`, so this doesn't concern them.
+- **CORS/Origin:** the backend accepts only origins from `ALLOWED_ORIGINS` on the server, matched exactly (scheme + host, no path and no trailing `/`). In production that is now only `https://mobilens.tech`; on staging also `http://localhost:5173` and the staging website, whose address is not public (the secret `EXTRA_ORIGINS`, see `DEPLOY.md`). Any other origin (e.g. `127.0.0.1`, another port) → no CORS headers / `403 INVALID_ORIGIN` on auth. A new origin is added in the API configuration and deployed. Mobile apps don't send `Origin`, so this doesn't concern them.
 - **Errors:** always `{ "error": "<message>", "code": "<CONSTANT_CODE>", ...extra }` (e.g. `field`). The frontend should base its logic on `code`, not on the text.
 - **Message language:** the header `Accept-Language: pl` or `en` (or `?lang=pl|en`).
 - **Roles:** `user < reviewer < moderator < admin`. The role is in `user.role` on sign-in. It can't be set at sign-up.

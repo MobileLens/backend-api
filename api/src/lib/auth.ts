@@ -9,6 +9,7 @@ import * as schema from "../db/schema.js";
 import { sendMail, buildMail } from "./mailer.js";
 import { banDetails, getActiveBan } from "./bans.js";
 import { MAILS_PER_ADDRESS, SIGN_IN_FAILURES } from "./limits.js";
+import { allowedOrigins } from "./origins.js";
 import { inBackground } from "./background.js";
 import { clearCounter, release, take } from "./counter.js";
 import { logLimitOnce } from "./rateLimit.js";
@@ -27,12 +28,6 @@ if (isProd && !secretFromEnv) {
 const mailEnabled = process.env["EMAIL_VERIFICATION"] === "true";
 
 const PASSWORD_STRENGTH_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]).{8,}$/;
-
-// One variable, ALLOWED_ORIGINS, controls both CORS (app.ts) and better-auth.
-const trustedOrigins = (process.env["ALLOWED_ORIGINS"] ?? "")
-  .split(",")
-  .map((o) => o.trim())
-  .filter((o) => o && o !== "*");
 
 /**
  * Counter key for an e-mail address. Lower case as in better-auth (otherwise "Jan@x" and "jan@x" would have separate counters).
@@ -157,7 +152,7 @@ export const auth = betterAuth({
 
   secret: secretFromEnv ?? "dev-only-insecure-secret",
   baseURL: process.env["API_BASE_URL"] ?? "http://localhost:3000",
-  trustedOrigins,
+  trustedOrigins: allowedOrigins,
 
   advanced: {
     ipAddress: {

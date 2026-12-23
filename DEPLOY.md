@@ -59,6 +59,9 @@ Don't turn on public access to the buckets. The API decides who can see a photo.
 - `BETTER_AUTH_SECRET`: new, different for staging and production. Changing it later signs everyone out and breaks the sign-in key in the database:
   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 - `D1_REST_API_TOKEN`: an API token with the permission *D1: Edit* for this account only. Used for the nightly database backups.
+- `EXTRA_ORIGINS`, **only in `secrets.staging.json`**: the address of the staging website, e.g. `https://name.account.workers.dev`,
+  without a trailing `/`; several are separated by commas. This repository is public, so don't write the address in it.
+  To add or change it later, put only this key in the file and deploy staging with `--secrets-file`; the other secrets stay.
 
 They are given once, at the first deployment; later ones keep them:
 
