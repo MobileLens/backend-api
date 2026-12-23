@@ -3,7 +3,7 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 import { PER_ADDRESS, PER_USER, STAFF_MULTIPLIER } from "./src/lib/limits.ts";
 
 // Modes: production, staging (--mode staging); no mode = local work (npm run dev), everything on this computer.
-// Secrets (BETTER_AUTH_SECRET, D1_REST_API_TOKEN) are not in the repository: DEPLOY.md.
+// Secrets (BETTER_AUTH_SECRET, D1_REST_API_TOKEN, EXTRA_ORIGINS) are not in the repository: DEPLOY.md.
 
 /** From `cf auth whoami` and the answer to `cf d1 create`. These are not secrets. */
 const ACCOUNT_ID = "ed959b471f82bc5c8fbd5e75737f5ab9";
@@ -80,6 +80,8 @@ export default defineConfig(({ mode }) => {
         PUBLIC_MEDIA_URL: bindings.text(`${api}/media`),
         // Sites whose pages may call the API, comma-separated, without a trailing "/"
         ALLOWED_ORIGINS: bindings.text(live === "production" ? SITE : `${SITE},http://localhost:5173`),
+        // More of them, for addresses that must not be in this public repository: the staging website (DEPLOY.md)
+        ...(live === "staging" ? { EXTRA_ORIGINS: bindings.secret() } : {}),
         // Where someone lands who opens an API address outside /api in a browser
         FRONTEND_URL: bindings.text(SITE),
         MAIL_FROM: bindings.text("Mobilens <no-reply@mobilens.tech>"),

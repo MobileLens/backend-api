@@ -8,6 +8,7 @@ import {
 } from "./routes/index.js";
 import { fail } from "./lib/errors.js";
 import { MAX_BODY_BYTES } from "./lib/limits.js";
+import { allowedOrigins } from "./lib/origins.js";
 import { addressLimits } from "./lib/rateLimit.js";
 import { BusyError } from "./db/atomically.js";
 import { pingDatabase } from "./db/index.js";
@@ -22,12 +23,6 @@ app.use("*", async (c, next) => {
   await next();
   console.log(`${c.req.method} ${logPath(c.req.path)} ${c.res.status} ${Math.round(performance.now() - start)}ms`);
 });
-
-
-export const allowedOrigins = (process.env["ALLOWED_ORIGINS"] ?? "")
-  .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
 
 app.use("*", cors({
   origin: (origin) => (origin && allowedOrigins.includes(origin) ? origin : ""),
