@@ -7,10 +7,9 @@ miniatury z Cloudflare Images, poczta z Email Service.
 |---|---|
 | `api/` | kod, migracje (`drizzle/`) i testy (`test/`) |
 | `api/cloudflare.config.ts` | wszystkie ustawienia z opisem |
-| `api/scripts/migrate.ts` | przenoszenie danych do D1 i odtwarzanie kopii |
+| `api/scripts/migrate.ts` | odtwarzanie kopii bazy D1 |
 | `api/MOBILENS_API_FOR_FRONTEND.md` | opis API dla aplikacji i strony |
-| `DEPLOY.md` | wdrożenie, przeniesienie z VPS, kopie, odtwarzanie |
-| `infra/`, `*.sh`, `*env.example` | stary serwer; do usunięcia po przenosinach |
+| `DEPLOY.md` | wdrożenie, dzień przełączenia, kopie, odtwarzanie |
 
 ## Uruchomienie lokalnie
 

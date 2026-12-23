@@ -30,16 +30,3 @@ jobs:
       - run: npm run lint
       # worker.test.ts sam buduje Workera (cf build) i uruchamia go w workerd
       - run: npm test
-
-  # Stary serwer (VPS): potrzebny do końca przenosin na Cloudflare, potem do usunięcia razem z infra/ i skryptami kopii.
-  infra:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-      - name: Scripts
-        run: for f in *.sh; do sh -n "$f"; done
-      - name: docker-compose.yml
-        run: cp env.example .env && docker compose -f infra/docker-compose.yml config --quiet
-      - name: Caddyfile
-        run: docker run --rm -v "$PWD/infra/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile
