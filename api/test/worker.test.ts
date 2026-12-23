@@ -10,8 +10,8 @@ import { Miniflare } from "miniflare";
 import sharp from "sharp";
 import { applyMigrations } from "./miniflare.js";
 
-// Zbudowany Worker (`cf build`) w prawdziwym środowisku Cloudflare (workerd), po prawdziwym HTTP. Pozostałe testy
-// uruchamiają kod w Node, więc nie zobaczą niczego, co w Workerze działa inaczej.
+// The built Worker (`cf build`) in Cloudflare's real runtime (workerd), over real HTTP. The other tests
+// run the code in Node, so they can't see anything that works differently in a Worker.
 
 const API = join(import.meta.dirname, "..");
 execFileSync(process.execPath, [join(API, "node_modules/cf/bin/cf"), "build", "--mode", "development"], { cwd: API, stdio: ["ignore", "ignore", "inherit"] });

@@ -49,7 +49,7 @@ test("roles: a moderator can only offer the reviewer role, an administrator chan
 
   const r = await setRole(u.id, "moderator", admin.token);
   assert.deepEqual(r.body, { ok: true, previousRole: "user", newRole: "moderator" });
-  // działa od razu, w trwającej sesji
+  // works at once, in the current session
   assert.equal((await api.request("GET", "/api/admin/stats", { token: u.token })).status, 200);
   assert.equal((await setRole(u.id, "user", admin.token)).status, 200);
   assert.equal((await api.request("GET", "/api/admin/stats", { token: u.token })).status, 403);
@@ -170,7 +170,7 @@ test("users: the old array without parameters, pages and search with them", asyn
   for (const q of ["?page=0", "?limit=0", "?limit=101", "?q=a&page=-1"]) assert.equal((await get(q)).code, "INVALID_PAGE", q);
 });
 
-// ── zdjęcia ──────────────────────────────────────────────────────────────────
+// ── photos ───────────────────────────────────────────────────────────────────
 
 const uploader = await api.createUser();
 const cameraId = await api.createCamera((await api.createPhone(mod.id)).id, uploader.id);
@@ -185,7 +185,7 @@ async function upload(): Promise<{ id: string; key: string }> {
 const decide = (id: string, body: object, token = mod.token) =>
   api.request("PATCH", `/api/admin/media/photos/${id}`, { token, body });
 const photoRow = async (id: string) => (await db.select().from(schema.photo).where(eq(schema.photo.id, id)))[0]!;
-/** Pliki w użyciu; usunięte leżą jeszcze 28 dni w trash/. */
+/** Files in use; deleted ones stay in trash/ for another 28 days. */
 const filesOf = async (key: string) => (await api.storedFiles()).filter((f) => f.includes(key) && !f.startsWith("trash/"));
 const publicStatus = async (id: string) => (await api.request("GET", (await photoRow(id)).storageUrl.replace("storage://", "/media/"))).status;
 
@@ -205,7 +205,7 @@ test("photo decisions: published or deleted with the file, reason stored", async
   assert.deepEqual([(await photoRow(b.id)).status, (await photoRow(b.id)).reviewReason, await filesOf(b.key)], ["deleted", "blurry", []]);
   assert.equal((await decide(b.id, { status: "verified" })).body.code, "MEDIA_ALREADY_DELETED");
 
-  // ponowne zatwierdzenie nic nie zmienia, a zweryfikowane zdjęcie można później usunąć
+  // approving again changes nothing, and a verified photo can still be deleted later
   assert.equal((await decide(a.id, { status: "verified", reason: "again" })).status, 200);
   assert.equal((await photoRow(a.id)).reviewReason, null);
   const publicPhotos = await api.request("GET", `/api/smartphones/${(await db.select().from(schema.camera)).find((c) => c.id === cameraId)!.smartphoneId}/photos`);
@@ -284,6 +284,20 @@ test("the video routes are gone, the photo metadata route still works", async ()
   assert.deepEqual([(await photoRow(id)).exifIso, (await photoRow(id)).exifDigitalZoom], [200, 2]);
   assert.equal((await edit({ exifDigitalZoom: 0.5 })).body.field, "exifDigitalZoom");
   assert.equal((await edit('"text"')).status, 400);
+});
+
+test("a moderator can set and clear only a positive 35mm focal length independently of the actual focal length", async () => {
+  const { id } = await upload();
+  const edit = (body: object) => api.request("PATCH", `/api/admin/media/photos/${id}/metadata`, { token: mod.token, body });
+  assert.equal((await edit({ exifFocalLength: 6, exifFocalLength35mm: 25.5 })).status, 200);
+  for (const exifFocalLength35mm of [0, -5, "35"]) {
+    const r = await edit({ exifFocalLength35mm });
+    assert.deepEqual([r.status, r.body.code, r.body.field], [400, "INVALID_FIELD", "exifFocalLength35mm"]);
+  }
+  assert.equal((await photoRow(id)).exifFocalLength35mm, 25.5);
+  assert.equal((await edit({ exifFocalLength35mm: null })).status, 200);
+  const row = await photoRow(id);
+  assert.deepEqual([row.exifFocalLength, row.exifFocalLength35mm], [6, null]);
 });
 
 test("edits of one moderator are limited to 600 a minute, counted per person", async () => {

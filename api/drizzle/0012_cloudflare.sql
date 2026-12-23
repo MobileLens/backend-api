@@ -38,7 +38,7 @@ CREATE TABLE `write_guard` (
 ALTER TABLE `brand` ADD `sort_key` text;--> statement-breakpoint
 CREATE INDEX `idx_photo_storage_url` ON `photo` (`storage_url`);
 --> statement-breakpoint
--- Dawne adresy API i strony w zapisanych treściach. Na pustej bazie D1 nic nie robi; dane poprawia scripts/migrate/prepare.mjs.
+-- Old API and website addresses in saved content. Does nothing on an empty D1 database.
 UPDATE `review` SET `content_markdown` = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(`content_markdown`, 'mobilelens.duckdns.org', 'api.mobilens.tech'), 'mobilens.duckdns.org', 'api.mobilens.tech'), 'mobilelens.me', 'mobilens.tech'), 'mobilens.me', 'mobilens.tech'), 'mobilelens.github.io', 'mobilens.tech'), 'mobilens.github.io', 'mobilens.tech') WHERE `content_markdown` LIKE '%mobil%';
 --> statement-breakpoint
 UPDATE `review_comment` SET `content` = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(`content`, 'mobilelens.duckdns.org', 'api.mobilens.tech'), 'mobilens.duckdns.org', 'api.mobilens.tech'), 'mobilelens.me', 'mobilens.tech'), 'mobilens.me', 'mobilens.tech'), 'mobilelens.github.io', 'mobilens.tech'), 'mobilens.github.io', 'mobilens.tech') WHERE `content` LIKE '%mobil%';
@@ -51,8 +51,8 @@ UPDATE `notification` SET `payload` = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(RE
 --> statement-breakpoint
 INSERT INTO `revision` (`scope`, `n`) VALUES ('catalogue', 0), ('photos', 0), ('reviews', 0), ('accounts', 0), ('notifications', 0);
 --> statement-breakpoint
--- Wyzwalacze wersji: każda zmiana wiersza zwiększa numer grupy tabel (src/db/atomically.ts).
--- Migracja, która tworzy tabelę od nowa (tak robi drizzle przy zmianie kolumn), usuwa jej wyzwalacze i musi je dodać ponownie.
+-- Version triggers: every row change increases the number of its table group (src/db/atomically.ts).
+-- A migration that recreates a table (as drizzle does when columns change) drops its triggers and has to add them again.
 CREATE TRIGGER `rev_brand_insert` AFTER INSERT ON `brand` BEGIN UPDATE `revision` SET `n` = `n` + 1 WHERE `scope` = 'catalogue'; END;
 --> statement-breakpoint
 CREATE TRIGGER `rev_brand_update` AFTER UPDATE ON `brand` BEGIN UPDATE `revision` SET `n` = `n` + 1 WHERE `scope` = 'catalogue'; END;

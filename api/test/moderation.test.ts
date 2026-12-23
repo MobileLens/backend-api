@@ -47,7 +47,7 @@ async function insertPhoto(uploaderId: string, status: "pending" | "verified" | 
   return id;
 }
 
-// ── Blokady ──────────────────────────────────────────────────────────────────
+// ── Blocks ───────────────────────────────────────────────────────────────────
 
 test("blocking: idempotent, listed, not yourself, not an unknown user", async () => {
   const [a, b] = [await api.createUser(), await api.createUser({ name: "Bee" })];
@@ -76,7 +76,7 @@ test("a blocked author's reviews and comments leave the viewer's lists, with mat
   const [viewer, bad, good] = [await api.createUser(), await api.createUser(), await api.createUser()];
   const p = await api.createPhone(admin.id);
   const day = (n: number) => new Date(Date.UTC(2026, 0, n));
-  // najnowsza: zablokowany autor, więc pierwsza strona musi się dopełnić następną recenzją
+  // the newest: a blocked author, so the first page has to be filled with the next review
   const oldGood = await insertReview(good.id, { smartphoneId: p.id, updatedAt: day(1) });
   const newGood = await insertReview(good.id, { smartphoneId: p.id, updatedAt: day(2) });
   const badReview = await insertReview(bad.id, { smartphoneId: p.id, updatedAt: day(3) });
@@ -97,7 +97,7 @@ test("a blocked author's reviews and comments leave the viewer's lists, with mat
   const separate = (await get(`/api/reviews/${newGood}/comments?limit=1`, viewer.token)).body;
   assert.deepEqual([separate.total, ids(separate.data)], [1, [goodComment]]);
 
-  // pozostali widzą wszystko
+  // the others see everything
   for (const token of [undefined, good.token, bad.token]) {
     const all = (await get(`${list}&page=1`, token)).body;
     assert.deepEqual([all.total, ids(all.data)], [3, [badReview, newGood, oldGood]]);
@@ -137,7 +137,7 @@ test("a moderator's own blocks do not hide anything from the queues", async () =
   await unblock(admin, bad.id);
 });
 
-// ── Komentarze ───────────────────────────────────────────────────────────────
+// ── Comments ─────────────────────────────────────────────────────────────────
 
 test("a comment is deleted by its author or a moderator, not by the review's author", async () => {
   const [author, commenter, reviewer] = [await api.createUser(), await api.createUser(), await api.createUser({ role: "reviewer" })];
@@ -193,10 +193,10 @@ test("comments: 5 a minute and 100 a day", async () => {
   assert.equal(refused.body.code, "RATE_LIMITED");
   assert.ok(Number(refused.headers.get("Retry-After")) > 0);
 
-  assert.equal((await request("POST", path, { token: author.token, body: { content: "x" } })).status, 201); // ktoś inny nadal może
+  assert.equal((await request("POST", path, { token: author.token, body: { content: "x" } })).status, 201); // someone else still can
 });
 
-// ── Zgłoszenia ───────────────────────────────────────────────────────────────
+// ── Reports ──────────────────────────────────────────────────────────────────
 
 test("reporting: every kind of target, once per person while open", async () => {
   const [u, v, author] = [await api.createUser(), await api.createUser(), await api.createUser()];
@@ -263,7 +263,7 @@ test("the reports list: moderators only, most reported first, with what is neede
   await send(second, "photo", photoId);
   await send(third, "photo", photoId);
   assert.equal((await send(first, "phone", oldPhone)).status, 201);
-  // recenzja zgłoszona najwcześniej z pojedynczych
+  // of those reported once, the review reported earliest
   await db.update(schema.report).set({ createdAt: new Date(0) }).where(eq(schema.report.id, single));
 
   for (const [token, status] of [[undefined, 401], [first.token, 403], [moderator.token, 200], [admin.token, 200]] as const) {
@@ -291,7 +291,7 @@ test("the reports list: moderators only, most reported first, with what is neede
   assert.deepEqual([page2.page, page2.limit, page2.total, page2.data.length], [2, 5, 7, 2]);
   assert.equal((await get("/api/admin/reports?status=new", moderator.token)).body.code, "INVALID_STATUS");
 
-  // usunięta treść: zgłoszenie zostaje, bez opisu
+  // deleted content: the report stays, without a description
   await request("DELETE", `/api/reviews/${reviewId}`, { token: admin.token });
   const after = (await get("/api/admin/reports?limit=100", moderator.token)).body.data;
   assert.equal(after.length, 7);
@@ -326,7 +326,7 @@ test("closing a report: once, and the same thing can be reported again afterward
   assert.equal((await send(u, "phone", p.id)).status, 201);
 });
 
-// ── Eksport i usunięcie konta ────────────────────────────────────────────────
+// ── Export and account deletion ──────────────────────────────────────────────
 
 test("the export has the user's own reports and blocks, without who handled them or who blocked the user", async () => {
   const [u, blocked, stranger] = [await api.createUser(), await api.createUser({ name: "Blocked" }), await api.createUser()];
@@ -362,7 +362,7 @@ for (const mode of ["self", "admin"] as const) {
 
     const b = schema.userBlock;
     assert.equal((await db.select().from(b).where(eq(b.blockerId, u.id))).length, 0);
-    // "self": komentarze zostają, więc muszą zostać ukryte przed kimś, kto zablokował ich autora
+    // "self": the comments stay, so they must stay hidden from someone who blocked their author
     assert.equal((await db.select().from(b).where(and(eq(b.blockerId, viewer.id), eq(b.blockedId, u.id)))).length, mode === "self" ? 1 : 0);
     assert.equal((await get(`/api/reviews/${reviewId}/comments`, viewer.token)).body.total, 0);
     assert.equal((await get(`/api/reviews/${reviewId}/comments`)).body.total, mode === "self" ? 1 : 0);

@@ -2,14 +2,14 @@ import { bindings, defineConfig, exports, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 import { PER_ADDRESS, PER_USER, STAFF_MULTIPLIER } from "./src/lib/limits.ts";
 
-// Tryby: production, staging (--mode staging); bez trybu = praca lokalna (npm run dev), wszystko na tym komputerze.
-// Sekrety (BETTER_AUTH_SECRET, D1_REST_API_TOKEN) nie są w repozytorium: DEPLOY.md.
+// Modes: production, staging (--mode staging); no mode = local work (npm run dev), everything on this computer.
+// Secrets (BETTER_AUTH_SECRET, D1_REST_API_TOKEN) are not in the repository: DEPLOY.md.
 
-/** Z `cf auth whoami` i z odpowiedzi na `cf d1 create`. To nie są sekrety. */
+/** From `cf auth whoami` and the answer to `cf d1 create`. These are not secrets. */
 const ACCOUNT_ID = "ed959b471f82bc5c8fbd5e75737f5ab9";
 const DATABASE_ID = { staging: "b43bcf2d-bdda-4299-adb5-176036388f9a", production: "ea1ac217-0356-47da-9905-abb8dc9ee595" };
 
-/** Baza na tym komputerze; ten sam numer jest w `npm run migrate:local`. */
+/** The database on this computer; `npm run migrate:local` has the same id. */
 const LOCAL_DATABASE_ID = "00000000-0000-4000-8000-000000000000";
 
 const SITE = "https://mobilens.tech";
@@ -17,14 +17,14 @@ const SITE = "https://mobilens.tech";
 export default defineConfig(({ mode }) => {
   const live = mode === "production" || mode === "staging" ? mode : null;
   if (live && (!ACCOUNT_ID || !DATABASE_ID[live])) {
-    throw new Error(`Uzupełnij ACCOUNT_ID i DATABASE_ID.${live} w cloudflare.config.ts (DEPLOY.md)`);
+    throw new Error(`Fill in ACCOUNT_ID and DATABASE_ID.${live} in cloudflare.config.ts (DEPLOY.md)`);
   }
   const suffix = live === "staging" ? "-staging" : "";
   const host = `api${suffix}.mobilens.tech`;
   const api = live ? `https://${host}` : "http://localhost:3000";
   const name = `mobilens-api${suffix}`;
 
-  // Numery liczników muszą być różne w całym koncie, także między staging a produkcją.
+  // Limiter ids must be different across the whole account, also between staging and production.
   const perMinute = (n: number, limit: number) =>
     bindings.rateLimit({ namespace: String((live === "staging" ? 2000 : 1000) + n), simple: { limit, period: 60 } });
 
@@ -36,7 +36,7 @@ export default defineConfig(({ mode }) => {
       compatibilityFlags: ["nodejs_compat"],
       ...(live ? { domains: [host] } : {}),
       workersDev: false,
-      // Jedno żądanie robi po kilka zapytań do bazy, a ta jest w UE: Worker ma działać obok niej.
+      // One request makes several database queries, and the database is in the EU: the Worker should run next to it.
       placement: { region: "aws:eu-central-1" },
       triggers: [triggers.scheduled({ schedule: "*/5 * * * *" }), triggers.scheduled({ schedule: "17 3 * * *" })],
       exports: {
@@ -46,8 +46,8 @@ export default defineConfig(({ mode }) => {
       },
       observability: {
         enabled: true,
-        redactQueryString: true, // podpisane linki do zdjęć i tokeny z maili
-        // własna linia logu (app.ts) zasłania też token resetu hasła w ścieżce; automatyczny wpis by go pokazał
+        redactQueryString: true, // signed photo links and tokens from e-mails
+        // our own log line (app.ts) also hides the password reset token in the path; the automatic entry would show it
         logs: { invocationLogs: false },
       },
       env: {
@@ -55,7 +55,7 @@ export default defineConfig(({ mode }) => {
         MEDIA: bindings.r2({ name: `mobilens-media${suffix}`, jurisdiction: "eu" }),
         BACKUPS: bindings.r2({ name: `mobilens-backups${suffix}`, jurisdiction: "eu" }),
         IMAGES: bindings.images(),
-        // lokalnie maile trafiają do logu
+        // locally, e-mails go to the log
         ...(live ? { EMAIL: bindings.sendEmail({ allowedSenderAddresses: ["no-reply@mobilens.tech"] }) } : {}),
 
         LIMIT_API: perMinute(1, PER_ADDRESS.api),
@@ -63,7 +63,7 @@ export default defineConfig(({ mode }) => {
         LIMIT_CATALOGUE: perMinute(3, PER_ADDRESS.catalogue),
         LIMIT_CAMERA_FILTERS: perMinute(4, PER_ADDRESS.cameraFilters),
         LIMIT_COUNTERS: perMinute(5, PER_ADDRESS.counters),
-        // zwykły użytkownik zużywa STAFF_MULTIPLIER na żądanie, moderator 1 (lib/rateLimit.ts)
+        // an ordinary user spends STAFF_MULTIPLIER per request, a moderator 1 (lib/rateLimit.ts)
         LIMIT_COMMENTS: perMinute(6, PER_USER.comments * STAFF_MULTIPLIER),
         LIMIT_WRITES: perMinute(7, PER_USER.writes * STAFF_MULTIPLIER),
         LIMIT_FAVORITES: perMinute(8, PER_USER.favorites * STAFF_MULTIPLIER),
@@ -74,25 +74,25 @@ export default defineConfig(({ mode }) => {
         DATABASE_ID: bindings.text(live ? DATABASE_ID[live] : ""),
 
         NODE_ENV: bindings.text(live ? "production" : "development"),
-        // Publiczny adres API (linki w mailach i do prywatnych plików)
+        // Public API address (links in e-mails and to private files)
         API_BASE_URL: bindings.text(api),
-        // Opublikowane recenzje mają ten adres w treści: zmiana tylko w porozumieniu z zespołami aplikacji.
+        // Published reviews have this address in their text: change it only together with the app teams.
         PUBLIC_MEDIA_URL: bindings.text(`${api}/media`),
-        // Strony, z których przeglądarka może wołać API, po przecinku, bez "/" na końcu
+        // Sites whose pages may call the API, comma-separated, without a trailing "/"
         ALLOWED_ORIGINS: bindings.text(live === "production" ? SITE : `${SITE},http://localhost:5173`),
-        // Tam trafia ktoś, kto otworzy w przeglądarce adres API spoza /api
+        // Where someone lands who opens an API address outside /api in a browser
         FRONTEND_URL: bindings.text(SITE),
         MAIL_FROM: bindings.text("Mobilens <no-reply@mobilens.tech>"),
-        // Potwierdzanie adresu e-mail przy rejestracji. Wymaga działającej poczty: bez maila nikt nowy się nie zaloguje.
-        // Lokalnie wyłączone, bo maile trafiają tylko do logu.
+        // E-mail confirmation at sign-up. Needs working e-mail: without the message nobody new can sign in.
+        // Off locally, because e-mails only go to the log there.
         EMAIL_VERIFICATION: bindings.text(live ? "true" : "false"),
-        // "false" wyłącza limity na adres IP
+        // "false" turns off the limits per IP address
         ADDRESS_LIMITS: bindings.text("true"),
-        // "true": powiadomienia photo_reviewed i review_comment. Dopiero gdy aplikacje je obsługują.
+        // "true": photo_reviewed and review_comment notifications. Only once the apps support them.
         NEW_NOTIFICATION_TYPES: bindings.text("false"),
-        // "true": zdjęcie telefonu wymaga źródła, autora i licencji. Dopiero gdy panel WWW je wysyła.
+        // "true": a phone picture needs a source, author and licence. Only once the web panel sends them.
         REQUIRE_IMAGE_SOURCE: bindings.text("false"),
-        // "true": zgłoszenia aparatów zatwierdza automatycznie zgodność kilku osób, a nie moderator
+        // "true": camera submissions are approved automatically when several people agree, not by a moderator
         AUTO_AGGREGATION: bindings.text("false"),
       },
     },

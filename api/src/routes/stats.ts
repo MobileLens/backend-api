@@ -7,9 +7,9 @@ import { take } from "../lib/counter.js";
 import { COUNTED_ONCE } from "../lib/limits.js";
 
 /**
- * Statystyki odwiedzin do panelu administratora. Klient (web/mobile) woła POST /api/stats/visit
- * raz przy starcie sesji/aplikacji. Zapisujemy tylko skrót (hash) IP + User-Agent + sekretu,
- * a ten sam odwiedzający liczy się najwyżej raz na 30 minut. Stare wpisy usuwa services/maintenance.ts.
+ * Visit statistics for the administrator's panel. The client (web/mobile) calls POST /api/stats/visit
+ * once when a session/app starts. We store only a hash of IP + User-Agent + secret,
+ * and the same visitor counts at most once per 30 minutes. services/maintenance.ts deletes old entries.
  */
 const statsRouter = new Hono();
 

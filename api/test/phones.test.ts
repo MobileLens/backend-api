@@ -15,7 +15,7 @@ type User = Awaited<ReturnType<typeof api.createUser>>;
 const mod = await api.createUser({ role: "moderator" });
 const admin = await api.createUser({ role: "admin" });
 
-// Każdy test zaczyna bez zużytych limitów marek, żeby łączny limit dnia nie zależał od kolejności testów.
+// Each test starts with no brand limits used, so that the shared daily limit doesn't depend on test order.
 beforeEach(async () => { await db.delete(schema.dailyUsage); });
 
 const add = (u: User, body: Record<string, unknown>, query = "") =>
@@ -31,14 +31,14 @@ const codesOf = (id: string) => db.select().from(schema.smartphoneBuildModel)
   .where(eq(schema.smartphoneBuildModel.smartphoneId, id));
 const setLogo = (id: string) => db.update(schema.brand).set({ logoUrl: "https://example.com/l.png" }).where(eq(schema.brand.id, id));
 
-/** Konto, które dodało już dziś 10 telefonów. */
+/** An account that has already added 10 phones today. */
 async function atPhoneLimit() {
   const u = await api.createUser();
   for (let i = 0; i < 10; i++) await api.createPhone(u.id, { brandName: "Samsung", verified: false });
   return u;
 }
 
-// ── nowe telefony i marki (sekcja 9) ─────────────────────────────────────────────────────────────
+// ── new phones and brands (section 9) ────────────────────────────────────────────────────────────
 
 test("with 10 phones added today a new brand gets 429 and nothing is saved", async () => {
   const u = await atPhoneLimit();
@@ -93,7 +93,7 @@ test("simultaneous requests with the same new brand create it once", async () =>
   assert.deepEqual(rs.map((r) => r.status), [201, 201, 201, 201]);
   assert.equal(new Set(rs.map((r) => r.body.brandId)).size, 1);
   assert.equal((await brandNames()).filter((n) => n.toLowerCase() === "fairphone").length, 1);
-  // ten sam telefon wysłany dwa razy naraz też powstaje raz
+  // the same phone sent twice at once is also created once
   const same = await Promise.all(users.map((u) => add(u, { brandName: "Fairphone", modelName: "Same", buildModels: ["FP-SAME"] })));
   assert.deepEqual(same.map((r) => r.status).sort(), [200, 200, 200, 201]);
   assert.equal(new Set(same.map((r) => r.body.id)).size, 1);
@@ -124,7 +124,7 @@ test("twenty new brands a day for all regular users together; staff neither coun
   assert.ok(!(await brandNames()).includes("Total 21"));
   assert.equal((await add(users[10]!, { brandName: "Total 0-0", modelName: "B" })).status, 201);
   assert.equal((await add(mod, { brandName: "Staff 9", modelName: "A" })).status, 201);
-  // wczorajsze marki się nie liczą
+  // yesterday's brands don't count
   await db.update(schema.dailyUsage).set({ day: usageDay(new Date(Date.now() - 24 * 3600 * 1000)) });
   assert.equal((await add(users[10]!, { brandName: "Total 21", modelName: "A" })).status, 201);
 });
@@ -173,17 +173,17 @@ test("by-model finds the brand by its key", async () => {
   assert.equal((await find("Samsung")).status, 404);
 });
 
-// ── kody modelu (sekcja 3) ───────────────────────────────────────────────────────────────────────
+// ── model codes (section 3) ──────────────────────────────────────────────────────────────────────
 
 test("a regular user attaches at most 5 new codes a day to existing phones, the rest is skipped", async () => {
   const u = await api.createUser();
   const p = await add(u, { brandName: "Coded", modelName: "C1", buildModels: ["C-0a", "C-0b", "C-0c", "C-0d", "C-0e", "C-0f"] });
-  assert.equal((await codesOf(p.body.id)).length, 6); // nowy telefon: kody bez limitu
+  assert.equal((await codesOf(p.body.id)).length, 6); // a new phone: codes without a limit
   assert.ok((await codesOf(p.body.id)).every((r) => r.addedBy === u.id));
 
   const send = (buildModels: string[]) => add(u, { brandName: "Coded", modelName: "C1", buildModels });
   assert.deepEqual([(await send(["C-1", "C-2", "C-3"])).status, (await codesOf(p.body.id)).length], [200, 9]);
-  // zajęte kody nie zużywają limitu
+  // codes already taken don't use the limit
   for (let i = 0; i < 5; i++) await send(["C-1", "C-2", "C-3"]);
   const over = await send(["C-1", "C-4", "C-5", "C-6", "C-7"]);
   assert.equal(over.status, 200);
@@ -243,7 +243,7 @@ test("moderators list recent codes and remove them, also ones with a slash, comm
   assert.deepEqual([gone.status, gone.body.code], [404, "BUILD_MODEL_NOT_FOUND"]);
 });
 
-// ── marka bez telefonów znika ────────────────────────────────────────────────────────────────────
+// ── a brand without phones disappears ────────────────────────────────────────────────────────────
 
 test("a brand without a logo goes away with its last phone: deleted, merged or moved", async () => {
   const target = await api.createPhone(mod.id, { brandName: "Samsung" });
@@ -272,7 +272,7 @@ test("a brand with a logo stays", async () => {
   assert.equal(await brandExists(p.brandId), true);
 });
 
-// ── scalanie (sekcje 4 i 8) ──────────────────────────────────────────────────────────────────────
+// ── merging (sections 4 and 8) ───────────────────────────────────────────────────────────────────
 
 test("merge moves views not counted yet, codes, favourites and the picture with its source", async () => {
   const u = await api.createUser();
@@ -326,7 +326,7 @@ test("old ids lead to the merged phone everywhere, also through a chain A -> B -
   assert.deepEqual(await ids([other.id, a.id]), [other.id, c.id]);
   assert.deepEqual(await ids([a.id, other.id, b.id, c.id]), [c.id, other.id]);
 
-  // wyświetlenie liczy się na nowym telefonie, a stare i nowe id to dla licznika ten sam telefon
+  // a view counts on the new phone, and for the counter the old and new ids are the same phone
   const view = (id: string) => api.request("POST", `/api/smartphones/${id}/view`, { ip: "203.0.113.60" });
   assert.equal((await view(a.id)).body.counted, true);
   assert.equal((await view(c.id)).body.counted, false);
@@ -376,7 +376,7 @@ test("merge moves reports; one person's open reports on both phones become one",
   const put = (reporterId: string, targetId: string, status: "open" | "resolved" = "open", targetType: "phone" | "review" = "phone") =>
     db.insert(schema.report).values({ id: randomUUID(), reporterId, targetType, targetId, reason: "wrong_data", status });
   await put(u1.id, target.id); await put(u1.id, source.id); await put(u1.id, source.id, "resolved"); await put(u2.id, source.id);
-  await put(u2.id, source.id, "open", "review"); // to samo id, ale nie telefon
+  await put(u2.id, source.id, "open", "review"); // the same id, but not a phone
   assert.equal((await merge(target.id, source.id)).status, 200);
   const on = (id: string) => db.select().from(schema.report).where(and(eq(schema.report.targetId, id), eq(schema.report.targetType, "phone")));
   assert.equal((await on(source.id)).length, 0);
@@ -398,7 +398,7 @@ test("merge: roles, unknown phones, and two opposite merges at once", async () =
   assert.equal((await get(b.id)).body.id, left.id);
 });
 
-// ── wyświetlenia, limity, filmy ──────────────────────────────────────────────────────────────────
+// ── views, limits, videos ────────────────────────────────────────────────────────────────────────
 
 test("a view is counted once per address and written later, so the ETag stays the same", async () => {
   const p = await api.createPhone(mod.id);
@@ -447,7 +447,7 @@ test("the video gallery is gone", async () => {
   assert.equal((await api.request("GET", `/api/smartphones/${p.id}/videos`)).status, 404);
 });
 
-// ── źródło zdjęcia (sekcja 6) ────────────────────────────────────────────────────────────────────
+// ── picture source (section 6) ───────────────────────────────────────────────────────────────────
 
 const SOURCE = { imageSourceUrl: "https://example.com/press", imageAuthor: "Ann", imageLicence: "CC BY 4.0" };
 const sourceOf = (b: Record<string, unknown>) => [b["imageSourceUrl"], b["imageAuthor"], b["imageLicence"]];

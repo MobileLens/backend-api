@@ -3,13 +3,13 @@ import { db } from "./index.js";
 import { isGuardError, type Statement } from "./helpers.js";
 import { revision, writeGuard } from "./schema.js";
 
-// D1 nie ma transakcji, w których można najpierw czytać, a potem pisać - tylko db.batch(), który zapisuje wszystko albo nic.
-// Dlatego każda grupa tabel ma numer wersji (tabela revision). Zwiększają go wyzwalacze przy KAŻDEJ zmianie wiersza, także
-// kaskadowej, więc nie da się o tym zapomnieć w kodzie. Zapis przechodzi tylko wtedy, gdy od odczytu nic się nie zmieniło.
+// D1 has no transactions in which you can read first and write later, only db.batch(), which saves everything or nothing.
+// So each group of tables has a version number (the revision table). Triggers increase it on EVERY row change, cascades
+// included, so code can't forget to. A write goes through only if nothing has changed since the read.
 
-/** Grupy tabel. Zmiana listy wymaga migracji z wyzwalaczami (jak 0012); zgodność sprawdza test/atomically.test.ts. */
+/** Groups of tables. Changing the list needs a migration with triggers (like 0012); test/atomically.test.ts checks they match. */
 export const SCOPES = {
-  catalogue:     ["brand", "smartphone", "smartphone_build_model", "smartphone_redirect", "camera", "camera_video_mode"],
+  catalogue:     ["brand", "smartphone", "smartphone_build_model", "smartphone_redirect", "camera", "camera_video_mode", "camera_photo_mode", "sensor"],
   photos:        ["photo"],
   reviews:       ["review", "review_smartphone", "review_media", "review_comment", "review_upload"],
   accounts:      ["user", "user_ban", "promotion_offer", "user_block"],
@@ -19,16 +19,16 @@ export type Scope = keyof typeof SCOPES;
 
 const ATTEMPTS = 10;
 
-/** Zbiera zapisy, które zostaną wykonane razem. */
+/** Collects writes that will be executed together. */
 export class Writes {
   readonly statements: Statement[] = [];
   add(...statements: Statement[]): void { this.statements.push(...statements); }
 }
 
-/** Dane zmieniały się przy każdej próbie; app.ts odpowiada 503. */
+/** The data changed on every attempt; app.ts answers 503. */
 export class BusyError extends Error {}
 
-/** Aktualny numer wersji grupy tabel. */
+/** Current version number of a group of tables. */
 export async function revisionOf(scope: Scope): Promise<number> {
   return (await db.select({ n: revision.n }).from(revision).where(sql`${revision.scope} = ${scope}`))[0]?.n ?? 0;
 }
@@ -38,7 +38,7 @@ async function revisionsOf(scopes: readonly Scope[]): Promise<string> {
   return JSON.stringify(rows.filter((r) => scopes.includes(r.scope as Scope)).map((r) => [r.scope, r.n]));
 }
 
-/** Wstawia niedozwolony wiersz (CHECK ok = 1), gdy któraś wersja jest inna niż przy odczycie - to cofa cały batch. */
+/** Inserts a forbidden row (CHECK ok = 1) when any version differs from the one read, which rolls back the whole batch. */
 const guard = (before: string) => db.insert(writeGuard).select(sql`
   SELECT 0 WHERE EXISTS (
     SELECT 1 FROM json_each(${before}) j
@@ -46,16 +46,16 @@ const guard = (before: string) => db.insert(writeGuard).select(sql`
   )`);
 
 /**
- * Odczyty i zapisy, które muszą dotyczyć tego samego stanu bazy (dawniej db.transaction).
+ * Reads and writes that must concern the same state of the database (formerly db.transaction).
  *
  *   await atomically(["catalogue"], async (w) => {
- *     const row = await db.select()…;           // zwykłe odczyty, tylko z tabel wymienionych grup
- *     if (!row) return fail(c, 404, …);         // Response = odmowa: nic nie zostaje zapisane
- *     w.add(db.update(…), db.insert(…));        // bez await: zapisy idą razem na końcu
+ *     const row = await db.select()…;           // ordinary reads, only from tables of the listed groups
+ *     if (!row) return fail(c, 404, …);         // Response = refusal: nothing is saved
+ *     w.add(db.update(…), db.insert(…));        // no await: the writes go together at the end
  *   });
  *
- * `run` nie widzi własnych zapisów i może zostać wywołane ponownie, gdy ktoś inny zmienił dane, więc nie może mieć
- * innych skutków (maili, plików, powiadomień) - te rób po powrocie z atomically.
+ * `run` does not see its own writes and may be called again when someone else changed the data, so it must not have
+ * other effects (e-mails, files, notifications); do those after atomically returns.
  */
 export async function atomically<T>(scopes: readonly Scope[], run: (w: Writes) => Promise<T>): Promise<T> {
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
@@ -63,14 +63,14 @@ export async function atomically<T>(scopes: readonly Scope[], run: (w: Writes) =
     const w = new Writes();
     const result = await run(w);
     if (w.statements.length === 0 || result instanceof Response) {
-      // odmowa też musi wynikać z jednego stanu bazy, a nie z odczytów sprzed i po cudzej zmianie
+      // a refusal must also follow from one state of the database, not from reads before and after someone else's change
       if ((await revisionsOf(scopes)) === before) return result;
     } else {
       try {
         await db.batch([guard(before), ...w.statements]);
         return result;
       } catch (err) {
-        // Tylko odmowa strażnika oznacza na pewno, że nic nie zapisano. Po innym błędzie (np. zerwane połączenie) nie wiadomo.
+        // Only the guard's refusal means for certain that nothing was saved. After another error (e.g. a lost connection) we can't know.
         if (!isGuardError(err)) throw err;
       }
     }

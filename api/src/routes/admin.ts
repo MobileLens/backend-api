@@ -37,16 +37,16 @@ const invalidPage = (c: Context<any, any, any>) =>
 
 const USER_QUERY_MAX = 100;
 
-/** Nazwa, e-mail albo nazwa użytkownika zawiera `q`, bez względu na wielkość liter. */
+/** The name, e-mail or username contains `q`, ignoring letter case. */
 function userMatches(q: string): SQL | undefined {
-  // lower() w SQLite zmienia tylko litery A-Z, więc "łukasz" szukamy też jako "Łukasz" i "ŁUKASZ"
+  // SQLite's lower() changes only the letters A-Z, so for "łukasz" we also search for "Łukasz" and "ŁUKASZ"
   const capitalised = q.toLowerCase().replace(/(^|\s)\S/gu, (m) => m.toUpperCase());
   const variants = [...new Set([q, q.toLowerCase(), q.toUpperCase(), capitalised])];
   return or(...[user.name, user.email, user.username].flatMap((col) =>
     variants.map((v) => sql`instr(lower(${col}), lower(${v})) > 0`)));
 }
 
-// Bez parametrów wszyscy użytkownicy jako tablica; z ?page=, ?limit= albo ?q= strona {data, page, limit, total}, najnowsi najpierw.
+// Without parameters all users as an array; with ?page=, ?limit= or ?q= a page {data, page, limit, total}, newest first.
 adminRouter.get("/users", async (c) => {
   const query = db.select({
     id:        user.id,
@@ -71,11 +71,11 @@ adminRouter.get("/users", async (c) => {
 });
 
 /**
- * Zmiana roli.
- *  - awans zwykłego użytkownika na reviewera (admin ALBO moderator) działa jak na BPMN 2.3:
- *    użytkownik dostaje powiadomienie z propozycją i sam ją akceptuje lub odrzuca
- *    (POST /api/account/promotion/:id/accept|reject); odpowiedź 202,
- *  - pozostałe zmiany (moderator, administrator, degradacja) - tylko administrator, od razu.
+ * Role change.
+ *  - promoting an ordinary user to reviewer (admin OR moderator) works as in BPMN 2.3:
+ *    the user gets a notification with the offer and accepts or declines it themselves
+ *    (POST /api/account/promotion/:id/accept|reject); answer 202,
+ *  - other changes (moderator, administrator, demotion): administrator only, at once.
  */
 adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
@@ -87,7 +87,7 @@ adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
     return fail(c, 400, "INVALID_ROLE", `role must be one of: ${VALID_ROLES.join(", ")}`);
   }
 
-  // Odczyt i zapis razem: dwa żądania naraz nie dadzą dwóch propozycji, a log zmian ma prawdziwą poprzednią rolę.
+  // Read and write together: two requests at once don't create two offers, and the change log has the true previous role.
   const offer = { id: randomUUID(), userId: targetId, offeredBy: actingUser.id, createdAt: new Date() };
   const result = await atomically(["accounts"], async (w): Promise<Response | { previousRole: Role; offered: boolean }> => {
     const target = (await db.select({ role: user.role, deleted: user.isDeletedUser }).from(user).where(eq(user.id, targetId)))[0];
@@ -96,7 +96,7 @@ adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
     const pendingOffer = and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"));
 
     if (body.role === "reviewer" && previousRole === "user") {
-      // "Is eligible for promotion?" - nie: konto usunięte lub zablokowane
+      // "Is eligible for promotion?" - no: the account is deleted or banned
       if (target.deleted || (await getActiveBan(targetId))) {
         return fail(c, 409, "NOT_ELIGIBLE", "This user is not eligible for promotion");
       }
@@ -116,7 +116,7 @@ adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
         db.insert(roleChangeLog).values({
           id: randomUUID(), targetId, previousRole, newRole: body.role, changedAt: new Date(), changedBy: actingUser.id,
         }),
-        // zmiana roli unieważnia otwartą propozycję awansu
+        // a role change invalidates an open promotion offer
         db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() }).where(pendingOffer),
       );
     }
@@ -133,7 +133,7 @@ adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
   return c.json({ ok: true, previousRole, newRole: body.role });
 });
 
-// Propozycje awansu (BPMN 2.3): lista i wycofanie przez osobę, która je złożyła, albo administratora.
+// Promotion offers (BPMN 2.3): list, and withdrawal by the person who made them or an administrator.
 adminRouter.get("/promotions", async (c) => {
   const rows = await db.select({
     id: promotionOffer.id, userId: promotionOffer.userId, userName: user.name,
@@ -152,14 +152,14 @@ adminRouter.delete("/promotions/:id", limitUser("writes"), async (c) => {
   if (offer.offeredBy !== actingUser.id && !hasRole(actingUser.role, "admin")) {
     return fail(c, 403, "FORBIDDEN", "Forbidden");
   }
-  // warunkowo: użytkownik mógł w tej samej chwili odpowiedzieć
+  // conditional: the user may have answered at the same moment
   const cancelled = await db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
     .where(and(eq(promotionOffer.id, id), eq(promotionOffer.status, "pending"))).returning({ id: promotionOffer.id });
   if (cancelled.length === 0) return fail(c, 409, "OFFER_ALREADY_ANSWERED", "This offer has already been answered");
   return c.json({ ok: true });
 });
 
-// ── Blokady użytkowników (tylko administrator) ───────────────────────────────
+// ── User bans (administrator only) ───────────────────────────────────────────
 
 adminRouter.post("/users/:id/ban", requireRole("admin"), limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
@@ -189,7 +189,7 @@ adminRouter.post("/users/:id/ban", requireRole("admin"), limitUser("writes"), as
     if (await getActiveBan(targetId)) return fail(c, 409, "ALREADY_BANNED", "This user is already banned");
     w.add(
       db.insert(userBan).values(ban),
-      db.delete(session).where(eq(session.userId, targetId)), // natychmiastowe wylogowanie
+      db.delete(session).where(eq(session.userId, targetId)), // immediate sign-out
       db.update(promotionOffer).set({ status: "cancelled", respondedAt: new Date() })
         .where(and(eq(promotionOffer.userId, targetId), eq(promotionOffer.status, "pending"))),
     );
@@ -208,7 +208,7 @@ adminRouter.delete("/users/:id/ban", requireRole("admin"), limitUser("writes"), 
   return c.json({ ok: true });
 });
 
-// "Recent bans" z panelu administratora.
+// "Recent bans" in the administrator's panel.
 adminRouter.get("/bans", requireRole("admin"), async (c) => {
   const limit = Math.min(100, Math.max(1, parseInt(c.req.query("limit") ?? "20", 10) || 20));
   return c.json(await recentBans(limit));
@@ -228,7 +228,7 @@ async function recentBans(limit: number) {
   }));
 }
 
-// ── Panel zarządzania: treści + statystyki (rys. 2.37) ───────────────────────
+// ── Management panel: content + statistics (fig. 2.37) ───────────────────────
 
 async function count(table: any, where?: any): Promise<number> {
   const q = db.select({ n: sql<number>`count(*)` }).from(table);
@@ -248,7 +248,7 @@ async function computeStats() {
   return {
     visitsLast24h:          await count(visitLog, gte(visitLog.visitedAt, day)),
     visitsLastWeek:         await count(visitLog, gte(visitLog.visitedAt, week)),
-    activeUsers,                                                   // użytkownicy z sesją w ostatnich 30 dniach
+    activeUsers,                                                   // users with a session in the last 30 days
     registrationsLast30Days: await count(user, and(gte(user.createdAt, month), eq(user.isDeletedUser, false))),
     activeBans:             await count(userBan, and(isNull(userBan.revokedAt), or(isNull(userBan.expiresAt), gt(userBan.expiresAt, new Date())))),
     totalBans:              await count(userBan),
@@ -263,8 +263,8 @@ async function computeStats() {
 adminRouter.get("/stats", async (c) => c.json(await computeStats()));
 
 /**
- * Wszystko, czego potrzebuje ekran "Content management" + "Engagement statistics":
- * 5 najnowszych recenzji do weryfikacji, ostatnie blokady i ukryte recenzje (tylko administrator) oraz statystyki.
+ * Everything the "Content management" + "Engagement statistics" screen needs:
+ * the 5 newest reviews to verify, recent bans and hidden reviews (administrator only), and statistics.
  */
 adminRouter.get("/dashboard", async (c) => {
   const actingUser = c.get("user");
@@ -283,7 +283,7 @@ adminRouter.get("/dashboard", async (c) => {
   });
 });
 
-// Usunięcie konta przez administratora: anonimizacja profilu + usunięcie recenzji użytkownika.
+// An administrator deletes an account: the profile is anonymised and the user's reviews are deleted.
 adminRouter.delete("/users/:id", requireRole("admin"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
   const deleted = await deleteUserAccount(id, "admin");
@@ -291,13 +291,13 @@ adminRouter.delete("/users/:id", requireRole("admin"), limitUser("writes"), asyn
   return c.json({ ok: true });
 });
 
-// Zdjęcia czekające na weryfikację, najstarsze najpierw. ?page= / ?limit= stronicują zdjęcia i dodają page, limit, total.
-// `videos` jest zawsze puste (filmów nie można już wysyłać), ale panel WWW czyta to pole.
+// Photos waiting for verification, oldest first. ?page= / ?limit= paginate the photos and add page, limit, total.
+// `videos` is always empty (videos can no longer be uploaded), but the web panel reads this field.
 adminRouter.get("/media/pending", async (c) => {
   const pending = eq(photo.status, "pending");
   const query = db.select().from(photo).where(pending).orderBy(asc(photo.uploadDate), asc(photo.id));
   const present = (rows: (typeof photo.$inferSelect)[]) => ({
-    // niezweryfikowane pliki są prywatne: moderator dostaje podpisane, godzinne linki
+    // unverified files are private: the moderator gets signed links valid for an hour
     photos: rows.map((p) => ({
       ...p, url: mediaUrl(p.storageUrl, false), thumbUrl: variantUrl(p.storageUrl, "w480", false),
     })),
@@ -313,13 +313,13 @@ adminRouter.get("/media/pending", async (c) => {
 
 type PhotoStatus = (typeof photo.$inferSelect)["status"];
 
-/** Zapisuje decyzję tylko wtedy, gdy zdjęcie nadal ma status `from`. false = inny moderator był szybszy. */
+/** Saves the decision only when the photo still has the status `from`. false = another moderator was faster. */
 async function setPhotoStatus(id: string, from: PhotoStatus, to: PhotoStatus, reviewReason: string | null): Promise<boolean> {
   return (await db.update(photo).set({ status: to, reviewReason })
     .where(and(eq(photo.id, id), eq(photo.status, from))).returning({ id: photo.id })).length > 0;
 }
 
-/** Odpowiedź, gdy zdjęcie zmieniło się (albo zniknęło z aparatem) po odczycie. */
+/** The answer when the photo changed (or disappeared with its camera) after it was read. */
 async function photoConflict(c: Context<{ Variables: HonoVariables }>, id: string) {
   const status = (await db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)))[0]?.status;
   if (!status) return fail(c, 404, "NOT_FOUND", "Not found");
@@ -328,11 +328,11 @@ async function photoConflict(c: Context<{ Variables: HonoVariables }>, id: strin
 }
 
 /**
- * Decyzja o zdjęciu, z opcjonalnym powodem (`reason`). "deleted" oznacza trwałe usunięcie pliku
- * (wiersz zostaje w bazie ze statusem "deleted").
+ * Decision about a photo, with an optional reason (`reason`). "deleted" means the file is permanently removed
+ * (the row stays in the database with the status "deleted").
  *
- * Dwóch moderatorów naraz = jedna decyzja i jedno powiadomienie. O tym, czy plik jest publiczny, decyduje sam status
- * (routes/media.ts). Przy usuwaniu najpierw zmienia się status, potem znika plik, więc nikt już nie zatwierdzi kasowanego zdjęcia.
+ * Two moderators at once = one decision and one notification. The status alone decides whether the file is public
+ * (routes/media.ts). When deleting, the status changes first and the file goes after, so nobody can approve a photo being deleted.
  */
 adminRouter.patch("/media/photos/:id", limitUser("writes"), async (c) => {
   const actingUser = c.get("user");
@@ -359,34 +359,35 @@ adminRouter.patch("/media/photos/:id", limitUser("writes"), async (c) => {
       await deleteStoredObject(current.storageUrl);
     } catch (err) {
       console.error("[media] failed to delete photo from storage:", err);
-      await setPhotoStatus(id, "deleted", current.status, current.reviewReason); // można spróbować ponownie
+      await setPhotoStatus(id, "deleted", current.status, current.reviewReason); // can be tried again
       return fail(c, 502, "STORAGE_ERROR", "Could not delete the file from storage");
     }
   } else {
     if (current.status === "pending" && !(await fileExists(current.storageUrl))) {
       return fail(c, 502, "STORAGE_ERROR", "The file is missing from storage");
     }
-    // już zweryfikowane: nic się nie zmienia, więc bez nowego powodu i powiadomienia
+    // already verified: nothing changes, so no new reason and no notification
     changed = await setPhotoStatus(id, "pending", "verified", reason);
     if (!changed && (await db.select({ status: photo.status }).from(photo).where(eq(photo.id, id)))[0]?.status !== "verified") {
-      return photoConflict(c, id); // w międzyczasie usunięte
+      return photoConflict(c, id); // deleted in the meantime
     }
   }
 
   if (changed && current.uploaderId !== actingUser.id) {
     await notifyGrouped(current.uploaderId, "photo_reviewed", {
       smartphoneId: await currentPhoneId(current.smartphoneId), status, ...(reason !== null && { reason }),
-    }, ["smartphoneId", "status", "reason"]); // inny powód = osobne powiadomienie, żeby żaden nie zginął
+    }, ["smartphoneId", "status", "reason"]); // a different reason = a separate notification, so that none is lost
   }
   return c.json({ ok: true });
 });
 
-// Edycja metadanych zdjęcia przez moderatora (ogniskowa, przysłona, ISO, migawka, zoom cyfrowy, użyty aparat).
+// A moderator edits a photo's metadata (focal length, aperture, ISO, shutter, digital zoom, camera used).
 adminRouter.patch("/media/photos/:id/metadata", limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
   const body = await c.req.json<{
     cameraId?: string;
     exifFocalLength?: number | null;
+    exifFocalLength35mm?: number | null;
     exifAperture?: number | null;
     exifIso?: number | null;
     exifShutterSpeed?: number | null;
@@ -401,15 +402,15 @@ adminRouter.patch("/media/photos/:id/metadata", limitUser("writes"), async (c) =
 
   const updates: Partial<typeof photo.$inferInsert> = {};
 
-  for (const key of ["exifFocalLength", "exifAperture", "exifIso", "exifShutterSpeed"] as const) {
+  for (const key of ["exifFocalLength", "exifFocalLength35mm", "exifAperture", "exifIso", "exifShutterSpeed"] as const) {
     if (!(key in body)) continue;
     const v = body[key];
     if (v !== null && v !== undefined && !isPositiveNumber(v)) {
-      return fail(c, 400, "INVALID_FIELD", `${key} must be a positive number or null`);
+      return fail(c, 400, "INVALID_FIELD", `${key} must be a positive number or null`, { field: key });
     }
     updates[key] = v === null || v === undefined ? null : tidyNumber(v);
   }
-  // zoom cyfrowy: 1-100 albo null (nieznany); jak inne pola tego endpointu - błędna wartość to 400
+  // digital zoom: 1-100 or null (unknown); as with this endpoint's other fields, an invalid value is a 400
   if ("exifDigitalZoom" in body) {
     const z = body.exifDigitalZoom;
     if (z !== null && z !== undefined && !(typeof z === "number" && Number.isFinite(z) && z >= 1 && z <= 100)) {

@@ -5,7 +5,7 @@ import { DatabaseBackup } from "../src/backup.js";
 Object.assign(process.env, { ACCOUNT_ID: "acc", DATABASE_ID: "db", D1_REST_API_TOKEN: "test-token" });
 afterEach(() => mock.restoreAll());
 
-/** Uruchamia kopię z podanymi odpowiedziami API; krok powtarza się po błędzie najwyżej trzy razy. */
+/** Runs the backup with the given API answers; a step repeats after an error at most three times. */
 async function run(answers: object[]) {
   const asked: unknown[] = [], saved: Record<string, string> = {};
   mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {

@@ -6,7 +6,7 @@ import { makesVariants, parseStorageUrl, r2Key, variantKey, type Variant } from 
 
 type Spec = { variant: Variant; width: number; quality: number };
 
-/** Jakie miniatury powstają dla danego rodzaju pliku. */
+/** Which thumbnails are made for each kind of file. */
 export const VARIANT_SPECS: Record<"photo" | "review" | "device", Spec[]> = {
   photo:  [{ variant: "w480", width: 480, quality: 75 }, { variant: "w1280", width: 1280, quality: 80 }],
   review: [{ variant: "w480", width: 480, quality: 75 }, { variant: "w1280", width: 1280, quality: 82 }],
@@ -14,14 +14,14 @@ export const VARIANT_SPECS: Record<"photo" | "review" | "device", Spec[]> = {
 };
 export type VariantKind = keyof typeof VARIANT_SPECS;
 
-/** Cloudflare Images nie przyjmuje większych plików. */
+/** Cloudflare Images doesn't accept larger files. */
 export const IMAGES_MAX_BYTES = 20 * 1024 * 1024;
 
-const RETRY_AFTER_MIN = [5, 30, 120, 720]; // kolejne próby; potem zostaje sam oryginał
+const RETRY_AFTER_MIN = [5, 30, 120, 720]; // further attempts; after that only the original remains
 
 /**
- * Tworzy miniatury pliku. Nigdy nie rzuca błędu: nieudane trafiają do variant_job i próbujemy ponownie (retryVariants).
- * Pliki za duże i formaty bez miniatur są pomijane - klient dostaje wtedy oryginał.
+ * Makes a file's thumbnails. Never throws: failed ones go to variant_job and we try again (retryVariants).
+ * Files that are too large and formats without thumbnails are skipped; the client then gets the original.
  */
 export async function ensureVariants(url: string, kind: VariantKind): Promise<void> {
   try {
@@ -46,12 +46,12 @@ async function makeVariants(url: string, kind: VariantKind): Promise<void> {
     await env.MEDIA.put(key, await image.response().arrayBuffer());
     return key;
   }));
-  // oryginał usunięty w trakcie: jego miniatur nikt by już nie skasował
+  // original deleted meanwhile: nobody would ever delete its thumbnails
   const keys = made.filter((k) => k !== null);
   if (keys.length > 0 && !(await env.MEDIA.head(original))) await env.MEDIA.delete(keys);
 }
 
-/** Ponawia nieudane miniatury (co 5 minut, index.ts). Zwraca liczbę udanych. */
+/** Retries failed thumbnails (every 5 minutes, index.ts). Returns the number that succeeded. */
 export async function retryVariants(now = Date.now()): Promise<number> {
   const jobs = await db.select().from(variantJob).where(lte(variantJob.nextAt, new Date(now))).orderBy(variantJob.nextAt).limit(20);
   let done = 0;
@@ -72,8 +72,8 @@ export async function retryVariants(now = Date.now()): Promise<number> {
 }
 
 /**
- * Zmniejsza zapisany obraz do `maxSide` px dłuższego boku, w tym samym formacie. Gdy się nie uda, zostaje większy.
- * GIF-y się nie zmieniają (animacje).
+ * Scales a saved image down to `maxSide` px on its longer side, in the same format. If that fails, the larger one stays.
+ * GIFs don't change (animations).
  */
 export async function downscaleStored(url: string, maxSide: number): Promise<void> {
   const parsed = parseStorageUrl(url)!;

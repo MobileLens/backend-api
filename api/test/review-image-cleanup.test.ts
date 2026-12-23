@@ -46,7 +46,7 @@ test("a real upload survives until it is 7 days old; the daily job removes it wi
 });
 
 test("a review saved while the job is running has its image or is refused", async () => {
-  const user = await api.createUser(); // sesje poprzedniego usunęło sprzątanie "za tydzień"
+  const user = await api.createUser(); // the "week later" cleanup deleted the previous one's sessions
   for (let i = 0; i < 8; i++) {
     const objectKey = await api.waitingImage("jpg", daysAgo(8));
     const [r] = await Promise.all([

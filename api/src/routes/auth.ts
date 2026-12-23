@@ -8,14 +8,14 @@ import { langOf, localize } from "../lib/i18n.js";
 const authRouter = new Hono();
 
 /**
- * Każde 429 z better-auth w tej samej postaci co reszta API: `code` i Retry-After (jego własny limit nie ma kodu
- * i używa X-Retry-After). `message` obok `error`, bo w odpowiedziach /api/auth klienci czytają `message`.
+ * Every 429 from better-auth in the same form as the rest of the API: `code` and Retry-After (its own limit has no code
+ * and uses X-Retry-After). `message` next to `error`, because in /api/auth answers clients read `message`.
  */
 function rateLimited(c: Context, res: Response): Response {
-  const own = res.headers.get("Retry-After"); // nasza blokada logowania, już zapisana w logu (lib/auth.ts)
+  const own = res.headers.get("Retry-After"); // our own sign-in lock, already logged (lib/auth.ts)
   const seconds = Math.max(1, Number(own ?? res.headers.get("X-Retry-After")) || 0);
   if (own === null) {
-    // bez tokenu z linku resetu hasła (/reset-password/<token>)
+    // without the token from a password reset link (/reset-password/<token>)
     const action = c.req.path.replace(/(\/reset-password)\/.*/, "$1").slice(0, 80);
     logLimitOnce(`${action} ip:${clientIp(c) ?? "unknown"}`, seconds);
   }
@@ -24,8 +24,8 @@ function rateLimited(c: Context, res: Response): Response {
   return fail(c, 429, "RATE_LIMITED", message, { message: localize(langOf(c), "RATE_LIMITED", message) });
 }
 
-// Wszystko obsługuje better-auth; błędy tłumaczymy na polski, gdy klient prosi o PL
-// (Accept-Language: pl lub ?lang=pl). Kod błędu (`code`) zostaje bez zmian.
+// better-auth handles everything; we translate errors to Polish when the client asks for PL
+// (Accept-Language: pl or ?lang=pl). The error code (`code`) stays unchanged.
 authRouter.all("/*", async (c) => {
   const request = c.req.raw;
   let res: Response;

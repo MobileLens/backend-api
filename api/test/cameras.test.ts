@@ -166,7 +166,7 @@ test("the aggregation job refreshes the facets too", async () => {
     const u = await api.createUser();
     await submit(u.token, phone.id, { type: "ultrawide", videoModes: [{ widthPx: 1280, heightPx: 720, fpsMax: 1111 }] });
   }
-  assert.ok(!(await facets()).includes("1111")); // zapamiętane przed zadaniem
+  assert.ok(!(await facets()).includes("1111")); // cached before the job
   await runAggregationPipeline();
   assert.equal((await publicCameras(phone.id)).length, 1);
   assert.ok((await facets()).includes("1111"));
@@ -176,7 +176,7 @@ test("pending queue: the old array without parameters, pages with them", async (
   await db.update(schema.camera).set({ status: "rejected" }).where(eq(schema.camera.status, "pending"));
   const u = await api.createUser();
   const phone = await api.createPhone(mod.id);
-  const sameTime = new Date(1_700_000_000_000); // ta sama sekunda: o kolejności rozstrzyga id
+  const sameTime = new Date(1_700_000_000_000); // the same second: the id decides the order
   const ids = (await Promise.all(Array.from({ length: 5 }, () => api.createCamera(phone.id, u.id, { status: "pending", submittedAt: sameTime })))).sort();
   assert.equal((await api.request("GET", "/api/cameras/pending", { token: u.token })).status, 403);
 

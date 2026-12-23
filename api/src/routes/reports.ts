@@ -24,7 +24,7 @@ const TARGET_NOT_FOUND = {
   phone:   ["SMARTPHONE_NOT_FOUND", "Smartphone not found"],
 } as const satisfies Record<TargetType, readonly [string, string]>;
 
-/** Zgłosić można tylko to, co jest publiczne - inaczej odpowiedź zdradzałaby, że nieopublikowana treść istnieje. */
+/** Only public things can be reported; otherwise the answer would reveal that unpublished content exists. */
 async function isVisible(type: TargetType, id: string): Promise<boolean> {
   switch (type) {
     case "review":
@@ -44,7 +44,7 @@ async function isVisible(type: TargetType, id: string): Promise<boolean> {
 
 const invalid = (c: Context, field: string, message: string) => fail(c, 400, "INVALID_FIELD", message, { field });
 
-// Zgłoszenie treści do moderacji: { targetType, targetId, reason, details? }.
+// Reporting content to moderation: { targetType, targetId, reason, details? }.
 reportsRouter.post("/", requireAuth, limitUser("writes"), async (c) => {
   const body = await c.req.json<{ targetType?: unknown; targetId?: unknown; reason?: unknown; details?: unknown }>().catch(() => null);
   if (!body || typeof body !== "object") return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");
@@ -73,7 +73,7 @@ reportsRouter.post("/", requireAuth, limitUser("writes"), async (c) => {
     return fail(c, 404, code, message);
   }
 
-  // o powtórzeniu decyduje unikalny indeks (jedno otwarte zgłoszenie tej samej rzeczy na osobę)
+  // the unique index decides what is a repeat (one open report of the same thing per person)
   const saved = (await db.insert(report).values({
     id: randomUUID(), reporterId: c.get("user").id, targetType, targetId,
     reason: body.reason as Reason, details, createdAt: new Date(),

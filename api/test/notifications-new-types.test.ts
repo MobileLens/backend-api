@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { startApi } from "./helpers.js";
 
-// Osobny plik, bo NEW_NOTIFICATION_TYPES włącza photo_reviewed i review_comment.
+// A separate file, because NEW_NOTIFICATION_TYPES turns on photo_reviewed and review_comment.
 const api = await startApi({ NEW_NOTIFICATION_TYPES: "true" });
 after(() => api.close());
 const { db, schema } = api;
@@ -90,7 +90,7 @@ test("two moderators at the same moment: one notification for each decision that
     const r = await Promise.all([send(mod.token, i % 2 ? "deleted" : "verified"), send(other.token, "verified")]);
     const all = await list(u.token);
     const saved = (await db.select().from(schema.photo)).find((p) => p.id === id)!.status;
-    // dwa tylko wtedy, gdy zatwierdzenie zdążyło się zakończyć przed usunięciem: to dwie prawdziwe decyzje
+    // two only when the approval managed to finish before the deletion: those are two real decisions
     const inTurn = saved === "deleted" && all.length === 2 && r.every((x) => x.status === 200);
     assert.deepEqual(all.map((n) => [n.payload.status, n.payload.count]).sort(), inTurn ? [["deleted", 1], ["verified", 1]] : [[saved, 1]]);
     assert.ok(r.some((x) => x.status === 200));

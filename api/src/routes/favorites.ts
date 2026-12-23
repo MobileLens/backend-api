@@ -14,17 +14,17 @@ const favoritesRouter = new Hono<{ Variables: HonoVariables }>();
 
 const BULK_MAX = 200;
 
-// Telefon mógł zostać scalony z innym, a aplikacja (np. ulubione gościa) pamięta jeszcze stare id. Dlatego
-// dodawanie i usuwanie działa na aktualnym id (currentPhoneId).
+// A phone may have been merged into another while the app (e.g. guest favourites) still remembers the old id. So
+// adding and removing work on the current id (currentPhoneId).
 
-// Dane prywatne: klient może je trzymać, ale musi je potwierdzić przy każdym użyciu.
+// Private data: the client may keep it, but must revalidate it on every use.
 favoritesRouter.use("*", async (c, next) => {
   await next();
   c.header("Cache-Control", "private, no-cache");
   c.header("Vary", "Authorization", { append: true });
 });
 
-// Najnowsze na górze; rowid rozstrzyga remisy (added_at ma dokładność do sekundy).
+// Newest at the top; rowid breaks ties (added_at has one-second precision).
 favoritesRouter.get("/", requireAuth, async (c) => {
   const user = c.get("user");
 
@@ -61,18 +61,18 @@ function parseIds(body: unknown): string[] | null {
 }
 
 /**
- * Dodanie wielu ulubionych naraz (np. przeniesienie ulubionych gościa na konto po zalogowaniu).
- * Nieistniejące telefony nie przerywają operacji - są zwracane w `missing` (id takie, jak przysłane).
+ * Adding many favourites at once (e.g. moving guest favourites to the account after signing in).
+ * Phones that don't exist don't stop the operation; they are returned in `missing` (ids as they were sent).
  */
 favoritesRouter.post("/bulk", requireAuth, limitUser("favorites"), async (c) => {
   const user = c.get("user");
   const ids = parseIds(await c.req.json().catch(() => null));
   if (!ids) return fail(c, 400, "INVALID_FIELD", `smartphoneIds must be a list of 1-${BULK_MAX} ids`, { field: "smartphoneIds" });
 
-  const current = await currentPhoneIds(ids); // ta sama kolejność co ids
+  const current = await currentPhoneIds(ids); // the same order as ids
   const existing = new Set((await db.select({ id: smartphone.id }).from(smartphone).where(inList(smartphone.id, current))).map((r) => r.id));
   const missing = ids.filter((_, i) => !existing.has(current[i]!));
-  // Telefon usunięty przed chwilą nie zatrzymuje reszty: SELECT bierze tylko te, które nadal są. Kolejność z żądania (rowid).
+  // A phone deleted a moment ago doesn't stop the rest: SELECT takes only those that still exist. Order from the request (rowid).
   const added = existing.size === 0 ? [] : await db.insert(favorite).select(sql`
     SELECT ${user.id}, p.id, unixepoch() FROM json_each(${JSON.stringify([...new Set(current)])}) j
     JOIN ${smartphone} p ON p.id = j.value WHERE true ORDER BY j.key`).onConflictDoNothing().returning({ id: favorite.smartphoneId });
@@ -80,7 +80,7 @@ favoritesRouter.post("/bulk", requireAuth, limitUser("favorites"), async (c) => 
   return c.json(result);
 });
 
-/** Usunięcie wielu ulubionych naraz. */
+/** Removing many favourites at once. */
 favoritesRouter.post("/bulk-delete", requireAuth, limitUser("favorites"), async (c) => {
   const user = c.get("user");
   const ids = parseIds(await c.req.json().catch(() => null));

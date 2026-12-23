@@ -1,19 +1,22 @@
 # Mobilens Backend
 
-REST API na **Hono + TypeScript**, działa na Cloudflare Workers: baza D1 (SQLite) z Drizzle ORM, better-auth, zdjęcia w R2,
-miniatury z Cloudflare Images, poczta z Email Service.
+A REST API on **Hono + TypeScript**, running on Cloudflare Workers: a D1 (SQLite) database with Drizzle ORM, better-auth, photos in R2,
+thumbnails from Cloudflare Images, e-mail from Email Service.
 
-| Gdzie | Co |
+| Where | What |
 |---|---|
-| `api/` | kod, migracje (`drizzle/`) i testy (`test/`) |
-| `api/cloudflare.config.ts` | wszystkie ustawienia z opisem |
-| `api/scripts/migrate.ts` | odtwarzanie kopii bazy D1 |
-| `api/MOBILENS_API_FOR_FRONTEND.md` | opis API dla aplikacji i strony |
-| `DEPLOY.md` | wdrożenie, dzień przełączenia, kopie, odtwarzanie |
+| `api/` | code, migrations (`drizzle/`) and tests (`test/`) |
+| `api/cloudflare.config.ts` | all settings, with descriptions |
+| `api/scripts/migrate.ts` | restoring a D1 database backup |
+| `api/MOBILENS_API_FOR_FRONTEND.md` | description of the API for the apps and the website |
+| [iOS camera guide](api/IOS_CAMERA_MODEL.md) | Swift, AVFoundation, Image I/O and migration checks |
+| [Android camera guide](api/ANDROID_CAMERA_MODEL.md) | Kotlin, Camera2, ExifInterface and migration checks |
+| `DEPLOY.md` | deployment, switch day, backups, restoring |
+| `CLAUDE.md` | rules for AI agents working in this repository |
 
-## Uruchomienie lokalnie
+## Running locally
 
-Potrzebny jest Node 22. Konto Cloudflare nie: baza i pliki są na komputerze, w `api/.cloudflare/`.
+You need Node 22. No Cloudflare account is needed: the database and files are on your computer, in `api/.cloudflare/`.
 
 ```bash
 cd api
@@ -22,27 +25,29 @@ npm run migrate:local
 npm run dev           # http://localhost:3000
 ```
 
-Treść maili pojawia się w logu.
+The text of e-mails appears in the log.
 
-## Testy
+## Tests
+
+Write the test first, then the code: see "Tests first" in [CLAUDE.md](CLAUDE.md).
 
 ```bash
 npm run typecheck
-npm run lint                                          # m.in. zapomniane await
-npm test                                              # wszystkie
-node --import tsx --import ./test/workers-stub.ts --test test/limits.test.ts     # jeden plik
-TEST_LOG=1 npm test                                   # z logami API
+npm run lint                                          # finds a forgotten await, among others
+npm test                                              # all of them
+node --import tsx --import ./test/workers-stub.ts --test test/limits.test.ts     # one file
+TEST_LOG=1 npm test                                   # with the API's logs
 ```
 
-Testy wysyłają żądania do prawdziwego API na lokalnej bazie D1 i R2. `worker.test.ts` buduje Workera i uruchamia go tak jak
-Cloudflare. GitHub uruchamia wszystko przy każdym pushu i pull requeście.
+The tests send requests to the real API on a local D1 database and R2. `worker.test.ts` builds the Worker and runs it the way
+Cloudflare does. GitHub runs everything on every push and pull request.
 
-## Zapis do bazy
+## Writing to the database
 
-D1 nie ma transakcji, w których można czytać i pisać. Gdy zapis zależy od wcześniejszego odczytu, użyj `atomically()`
-(`src/db/atomically.ts`): zapisy idą razem na końcu, a jeśli ktoś w międzyczasie zmienił dane, całość liczy się od nowa.
+D1 has no transactions that can both read and write. When a write depends on an earlier read, use `atomically()`
+(`src/db/atomically.ts`): the writes go together at the end, and if someone changed the data meanwhile, the whole thing is computed again.
 
-## Zmiana w bazie
+## Changing the database
 
-Zmień `api/src/db/schema.ts`, uruchom `npm run generate` i przeczytaj powstały plik w `api/drizzle/`. Migracja działa na
-serwerze, zanim wystartuje nowe API, więc stare musi umieć na niej pracować: najpierw dodajemy, usuwamy w następnym wdrożeniu.
+Change `api/src/db/schema.ts`, run `npm run generate` and read the file it creates in `api/drizzle/`. A migration takes effect on the
+server before the new API starts, so the old one must be able to work on it: first add, then remove in the next deployment.

@@ -22,31 +22,32 @@ if (isProd && !secretFromEnv) {
   );
 }
 
-// Wymóg potwierdzenia e-maila przy rejestracji steruje zmienna EMAIL_VERIFICATION z cloudflare.config.ts
-// ("true" = wymagany, cokolwiek innego lub brak = niewymagany). Włącz dopiero, gdy mail testowy dojdzie.
+// E-mail confirmation at sign-up is controlled by EMAIL_VERIFICATION from cloudflare.config.ts
+// ("true" = required, anything else or missing = not required). Turn it on only once a test e-mail arrives.
 const mailEnabled = process.env["EMAIL_VERIFICATION"] === "true";
 
 const PASSWORD_STRENGTH_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]).{8,}$/;
 
-// Jedna zmienna ALLOWED_ORIGINS steruje i CORS (app.ts), i better-auth.
+// One variable, ALLOWED_ORIGINS, controls both CORS (app.ts) and better-auth.
 const trustedOrigins = (process.env["ALLOWED_ORIGINS"] ?? "")
   .split(",")
   .map((o) => o.trim())
   .filter((o) => o && o !== "*");
 
 /**
- * Klucz licznika dla adresu e-mail. Małe litery jak w better-auth (inaczej "Jan@x" i "jan@x" miałyby osobne liczniki).
- * Skrót, bo klucz trafia do logu i ma mieć stałą długość; szukając konkretnej osoby w logu, policz skrót jej adresu.
+ * Counter key for an e-mail address. Lower case as in better-auth (otherwise "Jan@x" and "jan@x" would have separate counters).
+ * A hash, because the key goes to the log and should have a fixed length; to find a person in the log, hash their address.
  */
 const emailKey = (email: string) =>
   `e-mail:${createHash("sha256").update(email.toLowerCase()).digest("hex").slice(0, 32)}`;
 
-// ── Złe hasła do jednego adresu e-mail ──────────────────────────────────────────────────
-// Próba jest liczona z góry, przed sprawdzeniem hasła, więc limit działa też dla równoległych żądań. Złe hasło zostawia ją w liczniku, dobre zeruje licznik, a każdy inny wynik
-// (niepotwierdzony e-mail, blokada, błąd serwera) ją cofa.
+// ── Wrong passwords for one e-mail address ───────────────────────────────────────────────
+// An attempt is counted up front, before the password is checked, so the limit also holds for parallel requests. A wrong
+// password leaves it in the counter, a correct one clears the counter, and any other outcome (unconfirmed e-mail, ban,
+// server error) takes it back.
 
 const signInKey = (email: string) => `sign-in ${emailKey(email)}`;
-const openAttempts = new WeakMap<Request, string>(); // żądanie -> licznik, w którym zajmuje miejsce
+const openAttempts = new WeakMap<Request, string>(); // request -> the counter in which it holds a place
 
 async function startSignInAttempt(request: Request, email: string): Promise<void> {
   const key = signInKey(email);
@@ -61,17 +62,17 @@ async function startSignInAttempt(request: Request, email: string): Promise<void
   openAttempts.set(request, key);
 }
 
-/** Cofa próbę, która nie skończyła się ani złym hasłem, ani zalogowaniem. Wywoływać po każdym żądaniu do better-auth. */
+/** Takes back an attempt that ended neither with a wrong password nor with a sign-in. Call after every better-auth request. */
 export async function releaseSignInAttempt(request: Request): Promise<void> {
   const key = openAttempts.get(request);
   if (key && openAttempts.delete(request)) await release(key);
 }
 
-// ── Maile ────────────────────────────────────────────────────────────────────────────────
+// ── E-mails ──────────────────────────────────────────────────────────────────────────────
 
 /**
- * Wysyła mail, o ile adres nie dostał już za dużo takich w ostatniej godzinie. Ponad limit po cichu nic nie wysyła:
- * inna odpowiedź zdradzałaby, że konto istnieje. W tle, żeby nie zdradzał tego też czas odpowiedzi.
+ * Sends an e-mail unless the address already got too many of them in the last hour. Over the limit it silently sends nothing:
+ * a different answer would reveal that the account exists. In the background, so that response time doesn't reveal it either.
  */
 function sendLimited(kind: "password reset" | "confirmation", to: string, mail: Parameters<typeof buildMail>[0]): void {
   const key = `${kind} ${emailKey(to)}`;
@@ -81,13 +82,13 @@ function sendLimited(kind: "password reset" | "confirmation", to: string, mail: 
     try {
       await sendMail({ to, ...buildMail(mail) });
     } catch (err) {
-      await release(key); // nie wyszedł, więc się nie liczy
+      await release(key); // it wasn't sent, so it doesn't count
       throw err;
     }
   })());
 }
 
-/** Najdłuższe wartości pól konta; nazwa jest pokazywana przy każdej recenzji i komentarzu. */
+/** Longest values of account fields; the name is shown next to every review and comment. */
 const PROFILE_LIMITS: Record<string, [field: string, max: number][]> = {
   "/sign-up/email": [["name", 200], ["username", 200], ["image", 512], ["email", 320]],
   "/update-user":   [["name", 200], ["username", 200], ["image", 512]],
@@ -95,7 +96,7 @@ const PROFILE_LIMITS: Record<string, [field: string, max: number][]> = {
 };
 
 export const auth = betterAuth({
-  disabledPaths: ["/verify-password"], // żaden klient tego nie używa
+  disabledPaths: ["/verify-password"], // no client uses this
   database: drizzleAdapter(db, {
     provider: "sqlite",
     schema: {
@@ -112,7 +113,7 @@ export const auth = betterAuth({
     requireEmailVerification: mailEnabled,
     minPasswordLength: 8,
     maxPasswordLength: 128,
-    resetPasswordTokenExpiresIn: 60 * 60, // 1 godzina
+    resetPasswordTokenExpiresIn: 60 * 60, // 1 hour
     sendResetPassword: async ({ user, url }) => {
       sendLimited("password reset", user.email, {
         name: user.name,
@@ -135,7 +136,7 @@ export const auth = betterAuth({
   emailVerification: {
     sendOnSignUp: mailEnabled,
     autoSignInAfterVerification: true,
-    expiresIn: 60 * 60 * 24, // 24 godziny
+    expiresIn: 60 * 60 * 24, // 24 hours
     sendVerificationEmail: async ({ user, url }) => {
       sendLimited("confirmation", user.email, {
         name: user.name,
@@ -160,13 +161,13 @@ export const auth = betterAuth({
 
   advanced: {
     ipAddress: {
-      ipAddressHeaders: ["cf-connecting-ip"], // ustawia go Cloudflare; ten sam nagłówek co w lib/clientIp.ts
+      ipAddressHeaders: ["cf-connecting-ip"], // set by Cloudflare; the same header as in lib/clientIp.ts
       ipv6Subnet: 64,
     },
   },
-  // Limity better-auth też są na adres, więc ten sam przełącznik wyłącza je razem z naszymi (lib/rateLimit.ts).
-  // Blokada po złych hasłach liczy się na konto i działa zawsze.
-  // Licznik w D1, bo instancji Workera jest wiele.
+  // better-auth's limits are per address too, so the same switch turns them off together with ours (lib/rateLimit.ts).
+  // The lock after wrong passwords is counted per account and always works.
+  // The counter is in D1, because there are many Worker instances.
   rateLimit: {
     enabled: isProd && process.env["ADDRESS_LIMITS"] !== "false",
     customStorage: {
@@ -208,7 +209,7 @@ export const auth = betterAuth({
     },
     additionalFields: {
       username: { type: "string", required: false, unique: true },
-      // input: false => klient nie może ustawić roli przy rejestracji/aktualizacji profilu
+      // input: false => the client can't set the role when signing up or updating the profile
       role:     { type: "string", required: false, defaultValue: "user", input: false },
     },
   },
@@ -228,12 +229,12 @@ export const auth = betterAuth({
     },
     session: {
       create: {
-        // Zablokowany użytkownik nie dostanie nowej sesji (obecne są kasowane przy blokadzie). Sesja powstaje dopiero po
-        // sprawdzeniu hasła, więc o blokadzie dowiaduje się tylko właściciel konta, a nie każdy, kto zna jego e-mail.
+        // A banned user gets no new session (existing ones are deleted with the ban). A session is created only after the
+        // password is checked, so only the account's owner learns about the ban, not everyone who knows their e-mail.
         before: async (session, ctx) => {
           const ban = await getActiveBan(session.userId);
           if (!ban) return;
-          // Link z maila otwiera się w przeglądarce: wracamy na stronę jak przy innych błędach linku, zamiast pokazać JSON.
+          // A link from an e-mail opens in a browser: go back to the website, as with other link errors, instead of showing JSON.
           const page = ctx?.path === "/verify-email" ? ctx.query?.["callbackURL"] as string | undefined : undefined;
           if (page) throw ctx!.redirect(`${page}${page.includes("?") ? "&" : "?"}error=USER_BANNED`);
           throw new APIError("FORBIDDEN", {
@@ -246,7 +247,7 @@ export const auth = betterAuth({
     },
   },
 
-  // Komunikaty po angielsku; na polski tłumaczy je routes/auth.ts na podstawie `code`.
+  // Messages in English; routes/auth.ts translates them to Polish by `code`.
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
       if (ctx.path === "/sign-in/email") {
@@ -293,7 +294,7 @@ export const auth = betterAuth({
       if (!key) return;
       const result = ctx.context.returned;
       if (!isAPIError(result)) await clearCounter(key);
-      else if (result.body?.code !== "INVALID_EMAIL_OR_PASSWORD") return; // cofnie ją releaseSignInAttempt
+      else if (result.body?.code !== "INVALID_EMAIL_OR_PASSWORD") return; // releaseSignInAttempt will take it back
       openAttempts.delete(ctx.request);
     }),
   },

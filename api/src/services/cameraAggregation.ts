@@ -1,10 +1,9 @@
 import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import { camera } from "../db/schema.js";
-import { and, eq } from "drizzle-orm";
-import { approvedTwin, approvedSameLens } from "./cameraTwins.js";
-import { sensorApproxFields } from "../lib/sensorApprox.js";
-import { activeResolutionOf } from "../lib/cameraSpec.js";
+import { and, asc, eq } from "drizzle-orm";
+import { inList } from "../db/helpers.js";
+import { approvedSameLens, sameFocalLength } from "./cameraTwins.js";
 
 const MIN_SUBMISSIONS = 3;
 const OUTLIER_THRESHOLD = 0.20;
@@ -28,7 +27,7 @@ function median(values: number[]): number {
     : sorted[mid]!;
 }
 
-// Najczęstsza znana wartość; null (= nieznane) nie głosuje. Same null -> null.
+// The most frequent known value; null (= unknown) doesn't vote. All null -> null.
 function mode<T extends string | number>(all: (T | null)[]): T | null {
   const values = all.filter((v): v is T => v !== null);
   const freq = new Map<T, number>();
@@ -41,14 +40,17 @@ function mode<T extends string | number>(all: (T | null)[]): T | null {
   return best;
 }
 
-function findOutliers(rows: CameraRow[]): Set<string> {
+type Complete = CameraRow & Record<NumericKey, number>;
+const complete = (row: CameraRow): row is Complete => NUMERIC_KEYS.every((k) => row[k] !== null);
+
+function findOutliers(rows: Complete[]): Set<string> {
   const outlierIds = new Set<string>();
   for (const key of NUMERIC_KEYS) {
-    const values = rows.map(r => r[key] as number);
+    const values = rows.map(r => r[key]);
     const med = median(values);
     if (med === 0) continue;
     for (const row of rows) {
-      const val = row[key] as number;
+      const val = row[key];
       if (Math.abs(val - med) / med > OUTLIER_THRESHOLD) outlierIds.add(row.id);
     }
   }
@@ -70,85 +72,53 @@ function agreementScore(rows: CameraRow[]): number {
   return totalChecks === 0 ? 1 : matching / totalChecks;
 }
 
-async function aggregateGroup(rows: CameraRow[]) {
-  if (rows.length < MIN_SUBMISSIONS) return;
-
-  const outlierIds = findOutliers(rows);
-  const cleanRows = rows.filter(r => !outlierIds.has(r.id));
-
+async function aggregateGroup(group: CameraRow[]) {
+  if (group.length < MIN_SUBMISSIONS) return;
   await atomically(["catalogue"], async (w) => {
-    // tylko nadal oczekujące: moderator mógł rozpatrzyć zgłoszenie po odczycie listy
-    for (const id of outlierIds) {
-      w.add(db.update(camera)
-        .set({ status: "rejected", reviewedAt: new Date(), reviewedBy: null })
-        .where(and(eq(camera.id, id), eq(camera.status, "pending"))));
-    }
-
-    if (cleanRows.length < MIN_SUBMISSIONS) return;
-
-    const agreement = agreementScore(cleanRows);
-    if (agreement < MIN_AGREEMENT) return;
-
-    const consensusNumeric: Partial<Record<NumericKey, number>> = {};
-    for (const key of NUMERIC_KEYS) {
-      const values = cleanRows.map(r => r[key] as number);
-      consensusNumeric[key] = Math.round(median(values) * 100) / 100;
-    }
-
-    const consensusDiscrete: { afZones: number | null; ois: CameraRow["ois"] } = {
-      afZones: mode(cleanRows.map(r => r.afZones)),
-      ois:     mode(cleanRows.map(r => r.ois)),
-    };
-
-    const sorted = [...cleanRows].sort(
-      (a, b) => a.submittedAt.getTime() - b.submittedAt.getTime()
+    // A retry must not vote using a row that has since been corrected or reviewed.
+    const rows = await db.select().from(camera).where(and(eq(camera.status, "pending"), inList(camera.id, group.map((r) => r.id))))
+      .orderBy(asc(camera.submittedAt), asc(camera.id));
+    if (rows.length < MIN_SUBMISSIONS || !rows.every((r) => sameGroup(group[0]!, r))) return;
+    if (!rows.every(complete)) return; // leave incomplete sensor data for a moderator
+    if (new Set(rows.map((r) => r.submitterId)).size !== rows.length) return;
+    const outliers = findOutliers(rows);
+    const clean = rows.filter((r) => !outliers.has(r.id));
+    if (clean.length < MIN_SUBMISSIONS || agreementScore(clean) < MIN_AGREEMENT) return;
+    // Pick a real configuration closest to consensus. Independent medians can produce a crop,
+    // pitch and resolution that don't belong together, or invalidate the lens's zoom endpoints.
+    const targets = NUMERIC_KEYS.map((key) => ({ key, value: median(clean.map((r) => r[key])) }));
+    const distance = (r: Complete) => targets.reduce((n, { key, value }) => n + Math.abs(r[key] - value) / value, 0);
+    const winner = clean.sort((a, b) => distance(a) - distance(b))[0]!;
+    if (await approvedSameLens(winner)) return; // only moderators can change an existing lens
+    const review = { reviewedAt: new Date(), reviewedBy: null };
+    w.add(
+      db.update(camera).set({ ...review, status: "approved" }).where(eq(camera.id, winner.id)),
+      db.update(camera).set({ ...review, status: "rejected" }).where(inList(camera.id, rows.filter((r) => r.id !== winner.id).map((r) => r.id))),
     );
-    const winner = sorted[0]!;
-    // Lista rozdzielczości zdjęć z najwcześniejszego zgłoszenia, przycięta do rozdzielczości z konsensusu.
-    const res = consensusNumeric.resolutionMp!;
-    const photoResolutionsMp = winner.photoResolutionsMp.filter((v) => v <= res * 1.02);
-    const activeResolutionMp = activeResolutionOf(photoResolutionsMp, res);
-
-    // Taki aparat jest już zatwierdzony (np. moderator zrobił to ręcznie) - zgłoszenia są zbędne.
-    const candidate = { ...winner, ...consensusNumeric } as Parameters<typeof approvedTwin>[0];
-    const twin = await approvedTwin(candidate);
-    // Ten sam obiektyw jest zatwierdzony, ale z inną wartością: to zmiana istniejących danych,
-    // więc decyduje moderator (zgłoszenia zostają w kolejce), a nie automatyczne zatwierdzanie.
-    if (!twin && await approvedSameLens(candidate)) return;
-    const pending = twin ? undefined : (await db.select().from(camera)
-      .where(and(eq(camera.id, winner.id), eq(camera.status, "pending"))))[0];
-    if (pending) {
-      const data = { ...consensusNumeric, ...consensusDiscrete, photoResolutionsMp, activeResolutionMp };
-      w.add(db.update(camera).set({
-        status: "approved", reviewedAt: new Date(), reviewedBy: null,
-        ...data, ...sensorApproxFields({ ...pending, ...data }), // dane po konsensusie -> nowe przybliżenie matrycy
-      }).where(eq(camera.id, winner.id)));
-    }
-    const losers = pending ? sorted.filter(r => r.id !== winner.id) : sorted;
-    for (const row of losers) {
-      w.add(db.update(camera)
-        .set({ status: "rejected", reviewedAt: new Date(), reviewedBy: null })
-        .where(and(eq(camera.id, row.id), eq(camera.status, "pending"))));
-    }
   });
 }
 
+function sameGroup(a: CameraRow, b: CameraRow) {
+  return a.smartphoneId === b.smartphoneId && a.type === b.type && a.facing === b.facing &&
+    a.sensorId === b.sensorId && sameFocalLength(a.focalLengthMm, b.focalLengthMm);
+}
+
 export async function runAggregationPipeline() {
-  const pendingRows = await db.select().from(camera).where(eq(camera.status, "pending"));
+  const pendingRows = await db.select().from(camera).where(eq(camera.status, "pending"))
+    .orderBy(asc(camera.smartphoneId), asc(camera.type), asc(camera.facing), asc(camera.sensorId), asc(camera.focalLengthMm));
   if (pendingRows.length === 0) return;
 
-  const groups = new Map<string, CameraRow[]>();
+  const groups: CameraRow[][] = [];
   for (const row of pendingRows) {
-    const key = `${row.smartphoneId}::${row.type}::${row.facing}`;
-    const existing = groups.get(key) ?? [];
-    existing.push(row);
-    groups.set(key, existing);
+    const last = groups.at(-1);
+    if (last && sameGroup(last[0]!, row)) last.push(row);
+    else groups.push([row]);
   }
 
-  for (const [, rows] of groups) {
+  for (const rows of groups) {
     try { await aggregateGroup(rows); }
     catch (err) { console.error("[aggregation] group error:", err); }
   }
 
-  console.log(`[aggregation] processed ${groups.size} groups from ${pendingRows.length} pending rows`);
+  console.log(`[aggregation] processed ${groups.length} groups from ${pendingRows.length} pending rows`);
 }

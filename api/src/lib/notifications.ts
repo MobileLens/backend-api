@@ -5,15 +5,15 @@ import { db } from "../db/index.js";
 import { notification } from "../db/schema.js";
 
 /**
- * Typy powiadomień (klient wyświetla treść na podstawie `type` i `payload`):
- *  - promotion_offer    -> użytkownik dostał propozycję awansu na reviewera {offerId, offeredBy}
- *  - promotion_decision -> proponujący dostaje decyzję użytkownika {offerId, userId, decision}
- *  - camera_reviewed    -> moderator rozpatrzył zgłoszenie aparatu {cameraId, smartphoneId, status, reason?}
- *  - review_status      -> zmiana statusu recenzji przez moderację {reviewId, status, reason?}
- *  - role_changed       -> administrator zmienił rolę {previousRole, newRole}
- * Grupowane (NEW_TYPES), wysyłane dopiero przy NEW_NOTIFICATION_TYPES=true, bo starsze aplikacje ich nie znają:
- *  - photo_reviewed     -> moderator zatwierdził albo usunął zdjęcia {smartphoneId, status, count, reason?}
- *  - review_comment     -> ktoś skomentował recenzję {reviewId, commentId, authorName, count}
+ * Notification types (the client builds the text from `type` and `payload`):
+ *  - promotion_offer    -> the user was offered a promotion to reviewer {offerId, offeredBy}
+ *  - promotion_decision -> the person who offered it gets the user's decision {offerId, userId, decision}
+ *  - camera_reviewed    -> a moderator reviewed a camera submission {cameraId, smartphoneId, status, reason?}
+ *  - review_status      -> moderation changed a review's status {reviewId, status, reason?}
+ *  - role_changed       -> an administrator changed the role {previousRole, newRole}
+ * Grouped (NEW_TYPES), sent only with NEW_NOTIFICATION_TYPES=true, because older apps don't know them:
+ *  - photo_reviewed     -> a moderator approved or deleted photos {smartphoneId, status, count, reason?}
+ *  - review_comment     -> someone commented on a review {reviewId, commentId, authorName, count}
  */
 export type NotificationType =
   | "promotion_offer" | "promotion_decision" | "camera_reviewed" | "review_status" | "role_changed";
@@ -25,7 +25,7 @@ export async function notify(userId: string, type: NotificationType, payload: Re
       id: randomUUID(), userId, type, payload: JSON.stringify(payload), createdAt: new Date(),
     });
   } catch (err) {
-    // powiadomienie nie może zablokować właściwej operacji
+    // a notification must not block the actual operation
     console.error("[notify] failed:", err);
   }
 }
@@ -37,8 +37,8 @@ function parsePayload(text: string): Record<string, unknown> {
 }
 
 /**
- * Powiadomienie grupowane: jeśli użytkownik ma nieprzeczytane tego samego typu z tymi samymi wartościami pól `groupBy`,
- * rośnie w nim `count` (reszta pól i data pochodzą z najnowszego zdarzenia), zamiast dodawać kolejne.
+ * Grouped notification: if the user has an unread one of the same type with the same values of the `groupBy` fields,
+ * its `count` grows (the other fields and the date come from the latest event) instead of adding another.
  */
 export async function notifyGrouped(
   userId: string, type: GroupedNotificationType, payload: Record<string, unknown>, groupBy: string[],

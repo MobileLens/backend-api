@@ -2,7 +2,7 @@ import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { userBan } from "../db/schema.js";
 
-/** Aktywna blokada: nie cofnięta i (bezterminowa albo jeszcze nie wygasła). */
+/** An active ban: not lifted and (without an end date or not yet expired). */
 export async function getActiveBan(userId: string) {
   const rows = await db.select().from(userBan)
     .where(and(
@@ -14,7 +14,7 @@ export async function getActiveBan(userId: string) {
   return rows[0] ?? null;
 }
 
-/** Pola blokady dołączane do błędu USER_BANNED. */
+/** Ban fields added to the USER_BANNED error. */
 export function banDetails(ban: { reason: string; expiresAt: Date | null }) {
   return { reason: ban.reason, expiresAt: ban.expiresAt?.toISOString() ?? null };
 }

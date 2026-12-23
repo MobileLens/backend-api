@@ -1,4 +1,4 @@
-// Wszystkie limity w jednym miejscu. To wartości startowe - gdy w logu widać "[limits]" u zwykłych użytkowników, podnieś je tutaj.
+// All limits in one place. These are starting values: when the log shows "[limits]" for ordinary users, raise them here.
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -6,56 +6,56 @@ const GB = 1024 ** 3;
 
 export type Rule = { max: number; windowMs: number };
 
-/** Na adres IP (IPv6: na sieć /64) i minutę. Liczy je Cloudflare; te wartości czyta cloudflare.config.ts. */
+/** Per IP address (IPv6: per /64 network) and minute. Cloudflare counts them; cloudflare.config.ts reads these values. */
 export const PER_ADDRESS = {
-  api:           600,   // wszystko pod /api razem (bez podpisanych linków do plików)
-  signedMedia:   3000,  // /api/media/private - panel moderatora wczytuje setki miniatur naraz
-  catalogue:     300,   // listy, wyszukiwanie i strony telefonów; nie obniżać: arkusz filtrów iOS pobiera cały katalog po 50
-  cameraFilters: 60,    // wyszukiwanie z filtrami aparatu (najdroższe zapytania)
-  counters:      60,    // liczenie wyświetleń i wizyt
+  api:           600,   // everything under /api together (without signed file links)
+  signedMedia:   3000,  // /api/media/private: the moderator panel loads hundreds of thumbnails at once
+  catalogue:     300,   // lists, search and phone pages; don't lower it: the iOS filter sheet downloads the whole catalogue in pages of 50
+  cameraFilters: 60,    // search with camera filters (the most expensive queries)
+  counters:      60,    // counting views and visits
 } as const;
 export type AddressLimit = keyof typeof PER_ADDRESS;
 
-/** Rejestracje z jednego adresu, licznik w D1. */
+/** Sign-ups from one address, counter in D1. */
 export const SIGN_UPS_PER_ADDRESS: Rule = { max: 20, windowMs: HOUR };
 
-/** Na użytkownika i minutę. Liczy je Cloudflare jak wyżej. */
+/** Per user and minute. Counted by Cloudflare as above. */
 export const PER_USER = {
   comments: 5,
-  writes:   60, // polubienia, zgłoszenia i edycje razem
-  // osobno i wyżej: aplikacja Android usuwa zaznaczone ulubione i cofa to po jednym żądaniu na telefon
+  writes:   60, // likes, reports and edits together
+  // separate and higher: the Android app removes selected favourites, and undoes it, with one request per phone
   favorites: 300,
 } as const;
 export type UserLimit = keyof typeof PER_USER;
 
-/** Wyświetlenie telefonu i wizyta liczą się raz na tyle czasu dla jednego adresu. */
+/** A phone view and a visit count once per this much time for one address. */
 export const COUNTED_ONCE: Rule = { max: 1, windowMs: 30 * MINUTE };
 
-/** Na użytkownika i dobę (UTC), licznik w bazie (daily_usage), więc wdrożenie go nie zeruje. */
+/** Per user and day (UTC), counter in the database (daily_usage), so a deployment doesn't reset it. */
 export const PER_DAY = {
   upload:      { max: 100, maxBytes: 2 * GB },
   review:      { max: 10 },
   comment:     { max: 100 },
   camera:      { max: 30 },
-  build_model: { max: 5 },                         // nowe kody modelu dopisywane do istniejących telefonów
+  build_model: { max: 5 },                         // new model codes added to existing phones
   brand:       { max: 2 },
 } as const satisfies Record<string, { max: number; maxBytes?: number }>;
 
-/** Nowe marki na dobę od wszystkich zwykłych użytkowników razem (wspólna pula). */
+/** New brands per day from all ordinary users together (a shared pool). */
 export const NEW_BRANDS_PER_DAY_ALL = 20;
 
-/** Nowe telefony na 24 h dla kont poniżej moderatora. */
+/** New phones per 24 h for accounts below moderator. */
 export const NEW_PHONES_PER_DAY = 10;
 
-/** Moderatorzy i administratorzy mają limity na użytkownika tyle razy większe. */
+/** Moderators and administrators have per-user limits this many times higher. */
 export const STAFF_MULTIPLIER = 10;
 
-/** Złe hasła do jednego adresu e-mail, po których logowanie jest wstrzymane do końca okna. */
+/** Wrong passwords for one e-mail address after which signing in is paused until the window ends. */
 export const SIGN_IN_FAILURES: Rule = { max: 10, windowMs: 15 * MINUTE };
 
-/** Maile z resetem hasła i (osobno) z potwierdzeniem na jeden adres. */
+/** Password reset and (separately) confirmation e-mails to one address. */
 export const MAILS_PER_ADDRESS: Rule = { max: 3, windowMs: HOUR };
 
-/** Treść żądania poza /api/upload. */
+/** Request body outside /api/upload. */
 export const MAX_BODY_BYTES = 1024 * 1024;
 

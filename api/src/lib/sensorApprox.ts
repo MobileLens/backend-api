@@ -1,19 +1,22 @@
 /**
- * Przybliżony rozmiar matrycy ("typ" w calach) liczony WYŁĄCZNIE przez backend, jednym wzorem.
- * camera.sensorFormat to zawsze wartość podana przez człowieka (moderator ze specyfikacji, zgłaszający,
- * który ją zna) - nigdy wyliczona. Przybliżenie jest zapisywane osobno (sensorFormatApprox).
+ * Approximate sensor size ("type" in inches), computed ONLY by the backend, with one formula.
+ * camera.sensorFormat is always a value given by a person (a moderator from the specification, or a submitter
+ * who knows it), never computed. The approximation is stored separately (sensorFormatApprox).
  *
- * Przekątna (mm):
- *  a) pixelPitchUm: wymiary w pikselach x rozmiar piksela. photoWidthPx x photoHeightPx tylko wtedy, gdy ich
- *     iloczyn mieści się w 5% od resolutionMp (zdjęcie nie jest binowane); inaczej wymiary z resolutionMp
- *     i proporcji matrycy (photoWidthPx/photoHeightPx, potem aspectRatio, domyślnie 4:3).
- *  b) inaczej cropFactor: 43.27 / cropFactor.
- *  c) inaczej brak przybliżenia.
- * Mianownik = (przekątna < 8 ? 18 : 16) / przekątna (umowny "cal" optyczny), zaokrąglony do 2 miejsc.
- * Format: mianownik >= 1.05 -> "1/2.55"; inaczej 1/mianownik z 1 miejscem po przecinku -> "1", "1.1".
+ * Diagonal (mm):
+ *  a) active sensor dimensions, when known;
+ *  b) pixelPitchUm: dimensions in pixels x pixel size. photoWidthPx x photoHeightPx only when their
+ *     product is within 5% of resolutionMp (the photo is not binned); otherwise dimensions from resolutionMp
+ *     and the sensor's aspect ratio (photoWidthPx/photoHeightPx, then aspectRatio, 4:3 by default).
+ *  c) otherwise cropFactor: full-frame diagonal / cropFactor.
+ *  d) otherwise no approximation.
+ * Denominator = (diagonal < 8 ? 18 : 16) / diagonal (the conventional optical "inch"), rounded to 2 places.
+ * Format: denominator >= 1.05 -> "1/2.55"; otherwise 1/denominator with 1 decimal place -> "1", "1.1".
  */
 
 export type SensorApproxInput = {
+  sensorWidthMm?: number | null;
+  sensorHeightMm?: number | null;
   pixelPitchUm?: number | null;
   resolutionMp?: number | null;
   photoWidthPx?: number | null;
@@ -24,11 +27,11 @@ export type SensorApproxInput = {
 
 export type SensorApprox = { diagonalMm: number; denominator: number; format: string };
 
-const FULL_FRAME_DIAGONAL_MM = 43.27;
+export const FULL_FRAME_DIAGONAL_MM = Math.hypot(36, 24);
 
 const pos = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
 
-/** "4:3" -> 1.333, "1.48:1" -> 1.48, "1.5" -> 1.5; niepoprawne -> null. */
+/** "4:3" -> 1.333, "1.48:1" -> 1.48, "1.5" -> 1.5; invalid -> null. */
 export function parseAspectRatio(s: string | null | undefined): number | null {
   if (!s) return null;
   const parts = s.split(":").map(Number);
@@ -36,8 +39,9 @@ export function parseAspectRatio(s: string | null | undefined): number | null {
   return Number.isFinite(r) && r > 0 ? r : null;
 }
 
-/** Przekątna matrycy w mm według zasad a/b/c; null, gdy nie da się policzyć. */
+/** Sensor diagonal in mm; null when it can't be computed. */
 export function sensorDiagonalMm(c: SensorApproxInput): number | null {
+  if (pos(c.sensorWidthMm) && pos(c.sensorHeightMm)) return Math.hypot(c.sensorWidthMm, c.sensorHeightMm);
   if (pos(c.pixelPitchUm)) {
     const hasPhoto = pos(c.photoWidthPx) && pos(c.photoHeightPx);
     let w: number | null = null, h: number | null = null;
@@ -51,14 +55,14 @@ export function sensorDiagonalMm(c: SensorApproxInput): number | null {
       w = Math.sqrt(c.resolutionMp * 1e6 * ratio);
       h = w / ratio;
     }
-    if (w === null && hasPhoto) { w = c.photoWidthPx!; h = c.photoHeightPx!; } // brak MP: jedyne, co mamy
+    if (w === null && hasPhoto) { w = c.photoWidthPx!; h = c.photoHeightPx!; } // no MP: this is all we have
     if (w !== null && h !== null) return (Math.hypot(w, h) * c.pixelPitchUm) / 1000;
   }
   if (pos(c.cropFactor)) return FULL_FRAME_DIAGONAL_MM / c.cropFactor;
   return null;
 }
 
-/** Zapis mianownika bez zbędnych zer: 3.60 -> "3.6", 2.55 -> "2.55", 1 -> "1". */
+/** The denominator without unnecessary zeros: 3.60 -> "3.6", 2.55 -> "2.55", 1 -> "1". */
 const trim = (n: number, decimals: number) => String(Number(n.toFixed(decimals)));
 
 export function sensorApprox(c: SensorApproxInput): SensorApprox | null {
@@ -70,7 +74,7 @@ export function sensorApprox(c: SensorApproxInput): SensorApprox | null {
   return { diagonalMm, denominator, format };
 }
 
-/** Pola do zapisania w aparacie (insert/update/backfill). */
+/** Fields to save in the camera (insert/update/backfill). */
 export function sensorApproxFields(c: SensorApproxInput): { sensorDenominatorApprox: number | null; sensorFormatApprox: string | null } {
   const a = sensorApprox(c);
   return { sensorDenominatorApprox: a?.denominator ?? null, sensorFormatApprox: a?.format ?? null };

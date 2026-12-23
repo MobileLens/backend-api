@@ -7,18 +7,19 @@ import {
 } from "../db/schema.js";
 import { deleteStoredObject, publicUrl, variantUrl } from "../lib/storage.js";
 import { dropBrandIfAbandoned } from "./brands.js";
+import { cameraDetails } from "./cameraDetails.js";
 import { giveBackDaily, takeDaily, usageDay } from "./dailyUsage.js";
 import { redirectPhone } from "./phoneRedirects.js";
 import { mergeReviewPhones } from "./reviewPhones.js";
 
-// ── kody modelu (Build.MODEL / identyfikator iOS) ────────────────────────────────────────────────
+// ── model codes (Build.MODEL / iOS identifier) ───────────────────────────────────────────────────
 
 export const MAX_BUILD_MODELS = 20;
 const BUILD_MODEL_MAX_LEN = 128;
 
 export const buildModelKey = (m: string) => m.trim().toLowerCase();
 
-/** Waliduje listę kodów; usuwa duplikaty (bez względu na wielkość liter). null = błąd. */
+/** Validates a list of codes; removes duplicates (ignoring letter case). null = error. */
 export function parseBuildModels(raw: unknown): string[] | null {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw) || raw.length > MAX_BUILD_MODELS) return null;
@@ -35,7 +36,7 @@ export function parseBuildModels(raw: unknown): string[] | null {
   return out;
 }
 
-/** Telefon, do którego należy którykolwiek z kodów (pierwszy znaleziony), albo null. */
+/** The phone that any of the codes belongs to (the first found), or null. */
 export async function findPhoneIdByBuildModels(models: string[]): Promise<string | null> {
   if (models.length === 0) return null;
   return (await db.select({ smartphoneId: smartphoneBuildModel.smartphoneId }).from(smartphoneBuildModel)
@@ -43,7 +44,7 @@ export async function findPhoneIdByBuildModels(models: string[]): Promise<string
     .orderBy(asc(smartphoneBuildModel.createdAt)).limit(1))[0]?.smartphoneId ?? null;
 }
 
-/** INSERT kodów telefonu; kody przypisane już do jakiegoś telefonu są pomijane. `models` nie może być puste (najwyżej MAX_BUILD_MODELS). */
+/** INSERT of a phone's codes; codes already assigned to a phone are skipped. `models` must not be empty (at most MAX_BUILD_MODELS). */
 const insertCodes = (smartphoneId: string, models: string[], addedBy: string) => db.insert(smartphoneBuildModel)
   .values(models.map((m) => ({ buildModelKey: buildModelKey(m), buildModel: m, smartphoneId, addedBy, createdAt: new Date() })))
   .onConflictDoNothing();
@@ -53,8 +54,8 @@ export function insertBuildModels(w: Writes, smartphoneId: string, models: strin
 }
 
 /**
- * Dopisuje do istniejącego telefonu kody, które nie są jeszcze przypisane do żadnego telefonu - najwyżej tyle,
- * na ile pozwala dzienny limit użytkownika (reszta jest po cichu pomijana). Zajęte kody nie zużywają limitu.
+ * Adds to an existing phone the codes not yet assigned to any phone, at most as many
+ * as the user's daily limit allows (the rest is silently skipped). Codes already taken don't use the limit.
  */
 export async function attachFreeBuildModels(user: { id: string; role?: string | null }, smartphoneId: string, models: string[]): Promise<void> {
   if (models.length === 0) return;
@@ -71,13 +72,13 @@ export async function attachFreeBuildModels(user: { id: string; role?: string | 
   try {
     added = (await insertCodes(smartphoneId, allowed, user.id).returning({ key: smartphoneBuildModel.buildModelKey })).length;
   } catch (err) {
-    if (!isForeignKeyError(err)) throw err; // telefon właśnie usunięto albo scalono
+    if (!isForeignKeyError(err)) throw err; // the phone was just deleted or merged
   } finally {
     if (added < allowed.length) await giveBackDaily(user.id, "build_model", day, allowed.length - added);
   }
 }
 
-/** Pierwszy z kodów, który należy do INNEGO telefonu (konflikt przy ustawianiu listy kodów), albo null. */
+/** The first of the codes that belongs to ANOTHER phone (a conflict when setting the list of codes), or null. */
 export async function buildModelConflict(smartphoneId: string, models: string[]) {
   if (models.length === 0) return null;
   return (await db.select({ buildModel: smartphoneBuildModel.buildModel, smartphoneId: smartphoneBuildModel.smartphoneId })
@@ -87,8 +88,8 @@ export async function buildModelConflict(smartphoneId: string, models: string[])
 }
 
 /**
- * Zastępuje listę kodów telefonu (wywołujący sprawdza wcześniej konflikty). Kody, które zostają, zachowują
- * autora i datę dodania; zmienić się może tylko ich pisownia.
+ * Replaces a phone's list of codes (the caller checks for conflicts first). Codes that stay keep
+ * their author and date added; only their spelling may change.
  */
 export function replaceBuildModels(w: Writes, smartphoneId: string, models: string[], userId: string): void {
   const own = eq(smartphoneBuildModel.smartphoneId, smartphoneId);
@@ -105,13 +106,13 @@ async function buildModelsOf(ids: string[]): Promise<Map<string, string[]>> {
   if (ids.length === 0) return map;
   const rows = await db.select().from(smartphoneBuildModel)
     .where(inList(smartphoneBuildModel.smartphoneId, ids))
-    // kolejność dodania (rowid rozstrzyga kody zapisane w tej samej sekundzie)
+    // order of adding (rowid decides between codes saved in the same second)
     .orderBy(asc(smartphoneBuildModel.createdAt), asc(sql`${smartphoneBuildModel}.rowid`));
   for (const r of rows) map.set(r.smartphoneId, [...(map.get(r.smartphoneId) ?? []), r.buildModel]);
   return map;
 }
 
-// ── tryby wideo zbiorczo (jedno zapytanie zamiast jednego na aparat) ─────────────────────────────
+// ── video modes in bulk (one query instead of one per camera) ────────────────────────────────────
 
 export async function videoModesOf(cameraIds: string[]) {
   const map = new Map<string, (typeof cameraVideoMode.$inferSelect)[]>();
@@ -123,9 +124,9 @@ export async function videoModesOf(cameraIds: string[]) {
   return map;
 }
 
-// ── szczegóły telefonu ───────────────────────────────────────────────────────────────────────────
+// ── phone details ────────────────────────────────────────────────────────────────────────────────
 
-/** Szczegóły kilku telefonów naraz, w kolejności podanych id (brakujące są pomijane). */
+/** Details of several phones at once, in the order of the given ids (missing ones are skipped). */
 export async function getSmartphoneDetails(ids: string[]) {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return [];
@@ -139,9 +140,9 @@ export async function getSmartphoneDetails(ids: string[]) {
       .orderBy(asc(camera.submittedAt), asc(camera.id)),
     buildModelsOf(unique),
   ]);
-  const modes = await videoModesOf(cams.map((c) => c.id));
+  const [modes, details] = await Promise.all([videoModesOf(cams.map((c) => c.id)), cameraDetails(cams)]);
 
-  // pola tylko do użytku wewnętrznego: klucz sortowania i powód decyzji moderatora (widzi go zgłaszający)
+  // fields for internal use only: the sort key and the reason for the moderator's decision (the submitter sees it)
   const byId = new Map(rows.map(({ phone: { sortKey: _sortKey, ...phone }, ...r }) => [phone.id, {
     ...phone,
     verified:      phone.verifiedBy !== null,
@@ -150,7 +151,7 @@ export async function getSmartphoneDetails(ids: string[]) {
     brandName:     r.brandName,
     brandLogoUrl:  publicUrl(r.brandLogoUrl),
     buildModels:   codes.get(phone.id) ?? [],
-    cameras:       cams.filter((c) => c.smartphoneId === phone.id)
+    cameras:       details.filter((c) => c.smartphoneId === phone.id)
       .map(({ reviewReason: _reason, ...c }) => ({ ...c, videoModes: modes.get(c.id) ?? [] })),
   }]));
   return ids.map((id) => byId.get(id)).filter((x): x is NonNullable<typeof x> => x !== undefined);
@@ -160,7 +161,7 @@ export async function getSmartphoneDetail(id: string) {
   return (await getSmartphoneDetails([id]))[0] ?? null;
 }
 
-/** Krótki opis telefonów (do list "moje recenzje", "moje aparaty" itp.), mapa id -> opis. */
+/** Short description of phones (for the lists "my reviews", "my cameras" etc.), a map id -> description. */
 export async function phoneSummaries(ids: string[]) {
   const map = new Map<string, { id: string; modelName: string; brandName: string | null; imageUrl: string | null; imageThumbUrl: string | null; imageMediumUrl: string | null }>();
   const unique = [...new Set(ids)];
@@ -174,15 +175,15 @@ export async function phoneSummaries(ids: string[]) {
   return map;
 }
 
-// ── scalanie duplikatów ──────────────────────────────────────────────────────────────────────────
+// ── merging duplicates ───────────────────────────────────────────────────────────────────────────
 
 /**
- * Scala telefon `sourceId` z telefonem `targetId`: aparaty (razem ze zdjęciami), recenzje,
- * ulubione, zgłoszenia i kody modelu przechodzą do telefonu docelowego, liczniki wyświetleń się sumują, a puste
- * pola docelowego (zdjęcie razem z jego źródłem, data premiery, weryfikacja) są uzupełniane ze źródła. Nazwa źródła
- * trafia do kodów modelu (jeśli była inna), żeby kolejne zgłoszenia pod tą nazwą trafiały już do celu.
- * Na końcu telefon źródłowy jest usuwany (jego id prowadzi odtąd do celu), a z nim jego marka, jeśli została pusta
- * i bez logo. Wszystko jednym zapisem. `missing` = telefonu nie ma (np. ktoś właśnie go scalił).
+ * Merges the phone `sourceId` into the phone `targetId`: cameras (with photos), reviews,
+ * favourites, reports and model codes move to the target phone, view counters are added up, and the target's
+ * empty fields (picture with its source, release date, verification) are filled in from the source. The source's name
+ * goes into the model codes (if it was different), so that later submissions under that name reach the target.
+ * Finally the source phone is deleted (its id leads to the target from then on), and with it its brand, if left empty
+ * and without a logo. All in one write. `missing` = the phone doesn't exist (e.g. someone just merged it).
  */
 export async function mergeSmartphones(targetId: string, sourceId: string, userId: string) {
   const result = await atomically(["catalogue", "reviews"], async (w) => {
@@ -202,9 +203,9 @@ export async function mergeSmartphones(targetId: string, sourceId: string, userI
     };
 
     w.add(db.update(camera).set({ smartphoneId: targetId }).where(eq(camera.smartphoneId, sourceId)));
-    await mergeReviewPhones(w, targetId, sourceId); // recenzje, także porównawcze
+    await mergeReviewPhones(w, targetId, sourceId); // reviews, comparisons included
 
-    // ulubione: użytkownik, który miał oba telefony, zostaje z jednym wpisem
+    // favourites: a user who had both phones is left with one entry
     w.add(
       rawStatement(sql`INSERT OR IGNORE INTO ${favorite} (user_id, smartphone_id, added_at)
         SELECT user_id, ${targetId}, added_at FROM ${favorite} WHERE smartphone_id = ${sourceId}`),
@@ -217,13 +218,13 @@ export async function mergeSmartphones(targetId: string, sourceId: string, userI
 
     const { imageUrl, imageSourceUrl, imageAuthor, imageLicence } = target.imageUrl ? target : source;
     w.add(
-      // stare powiadomienia mają otwierać telefon docelowy
+      // old notifications should open the target phone
       rawStatement(sql`UPDATE ${notification} SET payload = json_set(payload, '$.smartphoneId', ${targetId})
         WHERE type IN ('camera_reviewed', 'photo_reviewed') AND json_extract(payload, '$.smartphoneId') = ${sourceId}`),
-      // zgłoszenia: ktoś, kto zgłosił oba telefony, zostaje z jednym otwartym zgłoszeniem (indeks idx_report_open)
+      // reports: someone who reported both phones is left with one open report (index idx_report_open)
       rawStatement(sql`UPDATE OR IGNORE ${report} SET target_id = ${targetId} WHERE target_type = 'phone' AND target_id = ${sourceId}`),
       db.delete(report).where(and(eq(report.targetType, "phone"), eq(report.targetId, sourceId))),
-      // wyświetlenia: zapisane i jeszcze czekające (services/phoneViews.ts); liczone w bazie, bo nie zmieniają numeru wersji
+      // views: saved and still waiting (services/phoneViews.ts); added up in the database, because they don't change the version number
       rawStatement(sql`INSERT INTO ${phoneViewPending} (smartphone_id, n)
         SELECT ${targetId}, n FROM ${phoneViewPending} WHERE smartphone_id = ${sourceId}
         ON CONFLICT (smartphone_id) DO UPDATE SET n = n + excluded.n`),

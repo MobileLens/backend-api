@@ -18,7 +18,7 @@ const admin = await api.createUser({ role: "admin" });
 const phone = await api.createPhone(admin.id);
 
 type Status = "draft" | "pending" | "published" | "hidden";
-/** Recenzja wstawiona wprost do bazy, w dowolnym stanie. */
+/** A review inserted directly into the database, in any state. */
 async function insertReview(authorId: string, status: Status, over: Partial<typeof api.schema.review.$inferInsert> = {}) {
   const id = randomUUID();
   await api.db.insert(api.schema.review).values({ id, authorId, smartphoneId: phone.id, title: "T", contentMarkdown: "Text", status, ...over });
@@ -89,7 +89,7 @@ test("content belongs to the author; a regular user's edit of a published review
   const r = await patch(id, author.token, { title: "  Changed  " });
   assert.equal(r.body.status, "pending");
   assert.equal(r.body.review.title, "Changed");
-  // tytuł z samych spacji nie kasuje poprzedniego
+  // a title of only spaces doesn't clear the previous one
   await patch(id, author.token, { title: "   " });
   assert.equal((await row(id))!.title, "Changed");
 });
@@ -196,7 +196,7 @@ test("an uploaded photo is private until the review is published, and again afte
   assert.deepEqual([await publicly(), await publicly(thumb)], [404, 404]);
 
   await api.request("DELETE", `/api/reviews/${id}`, { token: author.token });
-  // sam oryginał zostaje na 28 dni w koszu
+  // only the original stays, for 28 days in the trash
   assert.deepEqual((await api.storedFiles()).filter((f) => f.includes(key.split(".")[0]!)), [`trash/review-media/${key}`]);
 });
 
@@ -205,7 +205,7 @@ test("a moderator's reason reaches the author and moderators only", async () => 
   const r = await patch(id, moderator.token, { status: "draft", reason: "  Photos are blurry  " });
   assert.equal(r.status, 200);
   assert.equal(r.body.review.statusReason, "Photos are blurry");
-  // powiadomienia z tej samej sekundy nie mają ustalonej kolejności, więc szukamy po recenzji
+  // notifications from the same second have no fixed order, so we search by review
   const told = async (status: Status) => (await get("/api/notifications?limit=100", author.token)).body.data
     .find((x: { payload: { reviewId: string; status: string } }) => x.payload.reviewId === id && x.payload.status === status);
   const n = await told("draft");
@@ -220,7 +220,7 @@ test("a moderator's reason reaches the author and moderators only", async () => 
   const exported = (await get("/api/account/export", author.token)).body.reviews.find((x: { id: string }) => x.id === id);
   assert.equal(exported.statusReason, "Photos are blurry");
 
-  // ponowne wysłanie przez autora nie zmienia powodu, moderator widzi go w kolejce
+  // the author submitting again doesn't change the reason; the moderator sees it in the queue
   await patch(id, author.token, { status: "pending", reason: "because I say so" });
   assert.equal((await row(id))!.statusReason, "Photos are blurry");
   const queued = (await get("/api/reviews/pending?summary=1", moderator.token)).body.find((x: { id: string }) => x.id === id);
@@ -232,9 +232,9 @@ test("a moderator's reason reaches the author and moderators only", async () => 
 });
 
 test("statusReason is missing from what everybody else gets", async () => {
-  // stan, którego API samo nie tworzy: opublikowana z powodem - sprawdza, że pole nie wycieka z publicznych list
+  // a state the API never creates itself: published with a reason; checks that the field doesn't leak from public lists
   const id = await insertReview(author.id, "published", { statusReason: "secret" });
-  const stranger = await api.createUser({ role: "reviewer" }); // bez własnych recenzji na liście
+  const stranger = await api.createUser({ role: "reviewer" }); // without one's own reviews in the list
   for (const token of [undefined, other.token, stranger.token]) {
     for (const path of [`/api/reviews/${id}`, `/api/reviews/${id}?include=comments`, `/api/reviews?smartphone_id=${phone.id}`,
       `/api/reviews?smartphone_id=${phone.id}&summary=1`, `/api/reviews?smartphone_id=${phone.id}&page=1`]) {
@@ -271,7 +271,7 @@ test("a review approved while its author's edit was on the way is not overwritte
   const id = await insertReview(author.id, "pending");
   let release!: () => void;
   const waiting = new Promise<void>((resolve) => { release = resolve; });
-  // treść żądania autora dochodzi dopiero po zatwierdzeniu recenzji
+  // the author's request body arrives only after the review is approved
   const body = new ReadableStream({
     async start(ctrl) { await waiting; ctrl.enqueue(new TextEncoder().encode(JSON.stringify({ contentMarkdown: "Swapped" }))); ctrl.close(); },
   });
@@ -317,7 +317,7 @@ test("an image of somebody else's review can't be attached: neither its thumbnai
   const before = await api.storedFiles();
   assert.deepEqual((await post(other.token, { mediaItems: [{ objectKey: thumb }] })).body.code, "INVALID_MEDIA");
   assert.equal((await post(other.token, { mediaItems: [{ objectKey: key }] })).status, 409);
-  // właściciel może nadal wskazać swój obraz kluczem: zostaje ten sam wiersz i plik
+  // the owner can still point to their image by its key: the same row and file stay
   const own = await patch(id, victim.token, { mediaItems: [{ objectKey: key }] });
   assert.equal(own.status, 200, own.text);
   assert.equal(own.body.review.media[0].id, mediaId);

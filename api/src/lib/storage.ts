@@ -2,13 +2,13 @@ import { env } from "cloudflare:workers";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 /**
- * Pliki leżą w jednym prywatnym zasobniku R2 (env.MEDIA):
- *   <bucket>/<klucz>        - oryginały i miniatury,
- *   tmp/<uuid>              - duże pliki w trakcie wysyłania; reguła R2 usuwa resztki po dniu,
- *   trash/<bucket>/<klucz>  - skasowane oryginały; reguła R2 usuwa je po 28 dniach.
- * O tym, czy plik jest publiczny, decyduje stan w bazie (routes/media.ts), a nie jego położenie: publiczne są pod
- * /media/*, do pozostałych API wydaje podpisane, krótkotrwałe linki.
- * W bazie trzymamy adresy `storage://bucket/klucz` (stare `minio://` nadal są rozpoznawane).
+ * Files are in one private R2 bucket (env.MEDIA):
+ *   <bucket>/<key>        - originals and thumbnails,
+ *   tmp/<uuid>            - large files being uploaded; an R2 rule deletes leftovers after a day,
+ *   trash/<bucket>/<key>  - deleted originals; an R2 rule deletes them after 28 days.
+ * Whether a file is public is decided by the state in the database (routes/media.ts), not by its location: public ones are
+ * under /media/*, and for the others the API issues signed, short-lived links.
+ * The database stores addresses `storage://bucket/key` (the old `minio://` is still recognised).
  */
 export const BUCKETS = {
   photos:        "photos",
@@ -32,7 +32,7 @@ export function publicUrl(url: string | null): string | null {
   if (!url) return null;
   const parsed = parseStorageUrl(url);
   if (parsed) return `${PUBLIC_MEDIA_URL}/${parsed.bucket}/${parsed.key}`;
-  return url; // zwykłe http(s) bez zmian
+  return url; // plain http(s) unchanged
 }
 
 export function parseStorageUrl(url: string): { bucket: BucketName; key: string } | null {
@@ -49,28 +49,28 @@ function isSafeKey(key: string): boolean {
   return key.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..");
 }
 
-/** Klucz obiektu w R2; rzuca błąd, gdy adres nie wskazuje na plik w jednym z naszych bucketów. */
+/** The object's key in R2; throws when the address doesn't point to a file in one of our buckets. */
 export function r2Key(bucket: string, key: string): string {
   if (!BUCKET_NAMES.includes(bucket) || !isSafeKey(key)) throw new Error(`Unsafe storage path: ${bucket}/${key}`);
   return `${bucket}/${key}`;
 }
 
-// ── Warianty obrazów (miniatury) ──────────────────────────────────────────────
-// Leżą obok oryginału: photos/<cam>/<uuid>.jpg -> photos/<cam>/<uuid>.w480.webp, photos/<cam>/<uuid>.w1280.webp
+// ── Image variants (thumbnails) ───────────────────────────────────────────────
+// They are next to the original: photos/<cam>/<uuid>.jpg -> photos/<cam>/<uuid>.w480.webp, photos/<cam>/<uuid>.w1280.webp
 export const VARIANTS = ["w480", "w1280", "w512", "w1024"] as const;
 export type Variant = (typeof VARIANTS)[number];
 
 const VARIANT_SUFFIX = new RegExp(`\\.(${VARIANTS.join("|")})\\.webp$`);
 
-/** Klucz bez rozszerzenia, wspólny dla oryginału i jego miniatur. */
+/** The key without its extension, shared by the original and its thumbnails. */
 const stemOf = (key: string) => key.replace(/\.[^./]+$/, "");
 
 export const variantKey = (key: string, variant: Variant) => `${stemOf(key)}.${variant}.webp`;
 
-/** Wspólna nazwa obrazu, gdy `key` jest miniaturą; null dla oryginału. */
+/** The image's shared name when `key` is a thumbnail; null for an original. */
 export const variantStem = (key: string): string | null => (VARIANT_SUFFIX.test(key) ? key.replace(VARIANT_SUFFIX, "") : null);
 
-/** Oryginał miniatury o podanym `stem` (rozszerzenie oryginału nie wynika z nazwy miniatury); null, gdy go nie ma. */
+/** The original of the thumbnail with this `stem` (its extension doesn't follow from the thumbnail's name); null when there is none. */
 export async function originalOf(bucket: BucketName, stem: string): Promise<string | null> {
   const { objects } = await env.MEDIA.list({ prefix: r2Key(bucket, `${stem}.`), limit: 20 });
   const found = objects.map((o) => o.key.slice(bucket.length + 1)).find((k) => variantStem(k) === null);
@@ -79,31 +79,31 @@ export async function originalOf(bucket: BucketName, stem: string): Promise<stri
 
 const extOf = (key: string) => /\.([a-z0-9]+)$/i.exec(key)?.[1]?.toLowerCase() ?? "";
 
-/** Formaty, z których powstają miniatury. AVIF nie: Cloudflare Images nie umie go odczytać. */
+/** Formats that thumbnails are made from. Not AVIF: Cloudflare Images can't read it. */
 const HAS_VARIANTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "heic"]);
 export const makesVariants = (key: string) => HAS_VARIANTS.has(extOf(key));
 
 /**
- * Adres miniatury do pokazania klientowi albo null, gdy format ich nie ma - klient używa wtedy oryginału. Gdy miniatura
- * jeszcze nie powstała albo się nie udała, pod tym adresem jest oryginał (routes/media.ts).
+ * Thumbnail address to show the client, or null when the format has none; the client then uses the original. While the
+ * thumbnail doesn't exist yet, or couldn't be made, this address serves the original (routes/media.ts).
  */
 export function variantUrl(url: string | null, variant: Variant, isPublic: boolean): string | null {
   const parsed = url ? parseStorageUrl(url) : null;
   if (!parsed) return null;
-  // zdjęcia telefonów w AVIF są sprzed przejścia na Cloudflare i mają miniatury zrobione wcześniej
+  // AVIF phone pictures are from before the move to Cloudflare and have thumbnails made earlier
   if (!makesVariants(parsed.key) && parsed.bucket !== BUCKETS.deviceImages) return null;
   return mediaUrl(storageUrl(parsed.bucket, variantKey(parsed.key, variant)), isPublic);
 }
 
-/** Czy plik jest w magazynie. Adres spoza niego (np. https://) nie jest sprawdzany. */
+/** Whether the file is in storage. An address outside it (e.g. https://) is not checked. */
 export async function fileExists(url: string): Promise<boolean> {
   const parsed = parseStorageUrl(url);
   return !parsed || (await env.MEDIA.head(r2Key(parsed.bucket, parsed.key))) !== null;
 }
 
 /**
- * Usuwa plik i jego miniatury. Oryginał trafia na 28 dni do trash/, żeby dało się cofnąć pomyłkę.
- * Brak pliku nie jest błędem.
+ * Deletes a file and its thumbnails. The original goes to trash/ for 28 days, so that a mistake can be undone.
+ * A missing file is not an error.
  */
 export async function deleteStoredObject(url: string): Promise<void> {
   const parsed = parseStorageUrl(url);
@@ -114,7 +114,7 @@ export async function deleteStoredObject(url: string): Promise<void> {
   await env.MEDIA.delete([key, ...VARIANTS.map((v) => r2Key(parsed.bucket, variantKey(parsed.key, v)))]);
 }
 
-// ── Podpisane linki do plików prywatnych ─────────────────────────────────────
+// ── Signed links to private files ────────────────────────────────────────────
 const API_BASE = (process.env["API_BASE_URL"] ?? "http://localhost:3000").replace(/\/+$/, "");
 const SIGN_SECRET = process.env["BETTER_AUTH_SECRET"] ?? "dev-only-insecure-secret";
 const SIGNED_URL_TTL_S = 60 * 60;
@@ -131,20 +131,20 @@ export function verifySignature(bucket: string, key: string, exp: number, sig: s
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-/** Link do pliku prywatnego, ważny godzinę. Wydawać go tylko po sprawdzeniu uprawnień. */
+/** Link to a private file, valid for an hour. Issue it only after checking permissions. */
 export function signedUrl(url: string | null): string | null {
   if (!url) return null;
   const parsed = parseStorageUrl(url);
   if (!parsed) return url;
-  // Czas wygaśnięcia zaokrąglony do pełnej godziny (link ważny 1-2 h): w tym oknie adres jest
-  // stały, więc aplikacje mogą trzymać obraz w cache zamiast pobierać go przy każdym odświeżeniu.
+  // Expiry rounded to a full hour (the link is valid 1-2 h): within that window the address is
+  // constant, so apps can keep the image in their cache instead of downloading it on every refresh.
   const nowS = Math.floor(Date.now() / 1000);
   const exp = (Math.floor(nowS / SIGNED_URL_TTL_S) + 2) * SIGNED_URL_TTL_S;
   const path = parsed.key.split("/").map(encodeURIComponent).join("/");
   return `${API_BASE}/api/media/private/${parsed.bucket}/${path}?exp=${exp}&sig=${sign(parsed.bucket, parsed.key, exp)}`;
 }
 
-/** Adres do pokazania klientowi: plik publiczny => /media/..., prywatny => podpisany link. */
+/** Address to show the client: public file => /media/..., private => a signed link. */
 export function mediaUrl(url: string | null, isPublic: boolean): string | null {
   return isPublic ? publicUrl(url) : signedUrl(url);
 }

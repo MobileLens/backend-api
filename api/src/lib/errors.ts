@@ -3,10 +3,10 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { langOf, localize } from "./i18n.js";
 
 /**
- * Jednolity format błędów: { error: "<komunikat>", code: "<STAŁY_KOD>", ...extra }.
- * Komunikat jest po angielsku albo po polsku, zależnie od Accept-Language (lub ?lang=pl|en);
- * klient może też sam tłumaczyć na podstawie `code`.
- * `extra` (np. { field: "aperture" }) trafia do odpowiedzi i do szablonu polskiego komunikatu.
+ * Uniform error format: { error: "<message>", code: "<FIXED_CODE>", ...extra }.
+ * The message is in English or Polish, depending on Accept-Language (or ?lang=pl|en);
+ * a client can also translate it itself by `code`.
+ * `extra` (e.g. { field: "aperture" }) goes into the answer and into the template of the Polish message.
  */
 export function fail(
   c: Context<any, any, any>,

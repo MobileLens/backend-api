@@ -1,21 +1,21 @@
 import { BlockList, isIP } from "node:net";
 import type { Context } from "hono";
 
-// Adresy sieci wewnętrznej (praca lokalna, pośrednik): wszyscy wyglądaliby jak jedna osoba.
-// Lepiej wtedy nie limitować po adresie niż zablokować wszystkich naraz.
+// Internal network addresses (local work, a proxy): everyone would look like one person.
+// Then it is better not to limit by address than to block everyone at once.
 const internal = new BlockList();
 internal.addSubnet("10.0.0.0", 8, "ipv4");
 internal.addSubnet("172.16.0.0", 12, "ipv4");
 internal.addSubnet("192.168.0.0", 16, "ipv4");
 internal.addSubnet("127.0.0.0", 8, "ipv4");
 internal.addSubnet("169.254.0.0", 16, "ipv4");
-internal.addAddress("::", "ipv6"); // ::1 po skróceniu do /64; cała podsieć ::/64 objęłaby też adresy IPv4
+internal.addAddress("::", "ipv6"); // ::1 after shortening to /64; the whole ::/64 subnet would also cover IPv4 addresses
 internal.addSubnet("fc00::", 7, "ipv6");
 internal.addSubnet("fe80::", 10, "ipv6");
 
-/** Osiem grup adresu IPv6 (bez skrótu "::"); adres musi być poprawny. */
+/** The eight groups of an IPv6 address (without the "::" shorthand); the address must be valid. */
 function expandIPv6(ip: string): number[] {
-  // końcówka w zapisie IPv4 ("::ffff:1.2.3.4") -> dwie grupy szesnastkowe
+  // ending in IPv4 notation ("::ffff:1.2.3.4") -> two hexadecimal groups
   const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
   const text = v4
     ? ip.slice(0, v4.index) + ((+v4[1]! << 8) | +v4[2]!).toString(16) + ":" + ((+v4[3]! << 8) | +v4[4]!).toString(16)
@@ -29,8 +29,8 @@ function expandIPv6(ip: string): number[] {
 }
 
 /**
- * Adres w postaci używanej w licznikach: IPv4 bez zmian, IPv6 jako pierwsze 64 bity (jedno łącze domowe
- * ma więcej adresów, niż da się policzyć). null = to nie jest adres.
+ * The address in the form used by counters: IPv4 unchanged, IPv6 as its first 64 bits (one home connection
+ * has more addresses than can be counted). null = this is not an address.
  */
 export function normalizeIp(raw: string): string | null {
   const ip = raw.trim().replace(/%.*$/, "");
@@ -39,7 +39,7 @@ export function normalizeIp(raw: string): string | null {
   if (kind !== 6) return null;
   const g = expandIPv6(ip);
   if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
-    return `${g[6]! >> 8}.${g[6]! & 255}.${g[7]! >> 8}.${g[7]! & 255}`; // IPv4 zapisany jako IPv6
+    return `${g[6]! >> 8}.${g[6]! & 255}.${g[7]! >> 8}.${g[7]! & 255}`; // IPv4 written as IPv6
   }
   return `${g.slice(0, 4).map((x) => x.toString(16)).join(":")}::/64`;
 }
@@ -47,8 +47,8 @@ export function normalizeIp(raw: string): string | null {
 let warned = false;
 
 /**
- * Adres klienta z nagłówka CF-Connecting-IP, który zawsze ustawia Cloudflare - klient nie może go podrobić.
- * Jedyne miejsce, które czyta adres z nagłówków. null = nieznany (brak nagłówka albo adres sieci wewnętrznej).
+ * The client's address from the CF-Connecting-IP header, which Cloudflare always sets, so the client can't fake it.
+ * The only place that reads an address from headers. null = unknown (no header, or an internal network address).
  */
 export function clientIp(c: Context<any, any, any>): string | null {
   const raw = c.req.header("cf-connecting-ip");

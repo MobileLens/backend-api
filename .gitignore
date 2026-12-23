@@ -7,12 +7,12 @@ dist/
 data/
 storage/
 
-# na serwerze repozytorium leży w /opt/mobilens, razem z kopiami i hasłami
+# on the old server the repository is in /opt/mobilens, together with backups and passwords
 backup.env
 restic-password
 backups/
 
-# Cloudflare: wynik budowania i lokalne dane; sekrety podawane przy wdrożeniu
+# Cloudflare: build output and local data; secrets passed when deploying
 .cloudflare/
 .wrangler/
 .dev.vars*

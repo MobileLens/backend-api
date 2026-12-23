@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { startApi } from "./helpers.js";
 
-// Żądania, w trakcie których ktoś inny zmienia to samo. `slow` wysyła nagłówki od razu, a treść dopiero po wykonaniu
-// `meanwhile` - tak jak na wolnym łączu - więc kolejność zdarzeń jest zawsze taka sama.
+// Requests during which someone else changes the same thing. `slow` sends the headers at once but the body only after
+// running `meanwhile`, as on a slow connection, so the order of events is always the same.
 const api = await startApi();
 after(() => api.close());
 const { db, schema } = api;
@@ -20,7 +20,7 @@ async function slow(method: string, path: string, token: string, body: object, m
   const bytes = new TextEncoder().encode(JSON.stringify(body));
   const stream = new ReadableStream<Uint8Array>({
     async start(ctrl) {
-      await new Promise((r) => setTimeout(r, 40)); // żądanie dochodzi do czekania na treść
+      await new Promise((r) => setTimeout(r, 40)); // the request gets as far as waiting for the body
       await meanwhile();
       ctrl.enqueue(bytes);
       ctrl.close();
@@ -29,7 +29,7 @@ async function slow(method: string, path: string, token: string, body: object, m
   const res = await api.app.request(path, {
     method, body: stream, duplex: "half", headers: {
       Authorization: `Bearer ${token}`, "Content-Type": "application/json",
-      "Content-Length": String(bytes.length), // bez długości cała treść jest odbierana, zanim zacznie działać endpoint
+      "Content-Length": String(bytes.length), // without a length the whole body is received before the endpoint starts working
     },
   } as RequestInit);
   return { status: res.status, body: await res.json() as any };
@@ -49,7 +49,7 @@ test("a review edited while it is being approved is not published", async () => 
   assert.equal(r.status, 409);
   assert.equal(r.body.code, "ALREADY_REVIEWED");
   assert.equal((await reviewRow(id)).status, "pending");
-  // zwrócenie autorowi nie publikuje niczego, więc nie wymaga ponownego obejrzenia
+  // returning it to the author publishes nothing, so it doesn't need another look
   assert.equal((await slow("PATCH", `/api/reviews/${id}`, mod.token, { status: "draft" }, () =>
     ok(api.request("PATCH", `/api/reviews/${id}`, { token: author.token, body: { title: "New title" } })))).status, 200);
 });
@@ -172,7 +172,7 @@ test("daily maintenance removes everything that is due in batches", async () => 
     INSERT INTO notification (id, user_id, type, payload, created_at) SELECT 'old' || i, ${u.id}, 'role_changed', '{}', ${old} FROM n`);
   const removed = await runDailyMaintenance();
   assert.equal(removed["notifications"], 12000);
-  assert.equal((await api.request("GET", "/api/account/export", { token: u.token })).status, 200); // ważna sesja zostaje
+  assert.equal((await api.request("GET", "/api/account/export", { token: u.token })).status, 200); // the valid session stays
 });
 
 test("two merges and an edit of the same phone at once: every answer is true and nothing is lost", async () => {
