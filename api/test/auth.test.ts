@@ -56,7 +56,7 @@ test("a changed or missing password does not sign in; signing out ends only that
   const wrong = await signIn(u.email, "Wrong1234!pass");
   const unknown = await signIn("nobody@example.com");
   assert.equal(wrong.status, 401);
-  assert.equal(wrong.text, unknown.text); // nie widać, czy konto istnieje
+  assert.equal(wrong.text, unknown.text); // doesn't show whether the account exists
   assert.equal((await api.request("POST", "/api/auth/sign-in/email", { body: { email: u.email } })).status, 400);
 
   const second = await signIn(u.email);
@@ -74,7 +74,7 @@ test("the session stores the address from CF-Connecting-IP, not a made-up X-Forw
   const stored = (await sessionsOf(u.id)).map((s) => s.ipAddress);
   assert.ok(stored.includes("203.0.113.9"));
   assert.ok(!stored.includes("198.51.100.1"));
-  assert.ok(stored.includes("2001:0db8:0001:0002:0000:0000:0000:0000")); // całe /64 jako jeden adres
+  assert.ok(stored.includes("2001:0db8:0001:0002:0000:0000:0000:0000")); // the whole /64 as one address
 });
 
 test("a banned user learns it, with the reason, only with the right password", async () => {
@@ -105,7 +105,7 @@ test("a permanent ban has expiresAt null; expired and revoked bans don't stop an
   const forever = await api.createUser();
   await ban(forever.id);
   assert.equal((await signIn(forever.email)).body.expiresAt, null);
-  // sesja, która przetrwała: ta sama treść z reszty API
+  // a session that survived: the same text from the rest of the API
   const r = await api.request("GET", "/api/favorites", { token: forever.token });
   assert.equal(r.status, 403);
   assert.deepEqual([r.body.code, r.body.reason, r.body.expiresAt], ["USER_BANNED", "Spam in reviews", null]);

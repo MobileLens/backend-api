@@ -1,12 +1,12 @@
 import { WorkflowEntrypoint, type WorkflowStep } from "cloudflare:workers";
 
-/** Pole `result` odpowiedzi; adres pliku jest w nim jeszcze poziom niżej i pojawia się dopiero po zakończeniu eksportu. */
+/** The `result` field of the answer; the file address is one level deeper and appears only once the export has finished. */
 type ExportStatus = { status?: "complete" | "error"; error?: string; at_bookmark?: string; result?: { signed_url?: string } };
 
 /**
- * Nocna kopia bazy do osobnego zasobnika R2 (BACKUPS; reguła R2 usuwa kopie po 28 dniach). D1 pozwala też cofnąć bazę
- * do dowolnej minuty z ostatnich 30 dni (Time Travel), ale tylko dopóki baza istnieje - ta kopia przetrwa jej skasowanie.
- * Bez D1_REST_API_TOKEN kopia się nie uda, a błąd widać w panelu Workflows. Odtwarzanie: DEPLOY.md.
+ * Nightly database backup to a separate R2 bucket (BACKUPS; an R2 rule deletes backups after 28 days). D1 can also be rolled
+ * back to any minute of the last 30 days (Time Travel), but only while the database exists; this copy survives its deletion.
+ * Without D1_REST_API_TOKEN the backup fails and the error shows in the Workflows panel. Restoring: DEPLOY.md.
  */
 export class DatabaseBackup extends WorkflowEntrypoint<Cloudflare.Env> {
   override async run(_event: unknown, step: WorkflowStep): Promise<void> {
@@ -31,7 +31,7 @@ export class DatabaseBackup extends WorkflowEntrypoint<Cloudflare.Env> {
       return at_bookmark;
     });
 
-    // brak adresu = eksport jeszcze trwa, więc krok się powtarza
+    // no address = the export is still running, so the step repeats
     await step.do("save the dump", { retries: { limit: 20, delay: "15 seconds", backoff: "constant" }, timeout: "10 minutes" }, async () => {
       const signedUrl = (await ask({ output_format: "polling", current_bookmark: bookmark })).result?.signed_url;
       if (!signedUrl) throw new Error("the export is not ready yet");

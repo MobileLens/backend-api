@@ -15,20 +15,20 @@ notificationsRouter.use("/*", requireAuth);
 
 function present(n: typeof notification.$inferSelect) {
   let payload: Record<string, unknown> = {};
-  try { payload = JSON.parse(n.payload) ?? {}; } catch { /* zostaje {} */ }
+  try { payload = JSON.parse(n.payload) ?? {}; } catch { /* stays {} */ }
   return { id: n.id, type: n.type, payload, read: n.readAt !== null, createdAt: n.createdAt };
 }
 
 const texts = (values: unknown[]) => [...new Set(values.filter((v): v is string => typeof v === "string"))];
 
-/** Krótkie opisy telefonów z powiadomień. Id telefonu scalonego z innym prowadzi do tamtego. */
+/** Short descriptions of the phones in notifications. The id of a merged phone leads to the one it was merged into. */
 async function phonesOf(ids: string[]) {
   const current = await currentPhoneIds(ids);
   const phones = await phoneSummaries(current);
   return new Map(ids.map((id, i) => [id, phones.get(current[i]!)]));
 }
 
-/** Tytuły recenzji z powiadomień - tylko tych, które odbiorca może zobaczyć (własne i opublikowane). */
+/** Titles of the reviews in notifications, only those the recipient may see (their own and published ones). */
 async function reviewsOf(ids: string[], userId: string) {
   return new Map((await db.select({ id: review.id, title: review.title }).from(review)
     .where(and(inList(review.id, ids), or(eq(review.authorId, userId), eq(review.status, "published")))))
@@ -36,8 +36,8 @@ async function reviewsOf(ids: string[], userId: string) {
 }
 
 /**
- * Powiadomienia z polami `phone` i `review` (czego dotyczą). Czytane przy wyświetlaniu, nie zapisane w payload,
- * więc nazwy są aktualne; null = telefonu albo recenzji już nie ma, albo ten typ ich nie dotyczy.
+ * Notifications with the fields `phone` and `review` (what they concern). Read when shown, not stored in payload,
+ * so the names are current; null = the phone or review no longer exists, or this type doesn't concern one.
  */
 async function withSubjects(rows: (typeof notification.$inferSelect)[], userId: string) {
   const list = rows.map(present);
@@ -50,7 +50,7 @@ async function withSubjects(rows: (typeof notification.$inferSelect)[], userId: 
   }));
 }
 
-// ?unread=1 - tylko nieprzeczytane; paginacja ?page=&limit=
+// ?unread=1 - only unread; pagination ?page=&limit=
 notificationsRouter.get("/", async (c) => {
   const u = c.get("user");
   const { page, limit, offset } = clampPage(c, 30, 100);

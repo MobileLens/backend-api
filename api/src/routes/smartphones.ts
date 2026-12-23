@@ -33,26 +33,26 @@ import { randomUUID } from "node:crypto";
 const smartphonesRouter = new Hono<{ Variables: HonoVariables }>();
 type Ctx = Context<{ Variables: HonoVariables }>;
 
-// Katalog nie zawiera danych zależnych od użytkownika, więc odpowiedzi mogą być krótko
-// przechowywane w cache klienta; ETag pozwala odświeżyć je odpowiedzią 304 bez treści.
-// Czasy są krótkie, żeby zmiany moderatora (weryfikacja, nowe aparaty) były szybko widoczne.
+// The catalogue holds no user-dependent data, so answers may be kept
+// briefly in the client's cache; the ETag allows refreshing them with a 304 without a body.
+// The times are short so that moderators' changes (verification, new cameras) show quickly.
 const CATALOGUE_CACHE = "public, max-age=30, stale-while-revalidate=120";
 function publicCache(c: Ctx) { c.header("Cache-Control", CATALOGUE_CACHE); }
 
-const NEW_BRAND = "new brand"; // id telefonów to UUID, więc się z tym nie pomyli
+const NEW_BRAND = "new brand"; // phone ids are UUIDs, so it can't be confused with this
 const DATE_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 
 const parseFail = (c: Ctx, e: ParseError) =>
   fail(c, 400, e.code, e.message, e.field ? { field: e.field } : undefined);
 
-/** Osobny limit na adres dla zapytań z filtrami aparatu (najdroższych); null = wolno. */
+/** A separate per-address limit for queries with camera filters (the most expensive); null = allowed. */
 const checkCameraFilters = async (c: Ctx, q: CatalogueQuery) => (hasCameraFilters(q) ? checkAddress(c, "cameraFilters") : null);
 
 /**
- * Zakresy filtrów wyszukiwarki z wartości obecnych w katalogu (koła wyboru w aplikacjach):
- * dla każdego typu aparatu min/max ekwiwalentnej ogniskowej, przysłony, matrycy, rozdzielczości
- * i lista fps trybów wideo, największy fps dla progów rozdzielczości (videoMaxFpsByWidth).
- * `types` - zatwierdzone tylne aparaty według typu, `front` - zatwierdzone przednie razem. ?verified= jak w GET /.
+ * Ranges of the search filters from values present in the catalogue (the pickers in the apps):
+ * for each camera type the min/max of equivalent focal length, aperture, sensor, resolution
+ * and the list of video mode fps, plus the highest fps for resolution thresholds (videoMaxFpsByWidth).
+ * `types` - approved rear cameras by type, `front` - approved front cameras together. ?verified= as in GET /.
  */
 const FACETS_CACHE = "public, max-age=300, stale-while-revalidate=3600";
 smartphonesRouter.get("/facets", etag({ weak: true }), async (c) => {
@@ -65,8 +65,8 @@ smartphonesRouter.get("/facets", etag({ weak: true }), async (c) => {
 });
 
 /**
- * Nazwy marek i modeli z katalogu (wszystkie telefony, jak GET / bez ?verified) - słownik do poprawiania
- * literówek w wyszukiwarce aplikacji. Musi być przed /:id.
+ * Brand and model names from the catalogue (all phones, like GET / without ?verified): a dictionary for correcting
+ * typos in the apps' search. Must come before /:id.
  */
 smartphonesRouter.get("/names", etag({ weak: true }), async (c) => {
   c.header("Cache-Control", FACETS_CACHE);
@@ -79,15 +79,15 @@ smartphonesRouter.get("/compare", etag({ weak: true }), async (c) => {
   if (ids.length < 2) return fail(c, 400, "TOO_FEW_IDS", "Provide at least 2 ids");
   if (ids.length > 4) return fail(c, 400, "TOO_MANY_IDS", "You can compare at most 4 phones");
   publicCache(c);
-  // scalone telefony pod starym id; dwa telefony scalone w jeden są w odpowiedzi raz
+  // merged phones under their old id; two phones merged into one appear in the answer once
   return c.json(await getSmartphoneDetails([...new Set(await currentPhoneIds(ids))]));
 });
 
 /**
- * Telefon po kodzie modelu z urządzenia (Android Build.MODEL, np. "SM-S928B"; iOS "iPhone16,1").
- *   model (wymagany) - najpierw dokładne dopasowanie kodu (bez wielkości liter), potem nazwy modelu
- *   brand (opcjonalny) - nazwa marki zawężająca wynik
- * Zwraca to samo co GET /:id albo 404.
+ * A phone by the model code from the device (Android Build.MODEL, e.g. "SM-S928B"; iOS "iPhone16,1").
+ *   model (required) - first an exact match of the code (ignoring letter case), then of the model name
+ *   brand (optional) - brand name that narrows the result
+ * Returns the same as GET /:id, or 404.
  */
 smartphonesRouter.get("/by-model", async (c) => {
   const model = (c.req.query("model") ?? "").trim();
@@ -114,25 +114,26 @@ smartphonesRouter.get("/by-model", async (c) => {
 });
 
 /**
- * Katalog telefonów.
- *   q               - fraza; każde słowo musi pasować do nazwy modelu, marki LUB kodu modelu
- *   brand_id        - marka; kilka: brand_id=a,b,c albo powtórzony parametr (maks. 20)
- *   sort            - name (domyślnie, bez rozróżniania wielkości liter) | brand (marka, potem model) | trending | new
+ * Phone catalogue.
+ *   q               - phrase; every word must match the model name, the brand OR a model code
+ *   brand_id        - brand; several: brand_id=a,b,c or a repeated parameter (max 20)
+ *   sort            - name (default, ignoring letter case) | brand (brand, then model) | trending | new
  *   camera_type     - wide | ultrawide | tele | macro | other
  *   facing          - back | front | other
- *   ois             - none | optical | sensor_shift; kilka po przecinku
- *   eq_focal_min/max - ekwiwalent ogniskowej (mm, po przeliczeniu na pełną klatkę)
- *   eq_aperture_min/max - ekwiwalentny numer przysłony (f * crop factor); zakres przysłony aparatu
- *                     (od najszerszej do najwęższej) musi przecinać się z podanym zakresem
- *   resolution_min  - minimalna rozdzielczość matrycy (Mpx)
- *   resolution_max  - maksymalna rozdzielczość matrycy (Mpx)
- *   sensor_den_min/max - rozmiar matrycy jako mianownik formatu ("1/1.28" -> 1.28; mniejszy = większa matryca)
- *   variable_aperture / optical_zoom - "true": tylko aparaty ze zmienną przysłoną / zoomem optycznym
- *   video_min_width / video_min_fps - aparat ma tryb wideo z dłuższym bokiem >= i fps >= (ten sam tryb)
- *   verified        - "true": tylko zweryfikowane przez moderatora, "false": tylko niezweryfikowane
- *   release_from/to - zakres daty premiery (YYYY, YYYY-MM lub YYYY-MM-DD)
- * Filtry aparatu muszą być spełnione przez JEDEN zatwierdzony aparat danego telefonu.
- * Kilka różnych aparatów naraz (np. szeroki i tele): POST /search.
+ *   ois             - none | optical | sensor_shift; several, comma-separated
+ *   eq_focal_min/max - overlap with the equivalent focal length range (mm, converted to full frame)
+ *   eq_aperture_min/max - equivalent f-number (f * crop factor); the camera's aperture range
+ *                     (from the widest to the narrowest) must overlap the given range
+ *   resolution_min  - minimum sensor resolution (MP)
+ *   resolution_max  - maximum sensor resolution (MP)
+ *   sensor_id / sensor_model - exact match, ignoring letter case
+ *   sensor_den_min/max - sensor size as the denominator of its format ("1/1.28" -> 1.28; smaller = larger sensor)
+ *   variable_aperture / optical_zoom - "true": only cameras with variable aperture / optical zoom
+ *   video_min_width / video_min_fps - the camera has a video mode with the longer side >= and fps >= (the same mode)
+ *   verified        - "true": only verified by a moderator, "false": only unverified
+ *   release_from/to - range of release dates (YYYY, YYYY-MM or YYYY-MM-DD)
+ * Camera filters must all be met by ONE approved camera of the phone.
+ * Several different cameras at once (e.g. wide and tele): POST /search.
  */
 smartphonesRouter.get("/", etag({ weak: true }), async (c) => {
   const parsed = parseCatalogueQuery((n) => c.req.query(n), (n) => c.req.queries(n));
@@ -144,16 +145,17 @@ smartphonesRouter.get("/", etag({ weak: true }), async (c) => {
 });
 
 /**
- * Wyszukiwanie z treścią JSON (ta sama odpowiedź co GET /):
+ * Search with a JSON body (the same answer as GET /):
  * { q?, brandIds?: string[], sort?, verified?: boolean, releaseFrom?, releaseTo?, page?, limit?,
  *   cameras?: [{ type?, facing?, ois?: string[], eqFocalMin?, eqFocalMax?, eqApertureMin?, eqApertureMax?,
- *                resolutionMin?, resolutionMax?, sensorDenominatorMin?, sensorDenominatorMax?, variableAperture?, opticalZoom?,
+ *                resolutionMin?, resolutionMax?, sensorId?, sensorModel?, sensorDenominatorMin?, sensorDenominatorMax?,
+ *                variableAperture?, opticalZoom?,
  *                videoMinWidth?, videoMinFps? }],
  *   allBackCamerasVideo?: { minWidth?, minFps? }, frontCameraCountMin?: 1-5 }
- * Każdy element `cameras` to osobny aparat: telefon musi mieć aparat spełniający każdy z nich.
- * videoMinWidth/videoMinFps: aparat ma tryb wideo spełniający oba warunki (w jednym trybie).
- * allBackCamerasVideo: KAŻDY zatwierdzony tylny aparat wide/ultrawide/tele ma taki tryb (makro pomijane).
- * frontCameraCountMin: telefon ma co najmniej tyle zatwierdzonych przednich aparatów.
+ * Each item of `cameras` is a separate camera: the phone must have a camera that meets each of them.
+ * videoMinWidth/videoMinFps: the camera has a video mode meeting both conditions (in one mode).
+ * allBackCamerasVideo: EVERY approved rear wide/ultrawide/tele camera has such a mode (macro is skipped).
+ * frontCameraCountMin: the phone has at least this many approved front cameras.
  */
 smartphonesRouter.post("/search", async (c) => {
   const body = await c.req.json().catch(() => null);
@@ -165,8 +167,8 @@ smartphonesRouter.post("/search", async (c) => {
 });
 
 
-// Tylko odczyt: nie zwiększa viewCount (patrz POST /:id/view).
-// Id telefonu scalonego z innym (stare linki, ulubione gościa) zwraca telefon docelowy, z jego nowym id.
+// Read only: doesn't increase viewCount (see POST /:id/view).
+// The id of a merged phone (old links, guest favourites) returns the target phone, with its new id.
 smartphonesRouter.get("/:id", etag({ weak: true }), async (c) => {
   const detail = await getSmartphoneDetail(await currentPhoneId(c.req.param("id") as string));
   if (!detail) return fail(c, 404, "NOT_FOUND", "Not found");
@@ -175,7 +177,7 @@ smartphonesRouter.get("/:id", etag({ weak: true }), async (c) => {
 });
 
 
-/** Filtry galerii: aparat (camera_id), strona aparatu (facing); tylko zatwierdzone aparaty. */
+/** Gallery filters: camera (camera_id), side of the camera (facing); approved cameras only. */
 function galleryFilter(c: Ctx, smartphoneId: string, statusCond: SQL): { where: SQL } | { error: Response } {
   const conds: SQL[] = [eq(camera.smartphoneId, smartphoneId), eq(camera.status, "approved"), statusCond];
   const cameraId = c.req.query("camera_id");
@@ -190,8 +192,8 @@ function galleryFilter(c: Ctx, smartphoneId: string, statusCond: SQL): { where: 
   return { where: and(...conds)! };
 }
 
-// Galeria zdjęć: photo nie ma smartphoneId, więc join idzie przez camera.
-// thumbUrl (480 px) i mediumUrl (1280 px) to miniatury WebP; null, gdy format ich nie ma - wtedy url.
+// Photo gallery: photo has no smartphoneId, so the join goes through camera.
+// thumbUrl (480 px) and mediumUrl (1280 px) are WebP thumbnails; null when the format has none, then use url.
 smartphonesRouter.get("/:id/photos", async (c) => {
   const id = await currentPhoneId(c.req.param("id") as string);
   const { page, limit, offset } = clampPage(c, 20, 50);
@@ -208,12 +210,13 @@ smartphonesRouter.get("/:id/photos", async (c) => {
       widthPx:    photo.widthPx,
       heightPx:   photo.heightPx,
       uploadDate: photo.uploadDate,
-      // parametry zdjęcia wysłane przez aplikację (plik nie ma EXIF, bo aplikacja usuwa metadane)
-      exifFocalLength:  photo.exifFocalLength,   // ogniskowa rzeczywista, mm
-      exifAperture:     photo.exifAperture,      // liczba f
+      // photo parameters sent by the app (the file has no EXIF, because the app removes metadata)
+      exifFocalLength:  photo.exifFocalLength,   // actual focal length, mm
+      exifFocalLength35mm: photo.exifFocalLength35mm, // 35 mm equivalent from the photo
+      exifAperture:     photo.exifAperture,      // f-number
       exifIso:          photo.exifIso,
-      exifShutterSpeed: photo.exifShutterSpeed,  // czas naświetlania w sekundach (0.00137 = 1/731 s)
-      exifDigitalZoom:  photo.exifDigitalZoom,   // zoom cyfrowy klatki (1 = bez zoomu, 2 = wycinek 2x)
+      exifShutterSpeed: photo.exifShutterSpeed,  // exposure time in seconds (0.00137 = 1/731 s)
+      exifDigitalZoom:  photo.exifDigitalZoom,   // digital zoom of the frame (1 = no zoom, 2 = 2x crop)
     })
     .from(photo)
     .innerJoin(camera, eq(photo.cameraId, camera.id))
@@ -239,14 +242,14 @@ smartphonesRouter.get("/:id/photos", async (c) => {
 });
 
 
-// Liczy wyświetlenie. Frontend woła to raz, przy wejściu na ekran szczegółów.
-// Do viewCount trafia z opóźnieniem do 5 minut (services/phoneViews.ts).
+// Counts a view. The frontend calls it once, on entering the detail screen.
+// It reaches viewCount with a delay of up to 5 minutes (services/phoneViews.ts).
 smartphonesRouter.post("/:id/view", async (c) => {
   const id = await currentPhoneId(c.req.param("id") as string);
 
   const phone = (await db.select({ id: smartphone.id }).from(smartphone).where(eq(smartphone.id, id)))[0];
   if (!phone) return fail(c, 404, "NOT_FOUND", "Not found");
-  // ten sam adres zwiększa licznik tego samego telefonu najwyżej raz na 30 minut
+  // one address increases the counter of the same phone at most once per 30 minutes
   if (await take(`view ${clientIp(c) ?? "unknown"} ${id}`, COUNTED_ONCE) !== null) return c.json({ counted: false });
 
   await addView(id);
@@ -254,7 +257,7 @@ smartphonesRouter.post("/:id/view", async (c) => {
 });
 
 
-/** Skąd jest zdjęcie telefonu i maksymalna długość każdego pola. */
+/** Where the phone picture comes from, and the maximum length of each field. */
 const IMAGE_SOURCE_FIELDS = { imageSourceUrl: 512, imageAuthor: 256, imageLicence: 128 } as const;
 type ImageSource = Partial<Record<keyof typeof IMAGE_SOURCE_FIELDS, string | null>>;
 const imageSourceKeys = Object.keys(IMAGE_SOURCE_FIELDS) as (keyof typeof IMAGE_SOURCE_FIELDS)[];
@@ -263,7 +266,7 @@ function isHttpUrl(s: string): boolean {
   try { return ["http:", "https:"].includes(new URL(s).protocol); } catch { return false; }
 }
 
-/** Pola źródła zdjęcia z treści żądania; pominięte pole nie trafia do wyniku, puste = null. Response = błąd. */
+/** Picture source fields from the request body; a field left out is not in the result, an empty one = null. Response = error. */
 function readImageSource(c: Ctx, body: Record<string, unknown>): ImageSource | Response {
   const out: ImageSource = {};
   for (const field of imageSourceKeys) {
@@ -282,7 +285,7 @@ function readImageSource(c: Ctx, body: Record<string, unknown>): ImageSource | R
   return out;
 }
 
-/** Źródło nowego zdjęcia: wymagane dopiero przy REQUIRE_IMAGE_SOURCE=true, bo obecny panel WWW go nie wysyła. */
+/** Source of a new picture: required only with REQUIRE_IMAGE_SOURCE=true, because the current web panel doesn't send it. */
 function missingImageSource(c: Ctx, source: ImageSource): Response | null {
   if (process.env["REQUIRE_IMAGE_SOURCE"] !== "true") return null;
   const field = imageSourceKeys.find((k) => !source[k]);
@@ -290,17 +293,17 @@ function missingImageSource(c: Ctx, source: ImageSource): Response | null {
 }
 
 
-// Dodawanie telefonu do katalogu.
-//  - zwykły użytkownik (BPMN 2.4: "My phone" -> "Submit camera data"): zakłada wpis NIEZWERYFIKOWANY
-//    (verifiedBy = null); moderator potwierdza go później przez PATCH /:id,
-//  - moderator/administrator ("Add device"): wpis od razu zweryfikowany.
-// Marka: brandId albo brandName (marka jest dopasowywana bez względu na wielkość liter i niewidoczne znaki,
-// a gdy jej nie ma - tworzona; aplikacja mobilna zna tylko napis z Build.MANUFACTURER).
-// buildModels: kody modelu z urządzenia (Build.MODEL / identyfikator iOS). Jeśli któryś kod jest już
-// przypisany do telefonu w katalogu, API zwraca ten telefon (200, existing:true), nawet gdy nazwa się różni.
-// Ten sam model tej samej marki nie zostanie zdublowany: API zwraca istniejący wpis (200, existing:true).
-// Limity (429 PHONE_LIMIT_REACHED) dotyczą tylko nowych telefonów i marek, a odmowa niczego nie zapisuje.
-// ?include=cameras - odpowiedź w kształcie GET /:id (z aparatami, marką i kodami) + existing.
+// Adding a phone to the catalogue.
+//  - ordinary user (BPMN 2.4: "My phone" -> "Submit camera data"): creates an UNVERIFIED entry
+//    (verifiedBy = null); a moderator confirms it later with PATCH /:id,
+//  - moderator/administrator ("Add device"): the entry is verified at once.
+// Brand: brandId or brandName (the brand is matched ignoring letter case and invisible characters,
+// and created when missing; the mobile app only knows the text from Build.MANUFACTURER).
+// buildModels: model codes from the device (Build.MODEL / iOS identifier). If a code is already
+// assigned to a phone in the catalogue, the API returns that phone (200, existing:true), even when the name differs.
+// The same model of the same brand is not duplicated: the API returns the existing entry (200, existing:true).
+// Limits (429 PHONE_LIMIT_REACHED) concern only new phones and brands, and a refusal saves nothing.
+// ?include=cameras - answer in the shape of GET /:id (with cameras, brand and codes) + existing.
 smartphonesRouter.post("/", requireAuth, async (c) => {
   const user = c.get("user");
   const isStaff = hasRole(user.role, "moderator");
@@ -332,7 +335,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
   if (buildModels === null) {
     return fail(c, 400, "INVALID_FIELD", "buildModels must be a list of up to 20 non-empty strings (max 128 characters)", { field: "buildModels" });
   }
-  // zdjęcie urządzenia (i jego źródło) może ustawić tylko moderator (upload /device-image jest dla moderatora)
+  // only a moderator may set the device picture (and its source); the /device-image upload is for moderators
   const imageUrl = isStaff && typeof body.imageUrl === "string" && body.imageUrl ? body.imageUrl : null;
   let imageSource: ImageSource = {};
   if (imageUrl) {
@@ -358,29 +361,29 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
     createdAt:   new Date(),
   };
 
-  // Szukanie, limity i zapis razem; po odmowie nic nie zostaje.
-  // Wynik: id istniejącego telefonu, odpowiedź z odmową, NEW_BRAND (brakuje marki) albo null (dodano newPhone).
+  // Search, limits and write together; nothing remains after a refusal.
+  // Result: the id of an existing phone, a refusal, NEW_BRAND (the brand is missing) or null (newPhone added).
   let brandCreated = false;
   const save = (brandAllowed: boolean) => atomically(["catalogue"], async (w): Promise<string | Response | null> => {
     brandCreated = false;
-    // 1. kod modelu z urządzenia już jest w katalogu
+    // 1. the model code from the device is already in the catalogue
     const byCode = await findPhoneIdByBuildModels(buildModels);
     if (byCode) return byCode;
 
-    // 2. marka (null = nowa)
+    // 2. brand (null = new)
     const brandId = brandIdIn
       ? (await db.select({ id: brand.id }).from(brand).where(eq(brand.id, brandIdIn)))[0]?.id ?? null
       : await findBrandId(brandName);
     if (brandIdIn && !brandId) return fail(c, 404, "BRAND_NOT_FOUND", "Brand not found");
 
-    // 3. duplikat: ta sama marka + ten sam model (bez względu na wielkość liter)
+    // 3. duplicate: the same brand + the same model (ignoring letter case)
     const dup = brandId && (await db.select({ id: smartphone.id }).from(smartphone).where(and(
       eq(smartphone.brandId, brandId),
       sql`lower(${smartphone.modelName}) = ${modelName.toLowerCase()}`,
     )))[0];
     if (dup) return dup.id;
 
-    // 4. limity
+    // 4. limits
     if (!isStaff) {
       const since = new Date(Date.now() - 24 * 3600 * 1000);
       const n = (await db.select({ n: sql<number>`count(*)` }).from(smartphone)
@@ -392,7 +395,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
     }
     if (!brandId && !brandAllowed) return NEW_BRAND;
 
-    // 5. zapis
+    // 5. write
     const added = brandId ? null : newBrand(brandName, null, user.id);
     if (added) { brandCreated = true; w.add(db.insert(brand).values(added)); }
     newPhone.brandId = brandId ?? added!.id;
@@ -401,12 +404,12 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
     return null;
   });
 
-  // Miejsce w limicie nowych marek zajmujemy dopiero, gdy marki naprawdę brakuje, i oddajemy, gdy jednak nie powstała.
+  // We take a place in the new-brand limit only when the brand is really missing, and give it back if it isn't created after all.
   let found = await save(false);
   if (found === NEW_BRAND) {
     const day = usageDay();
     if (!(await takeNewBrand(user))) {
-      // ten sam kod co przy telefonach: aplikacje mają do niego komunikat "spróbuj jutro"
+      // the same code as for phones: the apps have a "try tomorrow" message for it
       return fail(c, 429, "PHONE_LIMIT_REACHED", "Too many new brands today. Please try again tomorrow.");
     }
     found = await save(true);
@@ -418,7 +421,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
     await attachFreeBuildModels(user, found, buildModels);
     const detail = await getSmartphoneDetail(found);
     if (includeDetail) return c.json({ ...detail, existing: true }, 200);
-    if (!detail) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found"); // usunięty przed chwilą
+    if (!detail) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found"); // deleted a moment ago
     const { cameras: _cameras, brandName: _b, brandLogoUrl: _l, ...row } = detail;
     return c.json({ ...row, existing: true }, 200);
   }
@@ -436,9 +439,9 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
 
 
 /**
- * Scalenie duplikatów (moderator): telefon z treści { sourceId } zostaje włączony do telefonu z adresu.
- * Aparaty ze zdjęciami, recenzje, ulubione i kody modelu przechodzą do telefonu docelowego,
- * a duplikat jest usuwany (jego id prowadzi odtąd do telefonu docelowego). Zwraca szczegóły telefonu docelowego i liczbę przeniesionych elementów.
+ * Merging duplicates (moderator): the phone in the body { sourceId } is merged into the phone in the URL.
+ * Cameras with photos, reviews, favourites and model codes move to the target phone,
+ * and the duplicate is deleted (its id leads to the target phone from then on). Returns the target's details and the number of moved items.
  */
 smartphonesRouter.post("/:id/merge", requireRole("moderator"), limitUser("writes"), async (c) => {
   const targetId = c.req.param("id") as string;
@@ -456,8 +459,8 @@ smartphonesRouter.post("/:id/merge", requireRole("moderator"), limitUser("writes
 });
 
 
-// Edycja i weryfikacja telefonu przez moderatora. buildModels zastępuje całą listę kodów modelu.
-// Nowe albo usunięte zdjęcie bez podanego źródła kasuje źródło poprzedniego zdjęcia.
+// A moderator edits and verifies a phone. buildModels replaces the whole list of model codes.
+// A new or removed picture without a given source clears the previous picture's source.
 smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), async (c) => {
   const user = c.get("user");
   const id = c.req.param("id") as string;
@@ -501,8 +504,8 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
     }
 
     const updates: Partial<typeof smartphone.$inferInsert> = { verifiedBy: user.id };
-    if (existing.imageUrl) Object.assign(updates, imageSource); // bez zdjęcia nie ma czego opisywać
-    // odesłany z powrotem adres publiczny to wciąż to samo zdjęcie
+    if (existing.imageUrl) Object.assign(updates, imageSource); // without a picture there is nothing to describe
+    // the public address sent back is still the same picture
     if (imageUrl !== undefined && (imageUrl || null) !== existing.imageUrl && (imageUrl || null) !== publicUrl(existing.imageUrl)) {
       const missing = imageUrl ? missingImageSource(c, imageSource) : null;
       if (missing) return missing;
@@ -524,17 +527,17 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
 });
 
 
-// Usunięcie telefonu razem z jego aparatami i zdjęciami.
+// Deleting a phone together with its cameras and photos.
 smartphonesRouter.delete("/:id", requireRole("admin"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
-  // Wszystkie wiersze jednym zapisem: albo znika całość, albo nic. Pliki dopiero po nim.
+  // All rows in one write: either everything goes or nothing does. The files only after it.
   const files = await atomically(["catalogue", "photos", "reviews"], async (w) => {
     const phone = (await db.select({ brandId: smartphone.brandId }).from(smartphone).where(eq(smartphone.id, id)))[0];
     if (!phone) return null;
     const cameraIds = (await db.select({ id: camera.id }).from(camera).where(eq(camera.smartphoneId, id))).map((r) => r.id);
     const cameraFiles = (await deleteCameraRows(w, cameraIds)).files;
-    // recenzje porównawcze zostają (z kolejnym telefonem jako głównym); recenzje tylko o tym telefonie
-    // znikają kaskadowo razem z nim, a ich pliki usuwamy
+    // comparison reviews stay (with the next phone as the main one); reviews only about this phone
+    // are deleted with it by cascade, and we delete their files
     const reviewFiles = await detachPhoneFromReviews(w, id);
     w.add(db.delete(smartphone).where(eq(smartphone.id, id)));
     dropBrandIfAbandoned(w, phone.brandId);

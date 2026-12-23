@@ -18,18 +18,18 @@ export class UploadError extends Error {
 export type ParsedUpload = {
   fields: Record<string, string>;
   file: Source;
-  /** Usuwa plik tymczasowy. Zawsze wołaj w `finally`. */
+  /** Deletes the temporary file. Always call it in `finally`. */
   cleanup: () => Promise<void>;
 };
 
 /**
- * Strumieniowo parsuje multipart/form-data: plik większy niż PART_BYTES trafia do R2 (tmp/), a nie do pamięci,
- * więc jej zużycie nie zależy od rozmiaru pliku. Całe żądanie ponad `maxBodyBytes`
- * jest przerywane w trakcie odbioru (żądanie bez Content-Length nie zdradza rozmiaru wcześniej).
- * `onReceived` dostaje liczbę odebranych bajtów, także gdy odbiór się nie udał.
+ * Parses multipart/form-data as a stream: a file larger than PART_BYTES goes to R2 (tmp/) rather than memory,
+ * so memory use doesn't depend on file size. A whole request over `maxBodyBytes`
+ * is cut off while being received (a request without Content-Length doesn't reveal its size earlier).
+ * `onReceived` gets the number of bytes received, also when receiving failed.
  *
- * Pola wymienione w `required` muszą być wysłane PRZED polem `file`.
- * Pozostałe (opcjonalne) pola mogą być przed albo po pliku.
+ * Fields listed in `required` must be sent BEFORE the `file` field.
+ * The other (optional) fields may come before or after the file.
  */
 export async function parseMultipartUpload(
   req: Request,
@@ -68,7 +68,7 @@ export async function parseMultipartUpload(
   try {
     bb = Busboy({
       headers: { "content-type": contentType },
-      // busboy zgłasza przekroczenie już przy rozmiarze równym limitowi, stąd + 1
+      // busboy reports the limit as exceeded already at a size equal to it, hence + 1
       limits: { files: 1, fields: 30, fieldSize: 4096, fileSize: opts.maxFileBytes + 1 },
     });
   } catch {
@@ -88,7 +88,7 @@ export async function parseMultipartUpload(
   });
 
   bb.on("file", (name, stream) => {
-    // Nadmiarowe / źle nazwane pliki ignorujemy (opróżniamy strumień).
+    // Extra or wrongly named files are ignored (the stream is drained).
     if (name !== "file" || state.file || state.filePromise || state.failure) {
       stream.resume();
       return;
@@ -142,7 +142,7 @@ export async function parseMultipartUpload(
     await closed;
     await state.filePromise;
   } catch (err) {
-    await state.filePromise; // zapis musi się zakończyć, zanim go porzucimy
+    await state.filePromise; // the write must finish before we abandon it
     await discard();
     throw err instanceof UploadError ? err : new UploadError(400, "INVALID_BODY", "Malformed or interrupted multipart body");
   } finally {

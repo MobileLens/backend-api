@@ -28,5 +28,5 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      # worker.test.ts sam buduje Workera (cf build) i uruchamia go w workerd
+      # worker.test.ts builds the Worker itself (cf build) and runs it in workerd
       - run: npm test

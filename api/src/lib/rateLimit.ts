@@ -5,8 +5,8 @@ import { take } from "./counter.js";
 import { fail } from "./errors.js";
 import { SIGN_UPS_PER_ADDRESS, STAFF_MULTIPLIER, type AddressLimit, type UserLimit } from "./limits.js";
 
-// Limity na minutę liczy Cloudflare (Rate Limiting): bez zapytań do bazy, ale osobno w każdej lokalizacji i w przybliżeniu.
-// Nie podaje, ile zostało do końca okna, więc Retry-After to zawsze cała minuta.
+// Per-minute limits are counted by Cloudflare (Rate Limiting): no database queries, but separately in each location and
+// approximately. It doesn't say how much of the window is left, so Retry-After is always a full minute.
 const WINDOW_S = 60;
 
 const byAddress: Record<AddressLimit, RateLimit> = {
@@ -22,10 +22,10 @@ const byUser: Record<UserLimit, RateLimit> = {
   favorites: env.LIMIT_FAVORITES,
 };
 
-const logged = new Map<string, number>(); // klucz -> do kiedy nie powtarzać wpisu
+const logged = new Map<string, number>(); // key -> until when not to repeat the entry
 const MAX_LOGGED = 5000;
 
-/** Wpis "[limits]" raz na okno (w jednej instancji Workera), a nie przy każdej odmowie. */
+/** The "[limits]" entry once per window (in one Worker instance) rather than on every refusal. */
 export function logLimitOnce(key: string, windowS: number): void {
   const now = Date.now();
   if ((logged.get(key) ?? 0) > now) return;
@@ -34,19 +34,19 @@ export function logLimitOnce(key: string, windowS: number): void {
   console.warn(`[limits] ${key}: refused for ${windowS} s`);
 }
 
-/** Tylko dla testów. */
+/** Only for tests. */
 export function resetLimitLog(): void { logged.clear(); }
 
-/** 429 z nagłówkiem Retry-After (w sekundach). */
+/** 429 with a Retry-After header (in seconds). */
 export function tooMany(c: Context<any, any, any>, retryAfterS: number): Response {
   c.header("Retry-After", String(retryAfterS));
   return fail(c, 429, "RATE_LIMITED", "Too many requests. Please try again later.");
 }
 
-/** Adres do limitów; null = nieznany (patrz clientIp) albo limity na adres są wyłączone. */
+/** The address for limits; null = unknown (see clientIp), or the per-address limits are off. */
 const limitedIp = (c: Context<any, any, any>) => (process.env["ADDRESS_LIMITS"] === "false" ? null : clientIp(c));
 
-/** Zlicza żądanie z adresu; odpowiedź 429 albo null. Adres nieznany -> bez limitu. */
+/** Counts a request from an address; a 429 answer or null. Unknown address -> no limit. */
 export async function checkAddress(c: Context<any, any, any>, name: AddressLimit): Promise<Response | null> {
   const ip = limitedIp(c);
   if (ip === null || (await byAddress[name].limit({ key: ip })).success) return null;
@@ -65,11 +65,11 @@ async function checkSignUp(c: Context<any, any, any>): Promise<Response | null> 
 
 export const isStaff = (role: string | null | undefined) => role === "moderator" || role === "admin";
 
-/** Limit na minutę dla zalogowanego użytkownika. Zakładać zaraz po requireAuth / requireRole. */
+/** Per-minute limit for a signed-in user. Put it right after requireAuth / requireRole. */
 export function limitUser(name: UserLimit) {
   return async (c: Context<any, any, any>, next: Next) => {
     const user = c.get("user") as { id: string; role?: string };
-    // limit w konfiguracji jest STAFF_MULTIPLIER razy większy, a zwykły użytkownik zużywa tyle razy więcej
+    // the configured limit is STAFF_MULTIPLIER times higher, and an ordinary user spends that many times more
     const delta = isStaff(user.role) ? 1 : STAFF_MULTIPLIER;
     if (!(await byUser[name].limit({ key: user.id, delta })).success) {
       logLimitOnce(`${name} user:${user.id}`, WINDOW_S);
@@ -79,7 +79,7 @@ export function limitUser(name: UserLimit) {
   };
 }
 
-/** Limity na adres dla całego /api, sprawdzane przed treścią żądania i sesją. */
+/** Per-address limits for the whole /api, checked before the request body and the session. */
 export async function addressLimits(c: Context<any, any, any>, next: Next) {
   const { path, method } = c.req;
   if (path.startsWith("/api/media/private/")) {

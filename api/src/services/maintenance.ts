@@ -6,9 +6,9 @@ import { deleteOldUsage } from "./dailyUsage.js";
 import { removeAbandonedReviewImages } from "./reviewImageCleanup.js";
 
 const DAY = 24 * 3600 * 1000;
-const BATCH = 1000; // jedno duże usuwanie blokowałoby bazę dla pozostałych żądań
+const BATCH = 1000; // one large deletion would block the database for other requests
 
-/** Usuwa partiami po BATCH wierszy, aż nic nie zostanie. */
+/** Deletes in batches of BATCH rows until nothing is left. */
 async function inBatches(deleteBatch: () => PromiseLike<unknown[]>): Promise<number> {
   let total = 0;
   for (;;) {
@@ -18,7 +18,7 @@ async function inBatches(deleteBatch: () => PromiseLike<unknown[]>): Promise<num
   }
 }
 
-/** Sprzątanie raz na dobę. Błąd jednego zadania nie zatrzymuje pozostałych. */
+/** Cleanup once a day. An error in one job doesn't stop the others. */
 export async function runDailyMaintenance(now = Date.now()): Promise<Record<string, number>> {
   const ago = (days: number) => new Date(now - days * DAY);
   const jobs: Record<string, () => Promise<number>> = {
@@ -26,13 +26,13 @@ export async function runDailyMaintenance(now = Date.now()): Promise<Record<stri
       db.select({ id: session.id }).from(session).where(lt(session.expiresAt, new Date(now))).limit(BATCH))).returning({ id: session.id })),
     verifications: () => inBatches(() => db.delete(verification).where(inArray(verification.id,
       db.select({ id: verification.id }).from(verification).where(lt(verification.expiresAt, new Date(now))).limit(BATCH))).returning({ id: verification.id })),
-    // przeczytane po 90 dniach, nieprzeczytane po roku
+    // read ones after 90 days, unread ones after a year
     notifications: () => inBatches(() => db.delete(notification).where(inArray(notification.id,
       db.select({ id: notification.id }).from(notification).where(or(
         and(isNotNull(notification.readAt), lt(notification.createdAt, ago(90))),
         and(isNull(notification.readAt), lt(notification.createdAt, ago(365))),
       )).limit(BATCH))).returning({ id: notification.id })),
-    // do statystyk 24 h / tydzień starsze wizyty nie są potrzebne
+    // the 24 h / week statistics don't need older visits
     visits:        async () => (await db.delete(visitLog).where(lt(visitLog.visitedAt, ago(90)))).meta.changes,
     dailyUsage:    () => deleteOldUsage(now),
     counters:      () => deleteExpiredCounters(now),

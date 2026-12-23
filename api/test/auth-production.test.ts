@@ -2,7 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { startApi } from "./helpers.js";
 
-// Własny limit better-auth (3 logowania na 10 s z adresu) działa tylko w produkcji.
+// better-auth's own limit (3 sign-ins per 10 s from an address) works only in production.
 const api = await startApi({ NODE_ENV: "production" });
 after(() => api.close());
 

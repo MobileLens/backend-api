@@ -11,24 +11,24 @@ import { deleteFiles } from "./cameraDeletion.js";
 const DELETED_NAME = "Deleted Account";
 
 /**
- * "self"  - użytkownik usuwa własne konto: profil jest anonimizowany, a jego
- *           recenzje, komentarze i polubienia zostają przypisane do konta "Deleted Account".
- * "admin" - administrator usuwa konto za naruszenie regulaminu: dodatkowo
- *           kasowane są recenzje i komentarze użytkownika (razem z mediami recenzji)
- *           oraz jego zgłoszenia treści; polubienia i wpisy katalogowe zostają.
+ * "self"  - the user deletes their own account: the profile is anonymised, and their
+ *           reviews, comments and likes stay assigned to the account "Deleted Account".
+ * "admin" - an administrator deletes the account for breaking the rules: additionally,
+ *           the user's reviews and comments (with the reviews' media) and their content
+ *           reports are deleted; likes and catalogue entries stay.
  *
- * W obu trybach: sesje, konta logowania (hash hasła, tokeny), tokeny weryfikacyjne
- * i ulubione oraz lista osób, które zablokował, są usuwane. Wpisy katalogowe, zdjęcia/wideo i log zmian ról zostają.
- * Dzienne liczniki (daily_usage) nie zawierają treści i same znikają po tygodniu.
+ * In both modes: sessions, sign-in accounts (password hash, tokens), verification tokens,
+ * favourites and the list of people they blocked are deleted. Catalogue entries, photos/video and the role change log stay.
+ * Daily counters (daily_usage) hold no content and disappear by themselves after a week.
  *
- * Blokady założone na to konto przez innych: w trybie "self" zostają, bo zostają też jego recenzje i komentarze -
- * inaczej usunięcie konta pokazałoby je z powrotem osobom, które ich nie chciały widzieć. W trybie "admin" treści już nie ma.
- * Zgłoszenia w trybie "self" też zostają (zgłaszający to odtąd "Deleted Account"), żeby moderatorzy mogli je rozpatrzyć.
+ * Blocks others put on this account: in "self" mode they stay, because its reviews and comments stay too;
+ * otherwise deleting the account would show them again to people who didn't want to see them. In "admin" mode the content is gone.
+ * Reports also stay in "self" mode (the reporter is then "Deleted Account"), so that moderators can handle them.
  *
- * Zwraca false, gdy użytkownik nie istnieje.
+ * Returns false when the user doesn't exist.
  */
 export async function deleteUserAccount(userId: string, mode: "self" | "admin"): Promise<boolean> {
-  // null = nie ma takiego użytkownika
+  // null = there is no such user
   const files = await atomically(["accounts", "reviews"], async (w): Promise<string[] | null> => {
     const target = (await db.select({ email: user.email }).from(user).where(eq(user.id, userId)))[0];
     if (!target) return null;
@@ -39,7 +39,7 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
       media = (await db.select({ url: reviewMedia.storageUrl }).from(reviewMedia)
         .where(inList(reviewMedia.reviewId, reviews.map((r) => r.id)))).map((m) => m.url);
       w.add(
-        db.delete(review).where(eq(review.authorId, userId)), // review_media znika kaskadowo
+        db.delete(review).where(eq(review.authorId, userId)), // review_media is deleted by cascade
         db.delete(reviewComment).where(eq(reviewComment.authorId, userId)),
         db.delete(report).where(eq(report.reporterId, userId)),
         db.delete(userBlock).where(eq(userBlock.blockedId, userId)),
@@ -48,7 +48,7 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
 
     w.add(
       db.delete(userBlock).where(eq(userBlock.blockerId, userId)),
-      // nazwa użytkownika zapisana w cudzych powiadomieniach o komentarzach
+      // the user's name saved in other people's notifications about comments
       db.update(notification)
         .set({ payload: sql`json_set(${notification.payload}, '$.authorName', ${DELETED_NAME})` })
         .where(and(eq(notification.type, "review_comment"), sql`json_extract(${notification.payload}, '$.authorId') = ${userId}`)),
@@ -61,7 +61,7 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
       db.delete(verification).where(or(eq(verification.identifier, target.email), eq(verification.value, userId))),
       db.update(user).set({
         name:                DELETED_NAME,
-        // kolumna email jest NOT NULL + UNIQUE, więc zamiast null dajemy unikalny placeholder
+        // the email column is NOT NULL + UNIQUE, so instead of null we use a unique placeholder
         email:               `deleted+${userId}@mobilens.invalid`,
         emailVerified:       false,
         image:               null,
@@ -76,6 +76,6 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
   });
   if (!files) return false;
 
-  await deleteFiles(files); // błąd nie cofa usunięcia konta
+  await deleteFiles(files); // an error doesn't undo the deletion of the account
   return true;
 }

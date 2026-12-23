@@ -2,16 +2,16 @@ import { inArray, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { phoneViewPending, smartphone } from "../db/schema.js";
 
-// Wyświetlenia czekają w phone_view_pending i co 5 minut (index.ts) trafiają do smartphone.view_count. Każdy zapis zmienia
-// viewCount, a z nim ETag telefonu i list, więc zapisywanie na bieżąco psułoby odpowiedzi 304.
+// Views wait in phone_view_pending and every 5 minutes (index.ts) go to smartphone.view_count. Each write changes
+// viewCount, and with it the ETag of the phone and lists, so saving them right away would spoil the 304 answers.
 
-/** Wołać tylko dla istniejącego telefonu. */
+/** Call it only for an existing phone. */
 export async function addView(smartphoneId: string): Promise<void> {
   await db.insert(phoneViewPending).values({ smartphoneId, n: 1 })
     .onConflictDoUpdate({ target: phoneViewPending.smartphoneId, set: { n: sql`${phoneViewPending.n} + 1` } });
 }
 
-/** Dopisuje czekające wyświetlenia; zwraca liczbę telefonów. Oba zapytania są jednym zapisem, więc nic nie zginie ani się nie powtórzy. */
+/** Adds the waiting views; returns the number of phones. Both queries are one write, so nothing is lost or counted twice. */
 export async function flushViews(): Promise<number> {
   const [, flushed] = await db.batch([
     db.update(smartphone)

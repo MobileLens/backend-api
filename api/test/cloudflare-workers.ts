@@ -1,4 +1,4 @@
-// Zastępuje moduł "cloudflare:workers" w testach. Zasoby wkłada do env startApi() z helpers.ts.
+// Replaces the "cloudflare:workers" module in tests. startApi() in helpers.ts puts the resources into env.
 
 export const env: Record<string, unknown> = {};
 
@@ -7,7 +7,7 @@ export function waitUntil(work: Promise<unknown>): void {
   pending.add(work);
   void work.finally(() => pending.delete(work));
 }
-/** Czeka na pracę w tle, która w Workerze kończy się po wysłaniu odpowiedzi. */
+/** Waits for background work, which in a Worker finishes after the response has been sent. */
 export async function backgroundDone(): Promise<void> {
   while (pending.size > 0) await Promise.all(pending);
 }

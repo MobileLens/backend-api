@@ -99,6 +99,27 @@
       "when": 1797978781062,
       "tag": "0013_better_auth_1_7",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797986742045,
+      "tag": "0014_camera_model",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1797986753676,
+      "tag": "0015_camera_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797986774452,
+      "tag": "0016_camera_integrity",
+      "breakpoints": true
     }
   ]
 }

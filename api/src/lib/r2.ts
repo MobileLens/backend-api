@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 
-// Czytanie i pisanie dużych plików kawałkami: Worker ma 128 MB pamięci na wszystkie żądania naraz, a zdjęcie do 60 MB.
+// Reading and writing large files in pieces: a Worker has 128 MB of memory for all requests at once, and a photo up to 60 MB.
 
-/** Tyle danych jednego pliku trzymamy w pamięci. R2 wymaga części co najmniej 5 MiB, wszystkich (oprócz ostatniej) równych. */
+/** How much of one file we keep in memory. R2 needs parts of at least 5 MiB, all equal (except the last). */
 export const PART_BYTES = 5 * 1024 * 1024;
 
-/** Plik do odczytu w dowolnym miejscu. Zwróconego bufora nie wolno zmieniać. */
+/** A file that can be read at any position. The returned buffer must not be modified. */
 export type Source = { size: number; read(pos: number, length: number): Promise<Buffer> };
 
 export const bufferSource = (data: Buffer): Source => ({
@@ -13,7 +13,7 @@ export const bufferSource = (data: Buffer): Source => ({
   read: async (pos, length) => data.subarray(pos, pos + length),
 });
 
-/** Obiekt R2 czytany oknami po PART_BYTES; kolejne małe odczyty obok siebie nie robią nowych żądań. */
+/** An R2 object read in windows of PART_BYTES; small reads next to each other make no new requests. */
 export async function r2Source(key: string): Promise<Source | null> {
   const head = await env.MEDIA.head(key);
   if (!head) return null;
@@ -35,7 +35,7 @@ export async function r2Source(key: string): Promise<Source | null> {
   };
 }
 
-/** Zapisuje obiekt R2 z kawałków dowolnej wielkości. Obiekt powstaje dopiero w finish(). */
+/** Writes an R2 object from pieces of any size. The object comes into being only in finish(). */
 export class R2Writer {
   size = 0;
   #part = Buffer.allocUnsafe(256 * 1024);
@@ -70,7 +70,7 @@ export class R2Writer {
     this.#used = 0;
   }
 
-  /** Cała treść, jeśli nic jeszcze nie trafiło do R2 (mały plik); wtedy finish() nie jest potrzebne. */
+  /** The whole content, if nothing has gone to R2 yet (a small file); finish() is then not needed. */
   inMemory(): Buffer | null {
     return this.#upload ? null : this.#part.subarray(0, this.#used);
   }
@@ -81,13 +81,13 @@ export class R2Writer {
     await this.#upload.complete(this.#parts);
   }
 
-  /** Porzuca niedokończony zapis. */
+  /** Abandons an unfinished write. */
   async abort(): Promise<void> {
     await this.#upload?.abort().catch((err: unknown) => console.error("[r2] could not abort upload:", err));
   }
 }
 
-/** Kopiuje zakres [from, to) pliku na koniec zapisywanego obiektu. */
+/** Copies the range [from, to) of the file to the end of the object being written. */
 export async function copyRange(src: Source, dst: R2Writer, from: number, to: number): Promise<void> {
   for (let pos = from; pos < to;) {
     const part = await src.read(pos, Math.min(1024 * 1024, to - pos));

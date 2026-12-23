@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { startApi } from "./helpers.js";
 
-// Jak na serwerze: potwierdzanie e-maila włączone. Bez SMTP maile trafiają do logu.
+// As on the server: e-mail confirmation on. Without the EMAIL resource, e-mails go to the log.
 const api = await startApi({ EMAIL_VERIFICATION: "true" });
 after(() => api.close());
 
@@ -13,7 +13,7 @@ const PAGE = "http://localhost:5173/login?verified=1";
 const post = (path: string, body: object, token?: string) => api.request("POST", `/api/auth/${path}`, { body, token });
 const mailsTo = (email: string, subject = "") =>
   api.logs.filter((l) => l.startsWith("[mailer]") && l.includes(`to: ${email} | ${subject}`));
-/** Ścieżka linku z ostatniego maila. */
+/** The link's path from the last e-mail. */
 const lastLink = (email: string) => {
   const url = new URL(mailsTo(email).at(-1)!.match(/http:\/\/localhost:3000\S+/)![0]);
   return url.pathname + url.search;
@@ -39,7 +39,7 @@ test("at most 3 password resets an hour to one address; the answer never changes
   assert.equal(answers.size, 1);
   assert.equal(mailsTo("reset@example.com", "Reset hasła").length, 3);
   assert.equal(mailsTo("nobody@example.com").length, 0);
-  // osobny licznik: potwierdzenie nadal można wysłać
+  // a separate counter: a confirmation can still be sent
   await post("send-verification-email", { email: "reset@example.com" });
   assert.equal(mailsTo("reset@example.com", "Potwierdź adres").length, 2);
 
@@ -89,7 +89,7 @@ test("changing the e-mail: confirmation to the old address, then to the new one,
   const answers = new Set<string>();
   for (let i = 0; i < 4; i++) { const r = await change(); answers.add(`${r.status} ${r.text}`); }
   assert.equal(answers.size, 1);
-  assert.equal(mailsTo("old@example.com").length, 3); // z rejestracją
+  assert.equal(mailsTo("old@example.com").length, 3); // including the sign-up
 
   const confirmLink = lastLink("old@example.com");
   for (let i = 0; i < 5; i++) assert.equal((await api.request("GET", confirmLink)).status, 302);
@@ -109,7 +109,7 @@ test("a banned user gets no session from a confirmation link, only a redirect wi
   assert.equal(r.headers.get("Set-Cookie"), null);
   assert.equal((await sessionsOf(id)).length, 0);
 
-  // potwierdzony e-mail, więc logowanie dochodzi do blokady
+  // confirmed e-mail, so signing in reaches the ban
   const signIn = await post("sign-in/email", { email: "banned@example.com", password: PASSWORD });
   assert.equal(signIn.status, 403);
   assert.deepEqual([signIn.body.code, signIn.body.reason, signIn.body.expiresAt], ["USER_BANNED", "Spam", null]);

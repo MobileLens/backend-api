@@ -1,218 +1,228 @@
-# Mobilens API — instrukcja dla frontendu (dla AI/dewelopera)
+# Mobilens API: guide for the frontend (for AI/developers)
 
-Base URL: `https://api.mobilens.tech` · wszystkie endpointy pod `/api/...` · JSON (poza uploadem) · `GET /health` → `{status:"ok"}`.
-Strona (frontend web): `https://mobilens.tech`. Wersja dokumentu: 22.12.2026 (sekcje 11–20 to dziennik zmian; najnowsze w sekcji 20: przejście na Cloudflare i nowe adresy).
+Base URL: `https://api.mobilens.tech` · all endpoints under `/api/...` · JSON (except uploads) · `GET /health` → `{status:"ok"}`.
+Website (web frontend): `https://mobilens.tech`. Document version: 2026-12-23. Section 20 covers Cloudflare; [section 21](#21-camera-geometry-and-modes) covers the camera model.
 
-## 1. Zasady ogólne
-- **Auth:** Bearer token. Po logowaniu/rejestracji odpowiedź ma `token`; wysyłaj `Authorization: Bearer <token>`. Trzymaj token w pamięci/storage, nie polegaj na ciasteczkach.
-- **CORS/Origin:** backend akceptuje tylko originy z `ALLOWED_ORIGINS` na serwerze, dokładne dopasowanie (schemat + host, bez ścieżki i `/` na końcu). Teraz na produkcji tylko `https://mobilens.tech`; na staging także `http://localhost:5173`. Inny origin (np. `127.0.0.1`, inny port) → brak nagłówków CORS / `403 INVALID_ORIGIN` przy auth. Nowy origin dopisuje się w konfiguracji API i wdraża. Aplikacje mobilne nie wysyłają `Origin`, więc ich to nie dotyczy.
-- **Błędy:** zawsze `{ "error": "<komunikat>", "code": "<STAŁY_KOD>", ...extra }` (np. `field`). Frontend powinien opierać logikę na `code`, nie na tekście.
-- **Język komunikatów:** nagłówek `Accept-Language: pl` lub `en` (albo `?lang=pl|en`).
-- **Role:** `user < reviewer < moderator < admin`. Rolę zwraca `user.role` przy logowaniu. Rola nie jest ustawiana przy rejestracji.
-- **Banned:** ban kasuje sesje, więc stary token dostaje `401 UNAUTHORIZED`, a logowanie `403 USER_BANNED` (powód i termin: sekcja 19).
-- **Paginacja:** `?page=1&limit=20` → `{data:[...], page, limit}`.
-- **Statystyki:** przy starcie aplikacji wywołaj raz `POST /api/stats/visit` (bez auth, zwraca `{counted}`).
-- **Limity:** każdy endpoint może odpowiedzieć `429 RATE_LIMITED` z nagłówkiem `Retry-After` (sekundy). Treść JSON maks. 1 MB (`413 BODY_TOO_LARGE`). Szczegóły w sekcji 19.
-- **EXIF:** frontend usuwa EXIF przed uploadem, ale wartości do pól `exif*` wysyłaj jawnie (patrz upload).
+Mobile implementation guides: [iOS (Swift)](IOS_CAMERA_MODEL.md) · [Android (Kotlin)](ANDROID_CAMERA_MODEL.md).
+
+## 1. General rules
+- **Auth:** Bearer token. After sign-in/sign-up the response has `token`; send `Authorization: Bearer <token>`. Keep the token in memory/storage and don't rely on cookies.
+- **CORS/Origin:** the backend accepts only origins from `ALLOWED_ORIGINS` on the server, matched exactly (scheme + host, no path and no trailing `/`). In production that is now only `https://mobilens.tech`; on staging also `http://localhost:5173`. Any other origin (e.g. `127.0.0.1`, another port) → no CORS headers / `403 INVALID_ORIGIN` on auth. A new origin is added in the API configuration and deployed. Mobile apps don't send `Origin`, so this doesn't concern them.
+- **Errors:** always `{ "error": "<message>", "code": "<CONSTANT_CODE>", ...extra }` (e.g. `field`). The frontend should base its logic on `code`, not on the text.
+- **Message language:** the header `Accept-Language: pl` or `en` (or `?lang=pl|en`).
+- **Roles:** `user < reviewer < moderator < admin`. The role is in `user.role` on sign-in. It can't be set at sign-up.
+- **Banned:** a ban deletes sessions, so an old token gets `401 UNAUTHORIZED`, and signing in gets `403 USER_BANNED` (reason and end date: section 19).
+- **Pagination:** `?page=1&limit=20` → `{data:[...], page, limit}`.
+- **Statistics:** when the app starts, call `POST /api/stats/visit` once (no auth, returns `{counted}`).
+- **Limits:** every endpoint can answer `429 RATE_LIMITED` with a `Retry-After` header (seconds). JSON body max 1 MB (`413 BODY_TOO_LARGE`). Details in section 19.
+- **EXIF:** the frontend strips EXIF before uploading, but send the values for the `exif*` fields explicitly (see upload).
 
 ## 2. Auth (`/api/auth`, better-auth)
-- `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL}` → `{token: null, user}` — **weryfikacja e-maila jest WŁĄCZONA**: konto powstaje, ale token jest `null`, a na adres idzie mail z linkiem. `callbackURL` = **pełny adres** strony, na którą użytkownik wraca po kliknięciu (np. `https://mobilens.tech/login?verified=1`), szczegóły w sekcji 14. Hasło: min. 8 znaków, mała i wielka litera, cyfra, znak specjalny (`PASSWORD_TOO_WEAK`).
-- `POST /api/auth/sign-in/email` `{email, password}` → `{token, user:{id,email,name,role,emailVerified,...}}`. Niepotwierdzony adres → `403 EMAIL_NOT_VERIFIED`.
+- `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL}` → `{token: null, user}`: **e-mail verification is ON**: the account is created, but the token is `null` and an e-mail with a link goes to the address. `callbackURL` = the **full address** of the page the user returns to after clicking (e.g. `https://mobilens.tech/login?verified=1`), details in section 14. Password: min. 8 characters, a lowercase and an uppercase letter, a digit, a special character (`PASSWORD_TOO_WEAK`).
+- `POST /api/auth/sign-in/email` `{email, password}` → `{token, user:{id,email,name,role,emailVerified,...}}`. Unconfirmed address → `403 EMAIL_NOT_VERIFIED`.
 - `GET /api/auth/get-session` (Bearer) · `POST /api/auth/sign-out`.
-- Reset hasła, ponowne wysłanie maila, zmiana adresu e-mail: sekcja 14.
-- Konto: `GET /api/account/export` (eksport danych), `DELETE /api/account` (usunięcie konta), `GET /api/account/promotion` (oferta awansu), `POST /api/account/promotion/:id/accept|reject`.
+- Password reset, resending the e-mail, changing the e-mail address: section 14.
+- Account: `GET /api/account/export` (data export), `DELETE /api/account` (delete the account), `GET /api/account/promotion` (promotion offer), `POST /api/account/promotion/:id/accept|reject`.
 
-## 3. Dane publiczne (bez auth)
-- `GET /api/brands`, `GET /api/brands/:id` → `Brand` z liczbą telefonów (`phoneCount`, `verifiedPhoneCount`)
-- `GET /api/smartphones?q=&brand_id=&sort=&page=&limit=` (+ filtry: `verified`, `variable_aperture`, `optical_zoom`, `video_min_width`, `video_min_fps` — pełna lista w sekcji 11) → lista z `brandName`, `verified`. `sort`: `name` (domyślnie, nazwa modelu) | `brand` (marka, potem model) | `trending` | `new`; inna wartość → `400 INVALID_SORT`
-- `GET /api/smartphones/facets[?verified=true|false]` → zakresy filtrów z wartości w katalogu (typ `Facets` w sekcji 10); `Cache-Control: public, max-age=300` + `ETag`
-- `GET /api/smartphones/names` → `{names: string[]}` — nazwy marek (tylko z co najmniej jednym telefonem) i modeli wszystkich telefonów (także niezweryfikowanych), każda raz, dokładnie jak zapisane, posortowane rosnąco. Słownik do poprawiania literówek w wyszukiwarce („smasnug” → „Samsung”). `Cache-Control: public, max-age=300` + słaby `ETag` (`If-None-Match` → `304`).
-- `GET /api/smartphones/:id` (szczegóły + zatwierdzone aparaty z `videoModes`). Id telefonu scalonego z innym działa dalej: przychodzi telefon docelowy, z **nowym** `id` w odpowiedzi.
-- `GET /api/smartphones/compare?ids=a,b,c` (2–4 id; więcej → `TOO_MANY_IDS`)
-- `GET /api/smartphones/:id/photos` (tylko zweryfikowane), `POST /api/smartphones/:id/view`
-- `GET /api/cameras?smartphone_id=<id>` (wymagane; zatwierdzone aparaty)
-- `GET /api/reviews?smartphone_id=<id>` (opublikowane), `GET /api/reviews/:id`, `GET /api/reviews/:id/comments`
+## 3. Public data (no auth)
+- `GET /api/brands`, `GET /api/brands/:id` → `Brand` with the number of phones (`phoneCount`, `verifiedPhoneCount`)
+- `GET /api/smartphones?q=&brand_id=&sort=&page=&limit=` (+ filters: `verified`, `variable_aperture`, `optical_zoom`, `video_min_width`, `video_min_fps`; full list in section 11) → a list with `brandName`, `verified`. `sort`: `name` (default, model name) | `brand` (brand, then model) | `trending` | `new`; any other value → `400 INVALID_SORT`
+- `GET /api/smartphones/facets[?verified=true|false]` → filter ranges from values in the catalogue (type `Facets` in section 10); `Cache-Control: public, max-age=300` + `ETag`
+- `GET /api/smartphones/names` → `{names: string[]}`: names of brands (only those with at least one phone) and models of all phones (unverified ones too), each once, exactly as saved, sorted ascending. A dictionary for correcting typos in the search ("smasnug" → "Samsung"). `Cache-Control: public, max-age=300` + a weak `ETag` (`If-None-Match` → `304`).
+- `GET /api/smartphones/:id` (details + approved cameras with `videoModes`). The id of a phone merged into another keeps working: the target phone comes back, with the **new** `id` in the response.
+- `GET /api/smartphones/compare?ids=a,b,c` (2–4 ids; more → `TOO_MANY_IDS`)
+- `GET /api/smartphones/:id/photos` (verified only), `POST /api/smartphones/:id/view`
+- `GET /api/cameras?smartphone_id=<id>` (required; approved cameras)
+- `GET /api/reviews?smartphone_id=<id>` (published), `GET /api/reviews/:id`, `GET /api/reviews/:id/comments`
 
-## 3a. Wartości równoważne (35 mm) liczy FRONTEND
-API zwraca tylko dane fizyczne. Przelicz po stronie klienta, z pól aparatu:
-- równoważna ogniskowa = `focalLengthMm * cropFactor`
-- równoważna przysłona = `aperture * cropFactor` (np. f/1.68 przy crop 3.74 → f/6.3)
-- przy zmiennej przysłonie / zoomie licz też dla `apertureNarrow` i `focalLengthMaxMm`
-API filtruje po tych wartościach: `eq_focal_min`, `eq_focal_max`, `eq_aperture_max` w `GET /api/smartphones`.
+## 3a. Equivalent values (35 mm) are computed by the FRONTEND
 
-## 4. Zalogowany użytkownik
-- **Ulubione:** `GET /api/favorites`, `POST|DELETE /api/favorites/:smartphoneId`
-- **Zgłoszenie aparatu (do dowolnego telefonu z katalogu, także niezweryfikowanego):** `POST /api/cameras` (każdy zalogowany; status `pending`):
+Check `cropFactor` for `null` first (unknown → no equivalent); see section 21 for provenance.
+For lens specifications, convert on the client from the camera's fields. For individual photos, prefer `exifFocalLength35mm` when available.
+- equivalent focal length = `focalLengthMm * cropFactor`
+- equivalent aperture = `aperture * cropFactor` (e.g. f/1.68 at crop 3.74 → f/6.3)
+- with variable aperture / zoom, also compute them for `apertureNarrow` and `focalLengthMaxMm`
+The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_max` in `GET /api/smartphones`.
+
+## 4. Signed-in user
+- **Favourites:** `GET /api/favorites`, `POST|DELETE /api/favorites/:smartphoneId`
+- **Submitting a camera (to any phone in the catalogue, unverified ones too):** `POST /api/cameras` (any signed-in user; status `pending`):
   ```json
   {"smartphoneId":"…","type":"wide|ultrawide|tele|macro|other","facing":"back|front|other",
-   "focalLengthMm":6.9,"aperture":1.7,"cropFactor":4.7,"pixelPitchUm":1.2,
-   "resolutionMp":200,"photoResolutionsMp":[200,50,12],"afZones":0,"ois":"none|optical|sensor_shift",
+   "focalLengthMm":6.9,"aperture":1.7,"sensorWidthMm":9.792,"sensorHeightMm":7.3728,"pixelPitchUm":1.2,
+   "resolutionMp":50,"photoResolutionsMp":[50,12.5],"afZones":0,"ois":"optical",
    "variableAperture":false,"apertureNarrow":null,"opticalZoom":false,"focalLengthMaxMm":null,
    "sensorFormat":"1/1.28","photoWidthPx":8160,"photoHeightPx":6144,"aspectRatio":"4:3","note":null,
    "videoModes":[{"widthPx":3840,"heightPx":2160,"fpsMax":60,"note":null}]}
   ```
-  Zakresy: ogniskowa 0.5–100, przysłona 0.5–32, crop 1–20, pixel pitch 0.1–10, MP 0.1–500. `photoResolutionsMp` — opcjonalna lista rozdzielczości zdjęć (sekcja 17); stare `activeResolutionMp` jest jeszcze przyjmowane i zamieniane na listę. Zmienna przysłona wymaga `apertureNarrow > aperture`; zoom optyczny wymaga `focalLengthMaxMm > focalLengthMm`. Błąd walidacji: `400 INVALID_FIELD` + `field`.
-  Pola opcjonalne (można pominąć albo wysłać `null`; `""` = `null`): `sensorFormat` — rozmiar matrycy bez znaku cala, z kropką: `"1/1.28"`, `"1/2.55"`, `"1"`; `photoWidthPx`/`photoHeightPx` — maks. wymiary zdjęcia (liczby całkowite 1–30000; dłuższy bok zawsze trafia do `photoWidthPx` — gdy wyślesz wymiary w pionie, backend sam zamieni boki); `aspectRatio` — proporcje matrycy `"4:3"`, `"3:2"`, `"1:1"`, `"16:9"`; `note` — notatka moderatora (≤500 znaków), wyświetlana jako przypis pod specyfikacją; ustawia ją tylko moderator (od zwykłego użytkownika jest pomijana). Te same pola przyjmują `PATCH /api/cameras/:id` i `PATCH /api/cameras/:id/review`.
-  Odpowiedź zawiera `samples` (pokrycie próbkami zdjęć dla zmiennej przysłony/zoomu).
-- **Dodanie telefonu do katalogu (ekran „My phone" → „Submit to database"):** `POST /api/smartphones` (każdy zalogowany) `{brandName | brandId, modelName, releaseDate?}`. Aplikacja mobilna zna tylko napisy (np. `Build.MANUFACTURER`/`Build.MODEL`), więc wysyłaj `brandName` — marka jest dopasowywana bez względu na wielkość liter, a gdy jej nie ma, zostaje utworzona. Odpowiedź: `201` nowy wpis (`verified:false`, dopóki moderator go nie potwierdzi) albo `200` z `existing:true`, gdy ten model tej marki już jest (użyj zwróconego `id`). Dalej zgłoś aparat: `POST /api/cameras` z tym `id`. Limit: 10 nowych telefonów na dobę (`429 PHONE_LIMIT_REACHED`; moderator bez limitu). Błędy: `MISSING_FIELDS`, `BRAND_NOT_FOUND` (404), `INVALID_FIELD` (`field`).
-- `GET /api/cameras/mine` — własne zgłoszenia z statusem.
-- **Upload (multipart/form-data, jedno pole pliku o nazwie `file`; pola tekstowe wysyłaj PRZED `file`):**
-  - `POST /api/upload/photo/upload` — pola: `cameraId`, `widthPx`, `heightPx`, opcjonalnie `exifFocalLength`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (zoom cyfrowy klatki: liczba 1–100, `1` = bez zoomu, `2` = wycinek 2×; inna/pusta wartość jest zapisywana jako `null` i nie przerywa uploadu) → `{id, status:"pending", objectKey, thumbUrl, mediumUrl}`. Wszystkie pola wysyłaj przed częścią `file`. Zdjęcie jest prywatne do weryfikacji moderatora.
-  - `POST /api/upload/review-media/upload` — tylko `file`, tylko obraz → `{objectKey, storageUrl, url}`; `url` to podpisany link ważny 1 h (podgląd dla autora).
-  - `POST /api/upload/device-image/upload` (moderator+) — tylko `file`.
-  - Wysyłaj czyste pliki (za duży plik → `413 FILE_TOO_LARGE`).
-- **Recenzje:** `POST /api/reviews` `{smartphoneId,title,contentMarkdown,mediaItems?:[{objectKey,type?:"photo",displayOrder}]}` (najpierw upload review-media, potem `objectKey` tutaj). `reviewer`+ publikuje od razu, zwykły użytkownik trafia do `pending`. `GET /api/reviews/mine`, `PATCH /api/reviews/:id` `{title?,contentMarkdown?,status?}` (status: `draft|pending|published|hidden`), `DELETE /api/reviews/:id`. Tytuł maks. 256 znaków, treść maks. 200 000.
-- **Polubienia/komentarze (tylko opublikowane recenzje):** `POST|DELETE /api/reviews/:id/like`, `POST /api/reviews/:id/comments` `{content}`, `DELETE /api/reviews/comments/:commentId` (autor albo moderator+). Recenzje zwracają `likeCount`, `commentCount`, `likedByMe`, `authorName`.
-- **Powiadomienia:** `GET /api/notifications?unread=1&page=&limit=`, `GET /api/notifications/unread-count`, `POST /api/notifications/read-all`, `PATCH /api/notifications/:id/read`. Typy i payload: sekcja 10. Każde ma też `phone` i `review` do pokazania nazwy.
-- **Zgłaszanie treści i blokowanie użytkowników:** `POST /api/reports`, `/api/account/blocks` — sekcja 19.
+  Ranges: focal length 0.5–100, aperture 0.5–32, crop 1–20, pixel pitch 0.1–10, MP 0.1–500. `photoResolutionsMp`: an optional list of photo resolutions (section 17); the old `activeResolutionMp` is still accepted and turned into a list. Variable aperture requires `apertureNarrow > aperture`; optical zoom requires `focalLengthMaxMm > focalLengthMm`. Validation error: `400 INVALID_FIELD` + `field`.
+  Optional fields (may be left out or sent as `null`; `""` = `null`): `sensorFormat`: the sensor size without the inch sign, with a decimal point: `"1/1.28"`, `"1/2.55"`, `"1"`; `photoWidthPx`/`photoHeightPx`: max photo dimensions (integers 1–30000; the longer side always goes to `photoWidthPx`; if you send portrait dimensions, the backend swaps them itself); `aspectRatio`: sensor proportions `"4:3"`, `"3:2"`, `"1:1"`, `"16:9"`; `note`: a moderator's note (≤500 characters), shown as a footnote under the specification; only a moderator sets it (from an ordinary user it is ignored). `PATCH /api/cameras/:id` and `PATCH /api/cameras/:id/review` accept the same fields.
+  The response contains `samples` (sample photo coverage for variable aperture/zoom).
+- **Adding a phone to the catalogue (the "My phone" → "Submit to database" screen):** `POST /api/smartphones` (any signed-in user) `{brandName | brandId, modelName, releaseDate?}`. The mobile app only knows text (e.g. `Build.MANUFACTURER`/`Build.MODEL`), so send `brandName`: the brand is matched ignoring letter case and created when missing. Response: `201` a new entry (`verified:false` until a moderator confirms it) or `200` with `existing:true` when this model of this brand already exists (use the returned `id`). Then submit the camera: `POST /api/cameras` with that `id`. Limit: 10 new phones per day (`429 PHONE_LIMIT_REACHED`; no limit for moderators). Errors: `MISSING_FIELDS`, `BRAND_NOT_FOUND` (404), `INVALID_FIELD` (`field`).
+- `GET /api/cameras/mine`: your own submissions with their status.
+- **Upload (multipart/form-data, one file field named `file`; send text fields BEFORE `file`):**
+  - `POST /api/upload/photo/upload`: fields `cameraId`, `widthPx`, `heightPx`, optionally `exifFocalLength`, `exifFocalLength35mm`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (digital zoom of the frame: a number 1–100, `1` = no zoom, `2` = 2× crop; any other/empty value is saved as `null` and doesn't stop the upload) → `{id, status:"pending", objectKey, thumbUrl, mediumUrl}`. Send all fields before the `file` part. The photo is private until a moderator verifies it.
+  - `POST /api/upload/review-media/upload`: only `file`, images only → `{objectKey, storageUrl, url}`; `url` is a signed link valid for 1 h (a preview for the author).
+  - `POST /api/upload/device-image/upload` (moderator+): only `file`.
+  - Send clean files (file too large → `413 FILE_TOO_LARGE`).
+- **Reviews:** `POST /api/reviews` `{smartphoneId,title,contentMarkdown,mediaItems?:[{objectKey,type?:"photo",displayOrder}]}` (first upload the review media, then give the `objectKey` here). `reviewer`+ publishes at once, an ordinary user's review goes to `pending`. `GET /api/reviews/mine`, `PATCH /api/reviews/:id` `{title?,contentMarkdown?,status?}` (status: `draft|pending|published|hidden`), `DELETE /api/reviews/:id`. Title max 256 characters, text max 200,000.
+- **Likes/comments (published reviews only):** `POST|DELETE /api/reviews/:id/like`, `POST /api/reviews/:id/comments` `{content}`, `DELETE /api/reviews/comments/:commentId` (author or moderator+). Reviews return `likeCount`, `commentCount`, `likedByMe`, `authorName`.
+- **Notifications:** `GET /api/notifications?unread=1&page=&limit=`, `GET /api/notifications/unread-count`, `POST /api/notifications/read-all`, `PATCH /api/notifications/:id/read`. Types and payload: section 10. Each also has `phone` and `review`, to show the name.
+- **Reporting content and blocking users:** `POST /api/reports`, `/api/account/blocks`: section 19.
 
 ## 5. Moderator (`moderator`+)
-- `POST|PATCH /api/brands`, `PATCH /api/smartphones/:id` (edycja telefonu; `PATCH` ustawia telefon jako zweryfikowany). Telefon dodany przez moderatora (`POST`) jest od razu zweryfikowany i tylko moderator może ustawić mu `imageUrl`.
-- `GET /api/cameras/pending` (każde zgłoszenie ma `videoModes`, `samples`, `phone`), `DELETE /api/cameras/:id` (usunięcie aparatu razem z jego zdjęciami i trybami wideo → `{ok, deletedPhotos, deletedVideos}`; `deletedVideos` zostaje tylko dla zgodności i zniknie; `404 CAMERA_NOT_FOUND`).
-- `PATCH /api/cameras/:id` — edycja specyfikacji bez zmiany statusu; `PATCH /api/cameras/:id/review` `{status:"approved"|"rejected", reason?, ...poprawki}` — rozpatrzenie zgłoszenia `pending` (inaczej `409 ALREADY_REVIEWED`; aparat identyczny z zatwierdzonym → `409 CAMERA_EXISTS`). Zdjęcia próbne nie są wymagane, `samples` to tylko informacja.
-  Obie ścieżki zwracają `{ok:true, camera: Camera & {videoModes: VideoMode[]}}`.
-- **Tryby wideo** (np. dopisanie 4K 60 fps albo 1080p 960 fps, których telefon nie zgłosił): opcjonalne pole `videoModes: [{widthPx, heightPx, fpsMax, note?}]` w obu PATCH.
-  - To **pełna docelowa lista**: brak pola = bez zmian, `[]` usuwa wszystkie tryby. Same `videoModes` wystarczą (bez `NOTHING_TO_UPDATE`).
-  - W `/review` działa tylko przy `approved`; przy `rejected` jest ignorowane.
-  - Walidacja: maks. 30 trybów, `widthPx`/`heightPx` 1–16384, `fpsMax` 1–2000 (np. 960 fps, 1920 fps w telefonach Huawei z obiektywem Cine; wartości interpolowane, np. 7680 fps, nie są trybami — moderator zapisuje je w `note` trybu 1920 fps), `note` ≤ 128 znaków; ten sam tryb dwa razy (rozdzielczość bez względu na orientację + `fpsMax`) → `400 INVALID_FIELD` (`field: "videoModes"` albo `"videoModes.fpsMax"` itd.). Przy błędzie nic się nie zapisuje (ani tryby, ani reszta zmian, ani status).
-  - Zapis aparatu, statusu i trybów w jednej transakcji.
-  - Panel: w karcie zgłoszenia / aparatu lista `videoModes` z polami szer. × wys. × fps + notatka, „Dodaj tryb”, „×” przy trybie; „Zapisz” → `PATCH /api/cameras/:id {videoModes:[...]}`, „Approve” → `PATCH /api/cameras/:id/review {status:"approved", videoModes:[...]}`. Wysyłaj całą listę, także niezmienione tryby.
-- Porządki w `sensorFormat` (wartości wyliczone dawniej przez aplikację): `GET /api/cameras/sensor-format-review`, `POST /api/cameras/:id/sensor-format-review` — sekcja 16.
-- `GET /api/reviews/pending`; zatwierdzanie recenzji: `PATCH /api/reviews/:id` `{status:"published"|"draft", reason?}` (tylko z `pending`).
+- `POST|PATCH /api/brands`, `PATCH /api/smartphones/:id` (edit a phone; `PATCH` marks the phone as verified). A phone added by a moderator (`POST`) is verified at once, and only a moderator may set its `imageUrl`.
+- `GET /api/cameras/pending` (each submission has `videoModes`, `samples`, `phone`), `DELETE /api/cameras/:id` (deletes the camera together with its photos and video modes → `{ok, deletedPhotos, deletedVideos}`; `deletedVideos` stays only for compatibility and will go; `404 CAMERA_NOT_FOUND`).
+- `PATCH /api/cameras/:id`: edit the specification without changing the status; `PATCH /api/cameras/:id/review` `{status:"approved"|"rejected", reason?, ...corrections}`: handle a `pending` submission (otherwise `409 ALREADY_REVIEWED`). Sample photos are not required; `samples` is only information.
+  Both return `{ok:true, camera: Camera & {videoModes: VideoMode[]}}`. Review also returns `mergedInto: string | null`; use the surviving camera ID after a merge.
+- **Video modes** (e.g. adding 4K 60 fps or 1080p 960 fps that the phone didn't report): the optional field `videoModes: [{widthPx, heightPx, fpsMax, note?}]` in both PATCH requests.
+  - It is the **full target list**: no field = no change, `[]` deletes all modes. `videoModes` alone is enough (no `NOTHING_TO_UPDATE`).
+  - In `/review` it works only with `approved`; with `rejected` it is ignored.
+  - Validation: max 30 modes, `widthPx`/`heightPx` 1–16384, `fpsMax` 1–2000 (e.g. 960 fps, 1920 fps in Huawei phones with a Cine lens; interpolated values, e.g. 7680 fps, are not modes: a moderator writes them in the `note` of the 1920 fps mode), `note` ≤ 128 characters; the same mode twice (resolution regardless of orientation + `fpsMax`) → `400 INVALID_FIELD` (`field: "videoModes"` or `"videoModes.fpsMax"` etc.). After an error nothing is saved (neither the modes, nor the other changes, nor the status).
+  - The camera, status and modes are saved in one transaction.
+  - Panel: in the submission / camera card, a `videoModes` list with width × height × fps fields + a note, "Add mode", "×" next to a mode; "Save" → `PATCH /api/cameras/:id {videoModes:[...]}`, "Approve" → `PATCH /api/cameras/:id/review {status:"approved", videoModes:[...]}`. Send the whole list, unchanged modes included.
+- Cleaning up `sensorFormat` (values once computed by the app): `GET /api/cameras/sensor-format-review`, `POST /api/cameras/:id/sensor-format-review`: section 16.
+- `GET /api/reviews/pending`; approving reviews: `PATCH /api/reviews/:id` `{status:"published"|"draft", reason?}` (only from `pending`).
 - Media: `GET /api/admin/media/pending`, `PATCH /api/admin/media/photos/:id` `{status:"verified"|"deleted", reason?}`, `PATCH …/:id/metadata`.
-- Zgłoszenia od użytkowników: `GET /api/admin/reports`, `PATCH /api/admin/reports/:id`; kody modelu: `GET /api/admin/build-models`, `DELETE /api/admin/build-models/:key` — sekcja 19.
-- Statystyki: `GET /api/admin/stats`, `GET /api/admin/dashboard`.
+- Reports from users: `GET /api/admin/reports`, `PATCH /api/admin/reports/:id`; model codes: `GET /api/admin/build-models`, `DELETE /api/admin/build-models/:key`: section 19.
+- Statistics: `GET /api/admin/stats`, `GET /api/admin/dashboard`.
 
 ## 6. Admin (`admin`)
-- `GET /api/admin/users`, `PATCH /api/admin/users/:id/role` `{role}` (awans do `reviewer` = oferta, `202 pending`; użytkownik akceptuje w `/api/account/promotion`), `GET|DELETE /api/admin/promotions…`, `DELETE /api/admin/users/:id`, `GET /api/admin/role-log`.
-- Bany: `POST /api/admin/users/:id/ban` `{reason (≤500), expiresAt?: ISO przyszła data}`, `DELETE /api/admin/users/:id/ban`, `GET /api/admin/bans`.
-- Ukryte recenzje: `GET /api/reviews/hidden`; usuwanie: `DELETE /api/reviews/:id`, marek/telefonów: `DELETE /api/brands|smartphones/:id` (usunięcie telefonu usuwa też jego aparaty i zdjęcia; `404 SMARTPHONE_NOT_FOUND`; marka z telefonami → `409 BRAND_IN_USE`).
+- `GET /api/admin/users`, `PATCH /api/admin/users/:id/role` `{role}` (promotion to `reviewer` = an offer, `202 pending`; the user accepts it in `/api/account/promotion`), `GET|DELETE /api/admin/promotions…`, `DELETE /api/admin/users/:id`, `GET /api/admin/role-log`.
+- Bans: `POST /api/admin/users/:id/ban` `{reason (≤500), expiresAt?: ISO future date}`, `DELETE /api/admin/users/:id/ban`, `GET /api/admin/bans`.
+- Hidden reviews: `GET /api/reviews/hidden`; deleting: `DELETE /api/reviews/:id`, brands/phones: `DELETE /api/brands|smartphones/:id` (deleting a phone also deletes its cameras and photos; `404 SMARTPHONE_NOT_FOUND`; a brand with phones → `409 BRAND_IN_USE`).
 
 ## 7. Media
-- Publiczne pliki (zdjęcia urządzeń, zweryfikowane zdjęcia, opublikowane media recenzji) są pod `https://api.mobilens.tech/media/...`. Używaj pola `url`/`imageUrl` z odpowiedzi API — nie składaj adresów ręcznie.
-- Prywatne pliki (przed weryfikacją) mają podpisane linki `/api/media/private/...?exp&sig` (ważne 1–2 h). Po wygaśnięciu pobierz zasób z API ponownie.
+- Public files (device pictures, verified photos, media of published reviews) are under `https://api.mobilens.tech/media/...`. Use the `url`/`imageUrl` field from the API response; don't build addresses by hand.
+- Private files (before verification) have signed links `/api/media/private/...?exp&sig` (valid 1–2 h). After they expire, fetch the resource from the API again.
 
-## 8. Najczęstsze kody błędów
-`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `BUSY`(503, `Retry-After`) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`/`NOTHING_TO_UPDATE`(400) · `USERNAME_TAKEN`(409) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, adres strony spoza `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
+## 8. Most common error codes
+`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `BUSY`(503, `Retry-After`) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`/`NOTHING_TO_UPDATE`(400) · `USERNAME_TAKEN`(409) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, a page address outside `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
 
-## 9. Konto testowe (tylko dev)
-`admin@test.com` / `Test1234!Admin` (rola admin). Zmień/usuń przed oddaniem projektu.
+## 9. Test account (dev only)
+`admin@test.com` / `Test1234!Admin` (role admin). Change/delete it before handing the project over.
 
-## 10. Kształty odpowiedzi (TypeScript) — nie trzeba wywoływać endpointów, żeby poznać typy
-Daty (`Date`) przychodzą jako ISO string (`"2026-10-09T15:59:20.000Z"`). `null` = brak wartości. Wszystkie `*Url`/`url` w odpowiedziach są gotowymi adresami https do użycia w `<img>`/`<video>`.
+## 10. Response shapes (TypeScript): no need to call the endpoints to learn the types
+Dates (`Date`) arrive as an ISO string (`"2026-10-09T15:59:20.000Z"`). `null` = no value. All `*Url`/`url` in responses are ready https addresses for `<img>`/`<video>`.
 
 ```ts
 type Role = "user" | "reviewer" | "moderator" | "admin";
 type Paged<T> = { data: T[]; page: number; limit: number };
 
-// ── katalog ──
+// ── catalogue ──
 type Brand = { id: string; name: string; logoUrl: string | null;
-  phoneCount: number; verifiedPhoneCount: number };   // wszystkie telefony marki / tylko zweryfikowane
+  phoneCount: number; verifiedPhoneCount: number };   // all phones of the brand / only verified ones
 type PhoneListItem = {              // GET /api/smartphones -> Paged<PhoneListItem> & {total:number; sort:string}
   id: string; modelName: string; imageUrl: string | null; releaseDate: string | null; // "YYYY-MM-DD"
   viewCount: number; brandId: string; brandName: string | null; createdAt: string; verified: boolean;
-  imageThumbUrl: string | null;     // miniatura 512 px (WebP) do kart/list; null -> użyj imageUrl
-  imageMediumUrl: string | null;    // 1024 px (WebP) do dużych widoków (nagłówek szczegółów); null -> imageUrl
+  imageThumbUrl: string | null;     // 512 px thumbnail (WebP) for cards/lists; null -> use imageUrl
+  imageMediumUrl: string | null;    // 1024 px (WebP) for large views (details header); null -> imageUrl
 };
-type FacetRange = {                 // jeden typ aparatu w GET /api/smartphones/facets
-  count: number;                    // liczba zatwierdzonych tylnych aparatów tego typu; 0 -> reszta pól null, fpsValues []
-  eqFocalMin: number | null; eqFocalMax: number | null;       // ekwiwalent ogniskowej (mm); max uwzględnia zoom optyczny
-  eqApertureMin: number | null; eqApertureMax: number | null; // ekwiwalent przysłony (f * crop); max uwzględnia zmienną przysłonę
-  sensorDenominatorMin: number | null; sensorDenominatorMax: number | null; // "1/1.28" -> 1.28 (bez sensorFormat: sensorDenominatorApprox)
-  resolutionMpMin: number | null; resolutionMpMax: number | null; // z resolutionMp (matryca), nie ze zdjęć
-  fpsValues: number[];              // unikalne fpsMax trybów wideo, rosnąco
+type FacetRange = {                 // one camera type in GET /api/smartphones/facets
+  count: number;                    // number of approved rear cameras of this type; 0 -> other fields null, fpsValues []
+  eqFocalMin: number | null; eqFocalMax: number | null;       // equivalent focal length (mm); max includes optical zoom
+  eqApertureMin: number | null; eqApertureMax: number | null; // equivalent aperture (f * crop); max includes variable aperture
+  sensorDenominatorMin: number | null; sensorDenominatorMax: number | null; // "1/1.28" -> 1.28 (without sensorFormat: sensorDenominatorApprox)
+  resolutionMpMin: number | null; resolutionMpMax: number | null; // from resolutionMp (the sensor), not from photos
+  fpsValues: number[];              // unique fpsMax of video modes, ascending
   videoMaxFpsByWidth: { "854": number | null; "1280": number | null; "1920": number | null; "3840": number | null; "7680": number | null };
-                                    // największy fpsMax trybu o dłuższym boku >= progu (tryby w pionie liczą się po dłuższym boku); null = brak
-};                                  // liczby zaokrąglone do 2 miejsc
+                                    // highest fpsMax of a mode with the longer side >= threshold (portrait modes count by their longer side); null = none
+};                                  // numbers rounded to 2 decimal places
 type Facets = {
-  types: Record<"wide" | "ultrawide" | "tele" | "macro" | "other", FacetRange>; // tylko tylne aparaty
-  front: FacetRange;                // wszystkie zatwierdzone przednie aparaty (dowolny typ) razem
+  types: Record<"wide" | "ultrawide" | "tele" | "macro" | "other", FacetRange>; // rear cameras only
+  front: FacetRange;                // all approved front cameras (any type) together
 };
-type CameraSamples = {              // pokrycie próbkami (zmienna przysłona / zoom)
+type CameraSamples = {              // sample coverage (variable aperture / zoom)
   required: number; needsApertureSamples: boolean; needsZoomSamples: boolean;
   apertureValues: number; focalLengthValues: number; satisfied: boolean;
 };
 type VideoMode = { id: string; cameraId: string; widthPx: number; heightPx: number; fpsMax: number; note: string | null };
-type Camera = {                     // GET /api/cameras?smartphone_id, elementy detalu telefonu, /pending, /mine
+type Camera = {                     // GET /api/cameras?smartphone_id, items in phone details, /pending, /mine
   id: string; smartphoneId: string; submitterId: string; reviewedBy: string | null;
   status: "pending" | "approved" | "rejected"; submittedAt: string; reviewedAt: string | null;
   type: "wide" | "ultrawide" | "tele" | "macro" | "other"; facing: "back" | "front" | "other";
-  focalLengthMm: number; aperture: number; cropFactor: number; pixelPitchUm: number;
-  resolutionMp: number;             // fizyczna liczba pikseli matrycy (MP), np. 48, 50, 200
-  photoResolutionsMp: number[];     // rozdzielczości zdjęć w aplikacji aparatu, malejąco, np. [48, 24, 12]; [] = nieznane (sekcja 17)
-  activeResolutionMp: number;       // tylko do odczytu, zgodność wstecz: max(photoResolutionsMp) albo resolutionMp, gdy lista pusta
-  afZones: number | null; ois: "none" | "optical" | "sensor_shift" | null; // null = nieznane
+  focalLengthMm: number; aperture: number; cropFactor: number | null; pixelPitchUm: number | null;
+  sensorWidthMm: number | null; sensorHeightMm: number | null; // physical active area
+  cropFactorReported: number | null;
+  cropFactorSource: "calculated" | "reported" | "estimated" | "legacy" | "unknown";
+  sensorId: string | null; sensor: Sensor | null; // section 21
+  photoModes: PhotoMode[];
+  resolutionMp: number | null;      // physical number of sensor pixels (MP), e.g. 48, 50, 200
+  photoResolutionsMp: number[];     // photo resolutions in the camera app, descending, e.g. [48, 24, 12]; [] = unknown (section 17)
+  activeResolutionMp: number | null; // backward compatibility: max(photoResolutionsMp), or resolutionMp when the list is empty
+  afZones: number | null; ois: "none" | "optical" | "sensor_shift" | null; // null = unknown
   variableAperture: boolean; apertureNarrow: number | null; opticalZoom: boolean; focalLengthMaxMm: number | null;
-  sensorFormat: string | null;      // "1/1.28" (bez znaku cala; frontend dokleja ″) — TYLKO wartość podana przez człowieka, nigdy wyliczona
-  sensorDenominator: number | null; // z sensorFormat ("1/1.28" -> 1.28), tylko do odczytu
-  sensorFormatApprox: string | null;      // przybliżenie liczone przez backend ("1/2.55", "1"), tylko do odczytu; null = brak danych do wyliczenia
-  sensorDenominatorApprox: number | null; // to samo jako liczba (2.55), tylko do odczytu
-  // WYŚWIETLANIE: sensorFormat ? `${sensorFormat}″` : sensorFormatApprox ? `≈${sensorFormatApprox}″` : "—"
-  sensorModel: string | null;       // model matrycy, np. "Sony IMX989" (maks. 64 znaki; z urządzenia albo od moderatora)
-  photoWidthPx: number | null; photoHeightPx: number | null; // maks. wymiary zdjęcia, zawsze szerokość ≥ wysokość
+  sensorFormat: string | null;      // "1/1.28" (no inch sign; the frontend appends ″): ONLY a value given by a person, never computed
+  sensorDenominator: number | null; // from sensorFormat ("1/1.28" -> 1.28), read-only
+  sensorFormatApprox: string | null;      // approximation computed by the backend ("1/2.55", "1"), read-only; null = no data to compute it from
+  sensorDenominatorApprox: number | null; // the same as a number (2.55), read-only
+  // DISPLAY: sensorFormat ? `${sensorFormat}″` : sensorFormatApprox ? `≈${sensorFormatApprox}″` : "—"
+  sensorModel: string | null;       // sensor model, e.g. "Sony IMX989" (max 64 characters; from the device or a moderator)
+  photoWidthPx: number | null; photoHeightPx: number | null; // max photo dimensions, always width ≥ height
   aspectRatio: string | null;       // "4:3" | "3:2" | "1:1" | ...
-  note: string | null;              // notatka moderatora (tylko moderator ją ustawia) -> przypis pod specyfikacją
-  reviewReason?: string | null;     // powód decyzji moderatora; tylko w /cameras/mine, /cameras/pending i odpowiedziach PATCH
-  videoModes?: VideoMode[];         // jest w GET /cameras?smartphone_id, detalu telefonu, /cameras/pending, /cameras/mine i w odpowiedzi PATCH
-  samples?: CameraSamples;          // jest w POST /cameras, GET /cameras/mine, GET /cameras/pending
+  note: string | null;              // moderator's note (only a moderator sets it) -> footnote under the specification
+  reviewReason?: string | null;     // reason for the moderator's decision; only in /cameras/mine, /cameras/pending and PATCH responses
+  videoModes?: VideoMode[];         // present in GET /cameras?smartphone_id, phone details, /cameras/pending, /cameras/mine and PATCH responses
+  samples?: CameraSamples;          // present in POST /cameras, GET /cameras/mine, GET /cameras/pending
 };
-type PhoneDetail = {                // GET /api/smartphones/:id ; /compare?ids= zwraca PhoneDetail[]
+type PhoneDetail = {                // GET /api/smartphones/:id ; /compare?ids= returns PhoneDetail[]
   id: string; brandId: string; addedBy: string; verifiedBy: string | null; modelName: string;
   imageUrl: string | null; releaseDate: string | null; viewCount: number; createdAt: string;
   verified: boolean; brandName: string | null; brandLogoUrl: string | null;
-  imageThumbUrl: string | null;     // miniatura 512 px
+  imageThumbUrl: string | null;     // 512 px thumbnail
   imageMediumUrl: string | null;    // 1024 px
-  buildModels: string[];            // kody modelu z urządzeń, np. ["SM-S928B","SM-S928U"]
-  imageSourceUrl: string | null; imageAuthor: string | null; imageLicence: string | null; // skąd jest zdjęcie telefonu
-  cameras: Camera[];                // tylko status "approved", z videoModes
+  buildModels: string[];            // model codes from devices, e.g. ["SM-S928B","SM-S928U"]
+  imageSourceUrl: string | null; imageAuthor: string | null; imageLicence: string | null; // where the phone picture comes from
+  cameras: Camera[];                // status "approved" only, with videoModes
 };
-type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<PhotoItem> (tylko zweryfikowane)
+type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<PhotoItem> (verified only)
   id: string; cameraId: string; cameraType: Camera["type"]; facing: Camera["facing"];
   widthPx: number; heightPx: number; uploadDate: string; url: string | null;
-  thumbUrl: string | null;          // 480 px WebP (siatka galerii); null -> url
-  mediumUrl: string | null;         // 1280 px WebP (podgląd); null -> url
-  exifFocalLength: number | null;   // rzeczywista ogniskowa, mm (wartości z pól formularza przy uploadzie)
-  exifAperture: number | null;      // liczba f
-  exifIso: number | null;           // ISO (liczba całkowita)
-  exifShutterSpeed: number | null;  // czas naświetlania w sekundach, np. 0.00136799 = 1/731 s
-  exifDigitalZoom: number | null;   // zoom cyfrowy zapisanej klatki względem pola widzenia aparatu: 1 = bez zoomu, 2 = wycinek 2x, null = nieznany
-                                    // ekwiwalent 35 mm klatki = exifFocalLength * cropFactor aparatu * exifDigitalZoom
-};   // odpowiedź: { data, page, limit, total }
+  thumbUrl: string | null;          // 480 px WebP (gallery grid); null -> url
+  mediumUrl: string | null;         // 1280 px WebP (preview); null -> url
+  exifFocalLength: number | null;   // actual focal length, mm (values from the upload form fields)
+  exifFocalLength35mm: number | null; // already equivalent; never multiply by crop or zoom again
+  exifAperture: number | null;      // f-number
+  exifIso: number | null;           // ISO (integer)
+  exifShutterSpeed: number | null;  // exposure time in seconds, e.g. 0.00136799 = 1/731 s
+  exifDigitalZoom: number | null;   // digital zoom of the saved frame relative to the camera's field of view: 1 = no zoom, 2 = 2x crop, null = unknown
+                                    // fallback only if all known: exifFocalLength * camera.cropFactor * exifDigitalZoom
+};   // response: { data, page, limit, total }
 
-// ── recenzje ──
+// ── reviews ──
 type ReviewMedia = { id: string; reviewId: string; type: "photo"; storageUrl: string; displayOrder: number; url: string | null;
-  thumbUrl: string | null;          // 480 px WebP (siatka); null -> url
-  mediumUrl: string | null };       // 1280 px WebP (w treści recenzji); url = oryginał w pełnej rozdzielczości z EXIF aparatu
+  thumbUrl: string | null;          // 480 px WebP (grid); null -> url
+  mediumUrl: string | null };       // 1280 px WebP (inside the review text); url = the original in full resolution with the camera's EXIF
 type PhoneSummary = { id: string; modelName: string; brandName: string | null; imageUrl: string | null;
   imageThumbUrl: string | null; imageMediumUrl: string | null };
-type Review = {                     // GET /reviews?smartphone_id (tablica), /reviews/:id, /mine, /pending, /hidden
+type Review = {                     // GET /reviews?smartphone_id (array), /reviews/:id, /mine, /pending, /hidden
   id: string; authorId: string; smartphoneId: string; title: string; contentMarkdown: string;
   status: "draft" | "pending" | "published" | "hidden"; createdAt: string; updatedAt: string;
   authorName: string | null; likeCount: number; commentCount: number; likedByMe: boolean; media: ReviewMedia[];
-  phone: PhoneSummary | null;       // telefon główny recenzji (= smartphoneId)
-  smartphoneIds: string[];          // wszystkie telefony recenzji, główny pierwszy (zwykła recenzja: 1 element)
-  phones: PhoneSummary[];           // to samo z nazwami i zdjęciami, w tej samej kolejności
+  phone: PhoneSummary | null;       // the review's main phone (= smartphoneId)
+  smartphoneIds: string[];          // all phones of the review, the main one first (ordinary review: 1 item)
+  phones: PhoneSummary[];           // the same with names and pictures, in the same order
   isComparison: boolean;            // smartphoneIds.length > 1
-  statusReason?: string | null;     // powód ostatniej decyzji moderatora; pole przychodzi tylko do autora i moderatorów
-};   // listy: tablica Review[]; z ?page/&limit -> { data, page, limit, total }
-type ReviewSummary = Omit<Review, "contentMarkdown" | "media"> & {   // listy z ?summary=1
+  statusReason?: string | null;     // reason for the moderator's last decision; only the author and moderators get this field
+};   // lists: an array Review[]; with ?page/&limit -> { data, page, limit, total }
+type ReviewSummary = Omit<Review, "contentMarkdown" | "media"> & {   // lists with ?summary=1
   excerpt: string; coverUrl: string | null; mediaCount: number;
 };
 type Comment = { id: string; reviewId: string; authorId: string; authorName: string; content: string; createdAt: string };
 // GET /reviews/:id/comments -> Paged<Comment> ; POST /reviews/:id/comments -> 201 Comment ;
 // POST|DELETE /reviews/:id/like -> {liked:boolean; likeCount:number}
-// POST /reviews -> 201 (wiersz recenzji + smartphoneIds, isComparison); PATCH /reviews/:id -> {ok:true; status; review: Review}
+// POST /reviews -> 201 (review row + smartphoneIds, isComparison); PATCH /reviews/:id -> {ok:true; status; review: Review}
 
-// ── użytkownik ──
+// ── user ──
 type Favorite = { smartphoneId: string; addedAt: string; modelName: string | null; imageUrl: string | null; brandName: string | null;
   brandId: string | null; releaseDate: string | null; verified: boolean; imageThumbUrl: string | null; imageMediumUrl: string | null };
-// GET /api/favorites -> Favorite[] (najnowsze pierwsze)
+// GET /api/favorites -> Favorite[] (newest first)
 type Notification = {               // GET /api/notifications -> Paged<Notification> ; /unread-count -> {unread:number}
   id: string; type: "camera_reviewed" | "promotion_offer" | "promotion_decision" | "review_status" | "role_changed"
-    | "photo_reviewed" | "review_comment";   // dwa ostatnie wyłączone, dopóki aplikacje ich nie obsłużą; nieznany typ pomijaj
+    | "photo_reviewed" | "review_comment";   // the last two are off until the apps support them; skip an unknown type
   payload: Record<string, unknown>; read: boolean; createdAt: string;
-  phone: PhoneSummary | null;       // telefon, którego dotyczy (aktualna nazwa); null = nie dotyczy albo już nie istnieje
-  review: { id: string; title: string } | null; // jw. dla recenzji
+  phone: PhoneSummary | null;       // the phone it concerns (current name); null = doesn't concern one, or it no longer exists
+  review: { id: string; title: string } | null; // the same for a review
 };
 // payload: camera_reviewed {cameraId,smartphoneId,status,reason?} · review_status {reviewId,status,reason?} ·
 //          promotion_offer {offerId,offeredBy} · promotion_decision {offerId,userId,decision:"accepted"|"rejected"} · role_changed {previousRole,newRole} ·
@@ -222,270 +232,271 @@ type PromotionOffer = { id: string; userId: string; offeredBy: string | null; st
 
 // ── upload ──
 // POST /upload/photo/upload   -> 201 {id; status:"pending"; objectKey; thumbUrl; mediumUrl}
-// GET  /upload/photos/mine    -> {data: MyPhoto[]; page; limit; total}   (sekcja 12)
+// GET  /upload/photos/mine    -> {data: MyPhoto[]; page; limit; total}   (section 12)
 // POST /upload/review-media/upload -> 201 {objectKey; storageUrl; url; type:"photo"; widthPx; heightPx; thumbUrl; mediumUrl}
-//      (objectKey wstaw do mediaItems recenzji; widthPx/heightPx oryginału po uwzględnieniu orientacji)
-// POST /upload/device-image/upload -> 201 {objectKey; storageUrl; url; imageThumbUrl; imageMediumUrl}   (storageUrl wstaw jako imageUrl telefonu lub logoUrl marki)
+//      (put objectKey into the review's mediaItems; widthPx/heightPx of the original after applying orientation)
+// POST /upload/device-image/upload -> 201 {objectKey; storageUrl; url; imageThumbUrl; imageMediumUrl}   (use storageUrl as the phone's imageUrl or the brand's logoUrl)
 
 // ── moderator / admin ──
-// GET /admin/media/pending -> {photos: (PhotoRow & {url; thumbUrl})[]; videos: []}   (videos zawsze puste, zniknie; ?page/&limit: sekcja 19)
-//   PhotoRow = {id,uploaderId,cameraId,storageUrl,exifFocalLength,exifAperture,exifIso,exifShutterSpeed,exifDigitalZoom,widthPx,heightPx,uploadDate,status,reviewReason}  ; url = podpisany link 1 h
-// PATCH /admin/media/photos/:id -> {ok:true} ; .../metadata body: {cameraId?,exifFocalLength?,exifAperture?,exifIso?,exifShutterSpeed?,exifDigitalZoom? (1–100 albo null, inaczej 400),widthPx?,heightPx?}
+// GET /admin/media/pending -> {photos: (PhotoRow & {url; thumbUrl})[]; videos: []}   (videos always empty, will go; ?page/&limit: section 19)
+//   PhotoRow = {id,uploaderId,cameraId,storageUrl,exifFocalLength,exifAperture,exifIso,exifShutterSpeed,exifDigitalZoom,widthPx,heightPx,uploadDate,status,reviewReason}  ; url = signed link, 1 h
+// PATCH /admin/media/photos/:id -> {ok:true} ; .../metadata body: {cameraId?,exifFocalLength?,exifAperture?,exifIso?,exifShutterSpeed?,exifDigitalZoom? (1–100 or null, otherwise 400),widthPx?,heightPx?}
 type AdminUser = { id: string; name: string; email: string; username: string | null; role: Role; createdAt: string; isDeleted: boolean };
-// GET /admin/users -> AdminUser[] ; z ?page, ?limit albo ?q -> Paged<AdminUser> & {total:number}   (sekcja 19)
-// PATCH /admin/users/:id/role {role} -> 200 {ok;previousRole;newRole}  ALBO 202 {ok;status:"pending";offerId} (awans user->reviewer = oferta)
+// GET /admin/users -> AdminUser[] ; with ?page, ?limit or ?q -> Paged<AdminUser> & {total:number}   (section 19)
+// PATCH /admin/users/:id/role {role} -> 200 {ok;previousRole;newRole}  OR 202 {ok;status:"pending";offerId} (promotion user->reviewer = an offer)
 // GET /admin/promotions -> (PromotionOffer & {userName:string})[] ; DELETE /admin/promotions/:id -> {ok:true}
 type Ban = { id: string; userId: string; userName?: string; reason: string; bannedBy: string; createdAt: string; expiresAt: string | null; revokedAt?: string | null; active?: boolean };
-// POST /admin/users/:id/ban -> 201 Ban ; DELETE .../ban -> {ok:true} ; GET /admin/bans?limit= -> Ban[] (z userName, revokedAt, active)
+// POST /admin/users/:id/ban -> 201 Ban ; DELETE .../ban -> {ok:true} ; GET /admin/bans?limit= -> Ban[] (with userName, revokedAt, active)
 type Stats = { visitsLast24h: number; visitsLastWeek: number; activeUsers: number; registrationsLast30Days: number;
   activeBans: number; totalBans: number; publishedReviews: number; pendingReviews: number;
   databaseSubmissions: number; pendingSubmissions: number; phonesInDatabase: number };
 // GET /admin/stats -> Stats ; GET /admin/dashboard -> {reviewSubmissions: Review-like[]; recentBans: Ban[]; hiddenReviews: Review-like[]; stats: Stats}
 // GET /admin/role-log -> {id,targetId,previousRole,newRole,changedAt,changedBy}[]
 // GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, reports, blocks}
-// proste potwierdzenia: {ok:true}   (DELETE-y, PATCH /smartphones/:id, PATCH /brands/:id)
+// simple confirmations: {ok:true}   (DELETEs, PATCH /smartphones/:id, PATCH /brands/:id)
 // POST /brands -> 201 Brand ; POST /smartphones -> 201|200 {id,brandId,addedBy,verifiedBy,modelName,imageUrl,imageThumbUrl,imageMediumUrl,imageSourceUrl,imageAuthor,imageLicence,buildModels,releaseDate,viewCount,createdAt,verified:boolean,existing:boolean}
 ```
 
-Uwagi:
-- `GET /api/smartphones/:id` **nie** liczy wyświetleń. Liczenie robi `POST /api/smartphones/:id/view` (raz przy wejściu na ekran szczegółów) → `{counted:boolean}`. Bez tego "Trending" się nie zmienia. `viewCount` w odpowiedziach rośnie z opóźnieniem do 5 minut.
-- Błąd zawsze ma kształt `{error:string; code:string; field?:string}` (pkt 1). Walidacja aparatu: `code:"INVALID_FIELD"` + `field`.
-- Pole `verified` telefonu = `verifiedBy !== null` (moderator robi `PATCH /smartphones/:id`).
+Notes:
+- `GET /api/smartphones/:id` does **not** count views. `POST /api/smartphones/:id/view` does (once, on entering the details screen) → `{counted:boolean}`. Without it "Trending" doesn't change. `viewCount` in responses grows with a delay of up to 5 minutes.
+- An error always has the shape `{error:string; code:string; field?:string}` (section 1). Camera validation: `code:"INVALID_FIELD"` + `field`.
+- A phone's `verified` field = `verifiedBy !== null` (a moderator calls `PATCH /smartphones/:id`).
 
 
-## 11. Zmiany z 29.10.2026 (wydajność, kody modelu, scalanie) — wszystko addytywne
-Stare pola i parametry działają jak dotąd. Nowe:
+## 11. Changes of 2026-10-29 (performance, model codes, merging): all additive
+Old fields and parameters work as before. New:
 
-**Katalog**
-- `GET /api/smartphones`: `brand_id=a,b,c` (albo powtórzony parametr, maks. 20), `ois=optical,sensor_shift` (lista), `eq_aperture_min` (zakres przysłony aparatu musi przeciąć `[min,max]`), `sensor_den_min` / `sensor_den_max` (rozmiar matrycy jako mianownik: `1/1.28"` → 1.28; mniejsza liczba = większa matryca; aparat bez `sensorFormat` → `sensorDenominatorApprox`, patrz sekcja 16). `q` szuka też po kodach modelu.
-- Sortowanie `name` jest bez rozróżniania wielkości liter (iPhone, realme na właściwym miejscu). `GET /api/brands` też.
-- `sort=brand` (GET i `POST /search`): najpierw nazwa marki, potem nazwa modelu, obie bez rozróżniania wielkości liter. „Xiaomi 12” (model „12”) trafia do Xiaomi, a nie na górę listy jak przy `sort=name`.
-- Sortowanie po nazwach (`name`, `brand`, lista marek) jest **naturalne**: liczby porównywane jako liczby — „Galaxy S8, S9, S10, S20 FE”, „Pixel 9, 9a, 10”, „iPhone 11, 13, 16” (a nie „S20” przed „S8”).
-- `POST /api/smartphones/search` — to samo co lista, ale JSON i **kilka aparatów naraz** (AND):
+**Catalogue**
+- `GET /api/smartphones`: `brand_id=a,b,c` (or a repeated parameter, max 20), `ois=optical,sensor_shift` (a list), `eq_aperture_min` (the camera's aperture range must intersect `[min,max]`), `sensor_den_min` / `sensor_den_max` (sensor size as a denominator: `1/1.28"` → 1.28; a smaller number = a larger sensor; a camera without `sensorFormat` → `sensorDenominatorApprox`, see section 16). `q` also searches model codes.
+- Sorting by `name` ignores letter case (iPhone, realme in the right place). So does `GET /api/brands`.
+- `sort=brand` (GET and `POST /search`): first the brand name, then the model name, both ignoring letter case. "Xiaomi 12" (model "12") goes to Xiaomi, not to the top of the list as with `sort=name`.
+- Sorting by names (`name`, `brand`, the brand list) is **natural**: numbers are compared as numbers: "Galaxy S8, S9, S10, S20 FE", "Pixel 9, 9a, 10", "iPhone 11, 13, 16" (rather than "S20" before "S8").
+- `POST /api/smartphones/search`: the same as the list, but JSON and **several cameras at once** (AND):
   ```json
   {"q":"","brandIds":["a","b"],"sort":"name","verified":true,"page":1,"limit":50,
    "cameras":[{"type":"tele","facing":"back","ois":["optical","sensor_shift"],"eqFocalMin":70,"eqApertureMax":3.5,
                "sensorDenominatorMin":null,"sensorDenominatorMax":null,"eqApertureMin":null,"opticalZoom":false},
               {"type":"wide"}]}
   ```
-  Odpowiedź: `{data,page,limit,total,sort}`. `false` w `variableAperture`/`opticalZoom` = brak filtra.
-- **Tryby wideo w wyszukiwarce** (`POST /search`):
-  - w elemencie `cameras[]`: `videoMinWidth` (int 1–16384) i `videoMinFps` (1–2000) — aparat ma **jeden tryb** wideo, w którym jednocześnie dłuższy bok (`MAX(widthPx, heightPx)`, więc tryby w pionie też się liczą) ≥ `videoMinWidth` i `fpsMax` ≥ `videoMinFps`. 4K 30 + 1080p 120 jako osobne tryby **nie** spełniają `{videoMinWidth:3840, videoMinFps:120}`. Jedno pole bez drugiego = drugie bez warunku; `null` = brak warunku. Element bez `type` = dowolny aparat, np. `{"facing":"back","videoMinFps":960}`.
-  - na najwyższym poziomie: `"allBackCamerasVideo": {"minWidth":3840, "minFps":60}` — **każdy** zatwierdzony tylny aparat `wide`/`ultrawide`/`tele` ma taki tryb (makro i `other` pomijane); telefon musi mieć co najmniej jeden taki aparat. `null`, brak albo `{}` = brak filtra.
-  - `GET /api/smartphones`: to samo dla jednego aparatu jako `video_min_width` i `video_min_fps` (łączone z `camera_type`, `facing` itd.).
-  - Błędy: `400 INVALID_FILTER` + `field` (np. `cameras[0].videoMinFps`, `allBackCamerasVideo.minWidth`, `video_min_width`).
-- **`frontCameraCountMin`** (`POST /search`, int 1–5, opcjonalne): telefon ma co najmniej tyle zatwierdzonych przednich aparatów. Błąd → `400 INVALID_FILTER`, `field: "frontCameraCountMin"`. Warunki dla samego przedniego aparatu: element `cameras[]` z `"facing":"front"` (bez `type`).
-- **`GET /api/smartphones/facets`** — zakresy kół wyboru z wartości faktycznie obecnych w bazie (zamiast stałych zakresów). Tylko zatwierdzone tylne aparaty, `?verified=` jak w liście. Odpowiedź `Facets` (sekcja 10), np.
+  Response: `{data,page,limit,total,sort}`. `false` in `variableAperture`/`opticalZoom` = no filter.
+- **Video modes in the search** (`POST /search`):
+  - in an item of `cameras[]`: `videoMinWidth` (int 1–16384) and `videoMinFps` (1–2000): the camera has **one** video mode in which both the longer side (`MAX(widthPx, heightPx)`, so portrait modes count too) ≥ `videoMinWidth` and `fpsMax` ≥ `videoMinFps`. 4K 30 + 1080p 120 as separate modes do **not** meet `{videoMinWidth:3840, videoMinFps:120}`. One field without the other = no condition on the other; `null` = no condition. An item without `type` = any camera, e.g. `{"facing":"back","videoMinFps":960}`.
+  - at the top level: `"allBackCamerasVideo": {"minWidth":3840, "minFps":60}`: **every** approved rear `wide`/`ultrawide`/`tele` camera has such a mode (macro and `other` are skipped); the phone must have at least one such camera. `null`, missing or `{}` = no filter.
+  - `GET /api/smartphones`: the same for one camera as `video_min_width` and `video_min_fps` (combined with `camera_type`, `facing` etc.).
+  - Errors: `400 INVALID_FILTER` + `field` (e.g. `cameras[0].videoMinFps`, `allBackCamerasVideo.minWidth`, `video_min_width`).
+- **`frontCameraCountMin`** (`POST /search`, int 1–5, optional): the phone has at least this many approved front cameras. Error → `400 INVALID_FILTER`, `field: "frontCameraCountMin"`. Conditions for the front camera itself: an item of `cameras[]` with `"facing":"front"` (without `type`).
+- **`GET /api/smartphones/facets`**: ranges for the picker wheels from values actually present in the database (instead of fixed ranges). Approved rear cameras only, `?verified=` as in the list. Response `Facets` (section 10), e.g.
   `{"types":{"wide":{"count":12,"eqFocalMin":22,"eqFocalMax":28,"eqApertureMin":4.1,"eqApertureMax":8.9,"sensorDenominatorMin":1,"sensorDenominatorMax":2.8,"resolutionMpMin":12,"resolutionMpMax":200,"fpsValues":[24,30,60,120,240,960]},"ultrawide":{...},"tele":{...},"macro":{...},"other":{"count":0,...,"fpsValues":[]}},"front":{"count":20,...}}`.
-  - `videoMaxFpsByWidth` w każdym typie i we `front`: np. `{"854":960,"1280":960,"1920":960,"3840":120,"7680":30}` (progi: 854 = 480p, 1280 = 720p, 1920 = 1080p, 3840 = 4K, 7680 = 8K) — po wyborze rozdzielczości pokaż w kole fps tylko wartości ≤ tej liczbie (`null` = brak trybów w tej rozdzielczości).
-  - `front` ma ten sam kształt co pojedynczy typ i jest liczony z przednich aparatów; `types` nadal tylko z tylnych.
-- Lista, szczegóły, ulubione: `imageThumbUrl` (512 px WebP; `null` → użyj `imageUrl`).
-- Szczegóły i porównanie: `buildModels: string[]`.
-- Pole aparatu `sensorDenominator` (liczone przez backend z `sensorFormat`, tylko do odczytu). Filtry i facety matrycy używają `sensorDenominator ?? sensorDenominatorApprox` (sekcja 16).
+  - `videoMaxFpsByWidth` in each type and in `front`: e.g. `{"854":960,"1280":960,"1920":960,"3840":120,"7680":30}` (thresholds: 854 = 480p, 1280 = 720p, 1920 = 1080p, 3840 = 4K, 7680 = 8K): after a resolution is chosen, show in the fps wheel only values ≤ this number (`null` = no modes in this resolution).
+  - `front` has the same shape as a single type and is computed from front cameras; `types` still only from rear ones.
+- List, details, favourites: `imageThumbUrl` (512 px WebP; `null` → use `imageUrl`).
+- Details and comparison: `buildModels: string[]`.
+- The camera field `sensorDenominator` (computed by the backend from `sensorFormat`, read-only). Sensor filters and facets use `sensorDenominator ?? sensorDenominatorApprox` (section 16).
 
-**Kody modelu z urządzenia (`buildModels`)**
-- Android: `Build.MODEL` (np. `SM-S928B`), iOS: identyfikator (np. `iPhone16,1`). Jeden telefon może mieć wiele kodów, kod należy do jednego telefonu.
-- `POST /api/smartphones` przyjmuje `buildModels: string[]` (maks. 20). Jeśli którykolwiek kod jest w katalogu → zwraca ten telefon (`200, existing:true`), nawet gdy `modelName` się różni; nowe kody są dopisywane. `modelName` = nazwa handlowa.
-- `POST /api/smartphones?include=cameras` → odpowiedź w kształcie `GET /:id` (z aparatami, marką, kodami) + `existing`.
-- `GET /api/smartphones/by-model?model=SM-S928B[&brand=samsung]` → dokładne dopasowanie (najpierw kod, potem nazwa modelu, bez wielkości liter) → szczegóły telefonu albo `404 NOT_FOUND`.
-- Moderator: `PATCH /api/smartphones/:id {buildModels:[...]}` zastępuje listę; kod innego telefonu → `409 BUILD_MODEL_TAKEN` (+ `buildModel`, `smartphoneId`).
-- Moderator: `POST /api/smartphones/:id/merge {sourceId}` — scala duplikat `sourceId` z telefonem `:id` (aparaty ze zdjęciami, recenzje, ulubione, kody, wyświetlenia; nazwa duplikatu trafia do kodów) i usuwa duplikat → `{ok, moved:{cameras,reviews,favorites,buildModels}, smartphone: PhoneDetail}`.
+**Model codes from the device (`buildModels`)**
+- Android: `Build.MODEL` (e.g. `SM-S928B`), iOS: the identifier (e.g. `iPhone16,1`). One phone can have many codes; a code belongs to one phone.
+- `POST /api/smartphones` accepts `buildModels: string[]` (max 20). If any code is in the catalogue → it returns that phone (`200, existing:true`), even when `modelName` differs; new codes are added. `modelName` = the marketing name.
+- `POST /api/smartphones?include=cameras` → a response in the shape of `GET /:id` (with cameras, brand, codes) + `existing`.
+- `GET /api/smartphones/by-model?model=SM-S928B[&brand=samsung]` → an exact match (first the code, then the model name, ignoring letter case) → phone details or `404 NOT_FOUND`.
+- Moderator: `PATCH /api/smartphones/:id {buildModels:[...]}` replaces the list; another phone's code → `409 BUILD_MODEL_TAKEN` (+ `buildModel`, `smartphoneId`).
+- Moderator: `POST /api/smartphones/:id/merge {sourceId}`: merges the duplicate `sourceId` into the phone `:id` (cameras with photos, reviews, favourites, codes, views; the duplicate's name goes to the codes) and deletes the duplicate → `{ok, moved:{cameras,reviews,favorites,buildModels}, smartphone: PhoneDetail}`.
 
-**Galeria**
-- `GET /api/smartphones/:id/photos`: `total`, filtry `camera_id`, `facing`; tylko zdjęcia zatwierdzonych aparatów. Zdjęcia mają `thumbUrl` (480 px) i `mediumUrl` (1280 px), `null` → `url`.
+**Gallery**
+- `GET /api/smartphones/:id/photos`: `total`, filters `camera_id`, `facing`; only photos of approved cameras. Photos have `thumbUrl` (480 px) and `mediumUrl` (1280 px), `null` → `url`.
 
 **Upload**
-- Typ pliku jest rozpoznawany po zawartości (nie po nagłówku). Zdjęcia: JPEG, PNG, WebP, GIF, HEIC, AVIF; inne (także filmy, od sekcji 19) → `400 UNSUPPORTED_MEDIA_TYPE`.
-- Backend sam usuwa metadane ze zdjęć bezstratnie; orientacja zostaje. Wartości `exif*` nadal wysyłaj w polach formularza. (Od wersji z sekcji 12 dane aparatu w EXIF zostają, znikają tylko prywatne.)
-- HEIC jest przyjmowany (miniatury: sekcja 20), ale bez usuwania metadanych — iOS: najlepiej wysyłać JPEG.
-- ~~Obrazy w recenzjach: maks. 15 MB, zmniejszane do 2048 px.~~ (zmienione w sekcji 12: pełna rozdzielczość, maks. 60 MB). Zdjęcie telefonu: zmniejszane do 1600 px, HEIC i AVIF odrzucane.
+- The file type is recognised from the content (not from the header). Photos: JPEG, PNG, WebP, GIF, HEIC, AVIF; others (videos too, since section 19) → `400 UNSUPPORTED_MEDIA_TYPE`.
+- The backend itself removes metadata from photos losslessly; orientation stays. Still send the `exif*` values in the form fields. (Since the version in section 12 the camera data in EXIF stays, only private data goes.)
+- HEIC is accepted (thumbnails: section 20), but without removing metadata; iOS: best to send JPEG.
+- ~~Images in reviews: max 15 MB, scaled down to 2048 px.~~ (changed in section 12: full resolution, max 60 MB). Phone picture: scaled down to 1600 px, HEIC and AVIF rejected.
 
-**Recenzje**
-- Każda recenzja ma `phone {id, modelName, brandName, imageUrl, imageThumbUrl}`; media zdjęć mają `thumbUrl`.
-- Listy (`?smartphone_id`, `/mine`, `/pending`, `/hidden`): `summary=1` → bez `contentMarkdown` i `media`, z `excerpt` (~200 znaków), `coverUrl`, `mediaCount`. `page`/`limit` (maks. 50) → `{data,page,limit,total}`; bez nich zwykła tablica.
-- Komentarze: `total`. `GET /api/reviews/:id?include=comments&comment_limit=20` → pole `comments: {data,page,limit,total}`.
+**Reviews**
+- Each review has `phone {id, modelName, brandName, imageUrl, imageThumbUrl}`; photo media have `thumbUrl`.
+- Lists (`?smartphone_id`, `/mine`, `/pending`, `/hidden`): `summary=1` → without `contentMarkdown` and `media`, with `excerpt` (~200 characters), `coverUrl`, `mediaCount`. `page`/`limit` (max 50) → `{data,page,limit,total}`; without them a plain array.
+- Comments: `total`. `GET /api/reviews/:id?include=comments&comment_limit=20` → the field `comments: {data,page,limit,total}`.
 
-**Ulubione**
-- `POST /api/favorites/:id` dla nieistniejącego telefonu → `404 SMARTPHONE_NOT_FOUND` (było 500).
-- `POST /api/favorites/bulk {smartphoneIds:[...]}` (maks. 200) → `{added, alreadyFavorite, missing:[...]}`.
+**Favourites**
+- `POST /api/favorites/:id` for a phone that doesn't exist → `404 SMARTPHONE_NOT_FOUND` (was 500).
+- `POST /api/favorites/bulk {smartphoneIds:[...]}` (max 200) → `{added, alreadyFavorite, missing:[...]}`.
 - `POST /api/favorites/bulk-delete {smartphoneIds:[...]}` → `{removed}`.
 
-**Aparaty**: `GET /api/cameras/mine` i `/pending` mają `phone {id, modelName, brandName, imageUrl, imageThumbUrl}`.
+**Cameras**: `GET /api/cameras/mine` and `/pending` have `phone {id, modelName, brandName, imageUrl, imageThumbUrl}`.
 
 **Cache**
-- Katalog (`/api/smartphones`, `/:id`, `/compare`, galerie): `Cache-Control: public, max-age=30, stale-while-revalidate=120` + `ETag`. Marki: `max-age=300`. Wysyłaj `If-None-Match` → `304`.
-- Dane użytkownika (recenzje, ulubione, powiadomienia, panel): `private, no-cache` + `ETag` (recenzje) — klient może trzymać, ale musi potwierdzić.
-- Podpisane linki do prywatnych plików są stałe przez 1–2 h (`exp` zaokrąglony do pełnej godziny) i można je cache'ować do czasu wygaśnięcia.
-- Odpowiedzi JSON są kompresowane (gzip/zstd) przez serwer.
+- Catalogue (`/api/smartphones`, `/:id`, `/compare`, galleries): `Cache-Control: public, max-age=30, stale-while-revalidate=120` + `ETag`. Brands: `max-age=300`. Send `If-None-Match` → `304`.
+- User data (reviews, favourites, notifications, panel): `private, no-cache` + `ETag` (reviews): the client may keep it but must revalidate.
+- Signed links to private files stay the same for 1–2 h (`exp` rounded to the full hour) and can be cached until they expire.
+- JSON responses are compressed (gzip/zstd) by the server.
 
 
-## 12. Zmiany z 29.10.2026 (druga aktualizacja: iOS) — recenzje porównawcze, pełna rozdzielczość, EXIF
-Addytywne, z jednym wyjątkiem: **`ois` i `afZones` aparatu mogą być `null`** (Android: pola w DTO muszą być nullable).
+## 12. Changes of 2026-10-29 (second update: iOS): comparison reviews, full resolution, EXIF
+Additive, with one exception: **a camera's `ois` and `afZones` may be `null`** (Android: the DTO fields must be nullable).
 
-**Recenzje porównawcze**
-- `POST /api/reviews` przyjmuje `smartphoneIds: string[]` (1–5 różnych telefonów, **pierwszy = główny**). Stare `smartphoneId` działa jak dotąd; gdy podane oba, `smartphoneId` jest głównym, reszta listy dochodzi za nim.
-  Błędy: `400 INVALID_SMARTPHONES` (pusta lista, > 5, zły typ), `404 SMARTPHONE_NOT_FOUND` + `missing: string[]`.
-- Każda recenzja ma `smartphoneIds`, `phones: PhoneSummary[]` (w tej kolejności) i `isComparison`. `phone`/`smartphoneId` = telefon główny.
-- `GET /api/reviews?smartphone_id=X` zwraca też recenzje porównawcze, w których X jest jednym z telefonów. Opcjonalnie `&comparison=only` (tylko porównawcze) albo `&comparison=exclude` (bez nich).
-- `PATCH /api/reviews/:id {smartphoneIds:[...]}` — nowa pełna lista (autor).
-- Scalanie telefonów przenosi je też w porównaniach (bez duplikatów). Usunięcie telefonu: porównanie zostaje z kolejnym telefonem jako głównym; recenzja tylko o tym telefonie znika razem z plikami.
+**Comparison reviews**
+- `POST /api/reviews` accepts `smartphoneIds: string[]` (1–5 different phones, **the first = the main one**). The old `smartphoneId` works as before; when both are given, `smartphoneId` is the main one and the rest of the list follows it.
+  Errors: `400 INVALID_SMARTPHONES` (empty list, > 5, wrong type), `404 SMARTPHONE_NOT_FOUND` + `missing: string[]`.
+- Each review has `smartphoneIds`, `phones: PhoneSummary[]` (in that order) and `isComparison`. `phone`/`smartphoneId` = the main phone.
+- `GET /api/reviews?smartphone_id=X` also returns comparison reviews in which X is one of the phones. Optionally `&comparison=only` (comparisons only) or `&comparison=exclude` (without them).
+- `PATCH /api/reviews/:id {smartphoneIds:[...]}`: the full new list (author).
+- Merging phones also moves them in comparisons (without duplicates). Deleting a phone: a comparison stays with the next phone as the main one; a review only about that phone goes together with its files.
 
-**Edycja mediów recenzji: `PATCH /api/reviews/:id {mediaItems:[...]}`** (tylko autor)
-- `mediaItems` to **pełna docelowa lista** (dodanie, usunięcie, kolejność w jednym żądaniu). Element:
-  - istniejące medium: `{ "id": "<id z media[]>" }` albo `{ "objectKey": "<klucz już podpiętego pliku>" }`,
-  - nowy plik z `/api/upload/review-media/upload`: `{ "objectKey": "...", "type"?: "photo" }` (`"video"` → `400 INVALID_MEDIA`),
-  - opcjonalnie `displayOrder` (liczba) — sortowanie; bez niego kolejność tablicy. Backend numeruje od 0.
-- Media, których nie ma na liście, są usuwane (także pliki z dysku). `[]` usuwa wszystko. Bez pola `mediaItems` media się nie zmieniają.
-- Maks. 30 elementów. Błędy: `400 INVALID_MEDIA` (zły element, obce `id`, duplikat, zły `objectKey`), `409 UPLOAD_NOT_FOUND`, `409 INVALID_MEDIA` (plik należy do innej recenzji).
-- Zmiana treści, telefonów lub mediów przez zwykłego użytkownika w opublikowanej recenzji → wraca do `pending` (reviewer+ zostaje `published`).
-- Odpowiedź PATCH: `{ok:true, status, review: Review}` — zaktualizowana recenzja z mediami (nie trzeba robić GET).
+**Editing review media: `PATCH /api/reviews/:id {mediaItems:[...]}`** (author only)
+- `mediaItems` is the **full target list** (adding, removing and ordering in one request). An item:
+  - an existing medium: `{ "id": "<id from media[]>" }` or `{ "objectKey": "<key of a file already attached>" }`,
+  - a new file from `/api/upload/review-media/upload`: `{ "objectKey": "...", "type"?: "photo" }` (`"video"` → `400 INVALID_MEDIA`),
+  - optionally `displayOrder` (a number): sorting; without it, the array order. The backend numbers from 0.
+- Media not in the list are deleted (their files too). `[]` deletes everything. Without the `mediaItems` field the media don't change.
+- Max 30 items. Errors: `400 INVALID_MEDIA` (bad item, someone else's `id`, duplicate, bad `objectKey`), `409 UPLOAD_NOT_FOUND`, `409 INVALID_MEDIA` (the file belongs to another review).
+- When an ordinary user changes the text, phones or media of a published review → it goes back to `pending` (for reviewer+ it stays `published`).
+- PATCH response: `{ok:true, status, review: Review}`: the updated review with media (no GET needed).
 
-**Zdjęcia w pełnej rozdzielczości z EXIF**
-- `POST /api/upload/review-media/upload`: obraz **bez zmniejszania i bez ponownego kodowania**, maks. **60 MB**. `widthPx/heightPx` oryginału (z orientacją).
-- Odpowiedź i `media[]`: `url` = oryginał, `mediumUrl` = 1280 px WebP, `thumbUrl` = 480 px WebP.
-- EXIF (recenzje i galeria aparatów): **zostaje** producent, model, oprogramowanie, data, strefa czasowa, orientacja, czas naświetlania, przysłona, ISO, kompensacja, tryb/pomiar/flesz/balans bieli, ogniskowa i ekwiwalent 35 mm, zoom cyfrowy, producent/model/specyfikacja obiektywu.
-  **Usuwane**: GPS, numer seryjny aparatu i obiektywu, właściciel (`CameraOwnerName`, `Artist`, `Copyright`), `HostComputer`, `ImageUniqueID`, `UserComment`, `MakerNote`, XMP, IPTC, miniatura w EXIF, dane doklejone za obrazem (motion photo). Piksele bez zmian (JPEG, PNG, WebP).
-- Zdjęcia telefonów w katalogu (moderator) nadal bez EXIF.
+**Full-resolution photos with EXIF**
+- `POST /api/upload/review-media/upload`: the image is **not scaled down and not re-encoded**, max **60 MB**. `widthPx/heightPx` of the original (with orientation).
+- The response and `media[]`: `url` = the original, `mediumUrl` = 1280 px WebP, `thumbUrl` = 480 px WebP.
+- EXIF (reviews and camera galleries): **kept**: make, model, software, date, time zone, orientation, exposure time, aperture, ISO, exposure compensation, mode/metering/flash/white balance, focal length and 35 mm equivalent, digital zoom, lens make/model/specification.
+  **Removed**: GPS, camera and lens serial numbers, owner (`CameraOwnerName`, `Artist`, `Copyright`), `HostComputer`, `ImageUniqueID`, `UserComment`, `MakerNote`, XMP, IPTC, the EXIF thumbnail, data appended after the image (motion photo). Pixels unchanged (JPEG, PNG, WebP).
+- Phone pictures in the catalogue (moderator) still have no EXIF.
 
-**Większe miniatury (koniec z pikselozą)**
-- Telefony: nowe `imageMediumUrl` (1024 px) wszędzie, gdzie jest `imageThumbUrl` (lista, szczegóły, ulubione, `phone`/`phones` w recenzjach i aparatach).
-- Recenzje: `mediumUrl` (1280 px) w mediach.
-- Którego używać (ekran 3x): karta/komórka do ~170 pt → `imageThumbUrl`/`thumbUrl`; obraz na całą szerokość → `imageMediumUrl`/`mediumUrl`; pełny ekran z zoomem → `url`. Zawsze `null` → następny większy.
+**Larger thumbnails (no more pixelation)**
+- Phones: the new `imageMediumUrl` (1024 px) wherever there is `imageThumbUrl` (list, details, favourites, `phone`/`phones` in reviews and cameras).
+- Reviews: `mediumUrl` (1280 px) in media.
+- Which to use (3x screen): a card/cell up to ~170 pt → `imageThumbUrl`/`thumbUrl`; a full-width image → `imageMediumUrl`/`mediumUrl`; full screen with zoom → `url`. Always `null` → the next larger one.
 
-**Aparaty**
-- `ois` i `afZones`: brak pola albo `null` = **nieznane**; `"none"` / `0` = na pewno brak. Stare dane mają dotychczasowe wartości. Filtr `ois=` pomija `null`.
-- `POST /api/cameras`: drugie **oczekujące** zgłoszenie tego samego użytkownika dla tego samego telefonu, `type` i `facing` → `409 DUPLICATE_SUBMISSION` + `cameraId` (istniejące zgłoszenie). Po zatwierdzeniu/odrzuceniu można zgłosić ponownie.
+**Cameras**
+- `ois` and `afZones`: a missing field or `null` = **unknown**; `"none"` / `0` = certainly none. Old data keeps its previous values. The `ois=` filter skips `null`.
+- `POST /api/cameras`: a second **pending** submission by the same user for the same phone, `type`, `facing` and physical focal length (within 5% of the larger value) → `409 DUPLICATE_SUBMISSION` + `cameraId` (the existing submission). Distinct telephotos can be submitted separately.
 
-**Moje zdjęcia: `GET /api/upload/photos/mine`**
-- Parametry: `status=pending|verified`, `cameraId`, `smartphoneId`, `page` (od 1), `limit` (1–100, domyślnie 30). Najnowsze pierwsze, bez usuniętych.
+**My photos: `GET /api/upload/photos/mine`**
+- Parameters: `status=pending|verified`, `cameraId`, `smartphoneId`, `page` (from 1), `limit` (1–100, default 30). Newest first, without deleted ones.
 - ```ts
   type MyPhoto = { id: string; cameraId: string; smartphoneId: string; cameraType: Camera["type"]; facing: Camera["facing"];
     status: "pending" | "verified"; widthPx: number; heightPx: number; uploadDate: string;
     exifFocalLength: number | null; exifAperture: number | null; exifIso: number | null; exifShutterSpeed: number | null; exifDigitalZoom: number | null;
     phone: PhoneSummary | null; url: string | null; thumbUrl: string | null; mediumUrl: string | null };
-  // -> { data: MyPhoto[]; page; limit; total }   (pending: podpisane linki 1-2 h, verified: publiczne)
+  // -> { data: MyPhoto[]; page; limit; total }   (pending: signed links 1-2 h, verified: public)
   ```
 
-**Równoczesna praca moderatorów (bez klonów aparatów)**
-- Ręczne zatwierdzenie (`PATCH /api/cameras/:id/review`) nie wymaga zdjęć próbnych; `samples` jest tylko informacją.
-- Rozpatrzyć można tylko zgłoszenie `pending`. Gdy ktoś już to zrobił → `409 ALREADY_REVIEWED` + `status` (aktualny). UI: odśwież kolejkę i pokaż „Ktoś już rozpatrzył to zgłoszenie”.
-- Aparat identyczny z już zatwierdzonym (ten sam telefon, `type`, `facing`, ogniskowa, przysłona, rozdzielczość):
-  `POST /api/cameras` i zatwierdzenie → `409 CAMERA_EXISTS` + `cameraId` (istniejący aparat). UI: „Ten aparat już jest w katalogu”, przy zgłoszeniu w kolejce → odrzuć je.
-  Różne obiektywy tego samego typu (np. dwa tele) różnią się ogniskową i przechodzą normalnie.
+**Moderators working at the same time (no cloned cameras)**
+- Manual approval (`PATCH /api/cameras/:id/review`) doesn't require sample photos; `samples` is only information.
+- Only a `pending` submission can be handled. When someone has already done it → `409 ALREADY_REVIEWED` + `status` (the current one). UI: refresh the queue and show "Someone has already handled this submission".
+- A camera identical to one already approved (the same phone, `type`, `facing`, focal length, aperture, resolution):
+  `POST /api/cameras` → `409 CAMERA_EXISTS` + `cameraId` if nothing changes. Approving an update returns `mergedInto` with the surviving camera ID.
+  Different lenses of the same type (e.g. two teles) differ in focal length and go through normally.
 
 
-## 13. Model matrycy aparatu (31.10.2026)
-- Nowe opcjonalne pole aparatu `sensorModel: string | null` (np. `"Sony IMX989"`, `"Samsung ISOCELL HP2"`), maks. 64 znaki.
-- Wysyła je każdy w `POST /api/cameras` (Android, gdy uda się odczytać model z urządzenia); moderator poprawia w `PATCH /api/cameras/:id` i `/review`. Brak pola, `null` albo `""` = nieznane.
-- Backend przycina spacje na końcach i scala wielokrotne spacje. Za długie albo nie-tekst → `400 INVALID_FIELD`, `field: "sensorModel"`.
-- Zwracane wszędzie, gdzie jest aparat: szczegóły telefonu, `/compare`, `GET /api/cameras`, `/cameras/mine`, `/cameras/pending`, odpowiedzi POST/PATCH.
-- Pole addytywne: aplikacje, które go nie znają, działają bez zmian (DTO: `String? = null`).
+## 13. Camera sensor model (2026-10-31)
+- A new optional camera field `sensorModel: string | null` (e.g. `"Sony IMX989"`, `"Samsung ISOCELL HP2"`), max 64 characters.
+- Anyone sends it in `POST /api/cameras` (Android, when the model can be read from the device); a moderator corrects it in `PATCH /api/cameras/:id` and `/review`. A missing field, `null` or `""` = unknown.
+- The backend trims spaces at the ends and merges repeated ones. Too long or not text → `400 INVALID_FIELD`, `field: "sensorModel"`.
+- Returned wherever there is a camera: phone details, `/compare`, `GET /api/cameras`, `/cameras/mine`, `/cameras/pending`, POST/PATCH responses.
+- An additive field: apps that don't know it work unchanged (DTO: `String? = null`).
 
 
-## 14. E-mail: weryfikacja, reset hasła, zmiana adresu (04–06.11.2026)
-Maile wysyła serwer (nadawca `Mobilens <no-reply@mobilens.tech>`), treść PL + EN. Linki w mailach prowadzą najpierw do API (`api.mobilens.tech/api/auth/...`), API sprawdza token i **przekierowuje na adres podany przez klienta**. Ten adres musi być **pełny** (`https://...`) i mieć domenę z `ALLOWED_ORIGINS` — na stronie najprościej `` `${window.location.origin}/...` ``. Adres względny (`"/login"`) albo brak adresu (domyślnie `"/"`) kończy się na domenie API; od 06.11 API przekierowuje wtedy jeszcze raz na `https://mobilens.tech` + ta sama ścieżka, ale bez komunikatu dla użytkownika — podawaj pełny adres.
+## 14. E-mail: verification, password reset, changing the address (2026-11-04 to 2026-11-06)
+The server sends the e-mails (sender `Mobilens <no-reply@mobilens.tech>`), text in PL + EN. Links in e-mails lead to the API first (`api.mobilens.tech/api/auth/...`); the API checks the token and **redirects to the address given by the client**. That address must be **full** (`https://...`) and have a domain from `ALLOWED_ORIGINS`; on the website the simplest is `` `${window.location.origin}/...` ``. A relative address (`"/login"`) or no address (default `"/"`) ends up on the API's domain; since 2026-11-06 the API then redirects once more to `https://mobilens.tech` + the same path, but without a message for the user, so give the full address.
 
-**Rejestracja i weryfikacja**
-1. `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL: "https://mobilens.tech/login?verified=1"}` → `{token: null, user: {emailVerified: false, ...}}`. Pokaż „Sprawdź skrzynkę i kliknij link”.
-2. Link z maila (ważny 24 h) → API potwierdza adres → przekierowanie na `callbackURL`. Przy błędzie: `callbackURL?error=TOKEN_EXPIRED` albo `?error=INVALID_TOKEN` — pokaż „Link wygasł, wyślij ponownie”.
-3. Logowanie przed potwierdzeniem → `403 EMAIL_NOT_VERIFIED`. Przycisk „Wyślij ponownie”: `POST /api/auth/send-verification-email` `{email, callbackURL}` → `{status: true}`.
-4. Po potwierdzeniu użytkownik loguje się normalnie (`sign-in/email` → token). API ustawia też ciasteczko sesji dla swojej domeny, ale strona i aplikacje używają tokenu, więc tego ciasteczka nie wykorzystują.
+**Sign-up and verification**
+1. `POST /api/auth/sign-up/email` `{email, password, name, username?, callbackURL: "https://mobilens.tech/login?verified=1"}` → `{token: null, user: {emailVerified: false, ...}}`. Show "Check your inbox and click the link".
+2. The link from the e-mail (valid 24 h) → the API confirms the address → redirect to `callbackURL`. On an error: `callbackURL?error=TOKEN_EXPIRED` or `?error=INVALID_TOKEN`: show "The link has expired, send it again".
+3. Signing in before confirming → `403 EMAIL_NOT_VERIFIED`. A "Send again" button: `POST /api/auth/send-verification-email` `{email, callbackURL}` → `{status: true}`.
+4. After confirming, the user signs in normally (`sign-in/email` → token). The API also sets a session cookie for its own domain, but the website and apps use the token, so they don't use that cookie.
 
-**Reset hasła**
-1. „Nie pamiętam hasła”: `POST /api/auth/request-password-reset` `{email, redirectTo: "https://mobilens.tech/reset-password"}` → zawsze `{status: true, message}` (także gdy konta nie ma — nie da się sprawdzić, czy adres jest zarejestrowany).
-2. Link z maila (ważny 1 h, jednorazowy) → przekierowanie na `redirectTo?token=XYZ`; przy złym/wygasłym linku `redirectTo?error=INVALID_TOKEN`.
-3. Strona `/reset-password` czyta `token` z adresu i wysyła `POST /api/auth/reset-password` `{newPassword, token}` → `{status: true}`. Błędy: `INVALID_TOKEN` (400), `PASSWORD_TOO_WEAK` (400). Potem zwykłe logowanie.
-- Zmiana znanego hasła (zalogowany): `POST /api/auth/change-password` `{currentPassword, newPassword, revokeOtherSessions?}`.
+**Password reset**
+1. "Forgot password": `POST /api/auth/request-password-reset` `{email, redirectTo: "https://mobilens.tech/reset-password"}` → always `{status: true, message}` (also when there is no such account: it can't be used to check whether an address is registered).
+2. The link from the e-mail (valid 1 h, single use) → redirect to `redirectTo?token=XYZ`; with a bad/expired link `redirectTo?error=INVALID_TOKEN`.
+3. The `/reset-password` page reads `token` from the address and sends `POST /api/auth/reset-password` `{newPassword, token}` → `{status: true}`. Errors: `INVALID_TOKEN` (400), `PASSWORD_TOO_WEAK` (400). Then an ordinary sign-in.
+- Changing a known password (signed in): `POST /api/auth/change-password` `{currentPassword, newPassword, revokeOtherSessions?}`.
 
-**Zmiana adresu e-mail (zalogowany)**
-- `POST /api/auth/change-email` `{newEmail, callbackURL: "https://mobilens.tech/account"}`. Mail z potwierdzeniem idzie na **obecny** adres; adres zmienia się po kliknięciu linku (przekierowanie na `callbackURL`).
+**Changing the e-mail address (signed in)**
+- `POST /api/auth/change-email` `{newEmail, callbackURL: "https://mobilens.tech/account"}`. The confirmation e-mail goes to the **current** address; the address changes after the link is clicked (redirect to `callbackURL`).
 
-**Aplikacje mobilne** — linki z maili otwierają się w przeglądarce na stronie `mobilens.tech` (formularz resetu, komunikat po weryfikacji); aplikacja nie musi obsługiwać tokenów z maili. Wystarczy: przycisk „Nie pamiętam hasła” (`request-password-reset` z `redirectTo` na stronę), obsługa `EMAIL_NOT_VERIFIED` z „Wyślij ponownie” i `callbackURL` na stronę przy rejestracji. (Otwieranie linków w aplikacji — App Links / Universal Links — nie jest skonfigurowane.)
+**Mobile apps**: links from e-mails open in the browser on `mobilens.tech` (the reset form, the message after verification); the app doesn't have to handle tokens from e-mails. It is enough to have: a "Forgot password" button (`request-password-reset` with `redirectTo` pointing to the website), handling of `EMAIL_NOT_VERIFIED` with "Send again", and `callbackURL` pointing to the website at sign-up. (Opening links in the app, App Links / Universal Links, is not configured.)
 
-**Strona na GitHub Pages** — routing `BrowserRouter` wymaga `404.html` (kopia `index.html`, np. `"build": "vite build && cp dist/index.html dist/404.html"`), inaczej przekierowanie na `/login` albo `/reset-password` daje 404 GitHuba.
+**Website on GitHub Pages**: `BrowserRouter` routing needs a `404.html` (a copy of `index.html`, e.g. `"build": "vite build && cp dist/index.html dist/404.html"`), otherwise a redirect to `/login` or `/reset-password` gives GitHub's 404.
 
-## 15. Pozostałe zmiany 31.10–06.11.2026 (skrót; szczegóły w sekcjach 3, 5, 10, 11)
-- `sort=brand` (marka, potem model) i sortowanie naturalne nazw (`S8, S9, S20`, `Pixel 9, 10`) w liście, `/search` i `/api/brands`.
-- Wyszukiwarka: `videoMinWidth`/`videoMinFps` w `cameras[]`, `allBackCamerasVideo`, `frontCameraCountMin`; `GET /api/smartphones/facets` z `videoMaxFpsByWidth` (progi 854/1280/1920/3840/7680) i `front`.
-- Aparaty: `sensorModel`, `videoModes` edytowalne przez moderatora (PATCH), limit `fpsMax` 2000, `ois`/`afZones` mogą być `null`.
-- Zdjęcia w galerii i `/upload/photos/mine`: `exifFocalLength`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (1–100 albo `null`; ekwiwalent 35 mm klatki = ogniskowa × crop × zoom).
-- Liczby bez szumu float32 (6 cyfr znaczących; 2.4000000953 → 2.4).
-- Wejście przeglądarką na domenę API poza `/api` (np. `https://api.mobilens.tech/account`) → `302` na `https://mobilens.tech/account`.
+## 15. Other changes, 2026-10-31 to 2026-11-06 (summary; details in sections 3, 5, 10, 11)
+- `sort=brand` (brand, then model) and natural sorting of names (`S8, S9, S20`, `Pixel 9, 10`) in the list, `/search` and `/api/brands`.
+- Search: `videoMinWidth`/`videoMinFps` in `cameras[]`, `allBackCamerasVideo`, `frontCameraCountMin`; `GET /api/smartphones/facets` with `videoMaxFpsByWidth` (thresholds 854/1280/1920/3840/7680) and `front`.
+- Cameras: `sensorModel`, `videoModes` editable by a moderator (PATCH), `fpsMax` limit 2000, `ois`/`afZones` may be `null`.
+- Photos in the gallery and `/upload/photos/mine`: `exifFocalLength`, `exifAperture`, `exifIso`, `exifShutterSpeed`, `exifDigitalZoom` (1–100 or `null`; the frame's 35 mm equivalent = focal length × crop × zoom).
+- Numbers without float32 noise (6 significant digits; 2.4000000953 → 2.4).
+- Opening the API's domain in a browser outside `/api` (e.g. `https://api.mobilens.tech/account`) → `302` to `https://mobilens.tech/account`.
 
 
-## 16. Rozmiar matrycy: wartość podana vs przybliżenie (08.11.2026)
-**Zasada:** `sensorFormat` = tylko wartość podana przez człowieka (specyfikacja producenta, moderator). Nigdy nie wysyłaj tam wartości wyliczonej. Przybliżenie liczy backend, jednym wzorem, i zwraca osobno.
+## 16. Sensor size: given value vs approximation (2026-11-08)
+**Rule:** `sensorFormat` = only a value given by a person (the manufacturer's specification, a moderator). Never send a computed value there. The backend computes the approximation, with one formula, and returns it separately.
 
-**Nowe pola aparatu (tylko do odczytu, wszędzie, gdzie jest aparat:** szczegóły telefonu, `/compare`, `GET /api/cameras*`, `/mine`, `/pending`, odpowiedzi POST/PATCH):
-- `sensorFormatApprox: string | null` — np. `"1/2.55"`, `"1/1.59"`, `"1"`, `"1.4"`.
-- `sensorDenominatorApprox: number | null` — np. `2.55`.
-- Przeliczane przy każdym zapisie aparatu (POST/PATCH `/cameras`, `/review`, scalanie zgłoszeń) i przy starcie serwera dla istniejących aparatów. Wysłane przez klienta są ignorowane.
+**New camera fields (read-only, wherever there is a camera:** phone details, `/compare`, `GET /api/cameras*`, `/mine`, `/pending`, POST/PATCH responses):
+- `sensorFormatApprox: string | null`, e.g. `"1/2.55"`, `"1/1.59"`, `"1"`, `"1.4"`.
+- `sensorDenominatorApprox: number | null`, e.g. `2.55`.
+- Recomputed at every save of a camera (POST/PATCH `/cameras`, `/review`, merging submissions). Values sent by the client are ignored.
 
-**Wyświetlanie (web, Android, iOS):**
+**Display (web, Android, iOS):**
 ```ts
 const sensorLabel = (c: Camera) =>
   c.sensorFormat ? `${c.sensorFormat}″`
   : c.sensorFormatApprox ? `≈${c.sensorFormatApprox}″`
   : "—";
 ```
-Znak `≈` tylko przy przybliżeniu. Opcjonalnie tooltip „Przybliżenie z rozmiaru piksela i rozdzielczości”.
+The `≈` sign only with an approximation. Optionally a tooltip "Approximated from pixel size and resolution".
 
-**Wzór (dla informacji; nie licz po stronie klienta):**
-1. Przekątna matrycy:
-   - jest `pixelPitchUm` i `resolutionMp`: piksele = `photoWidthPx × photoHeightPx`, jeśli ich iloczyn różni się od `resolutionMp × 10⁶` o ≤ 5 %; inaczej (np. zdjęcie binowane 12.5 MP z matrycy 50 MP) szerokość = `√(MP·10⁶·r)`, wysokość = szerokość / r, gdzie r = proporcje zdjęcia → `aspectRatio` → 4:3. Przekątna [mm] = `hypot(szer, wys) × pixelPitchUm / 1000`;
-   - inaczej jest `cropFactor`: przekątna = `43.27 / cropFactor`;
-   - inaczej: `null`.
-2. Mianownik = `(przekątna < 8 mm ? 18 : 16) / przekątna`, zaokrąglony do 0.01.
-3. Format: mianownik ≥ 1.05 → `"1/" + mianownik` (bez zbędnych zer, `"1/3.6"`); inaczej cale = 1/mianownik z 1 miejscem (`"1"`, `"1.4"`).
+**Formula (for information; don't compute it on the client):**
+1. Sensor diagonal:
+   - first, if provided, `hypot(sensorWidthMm, sensorHeightMm)` in mm;
+   - with `pixelPitchUm` and `resolutionMp`: pixels = `photoWidthPx × photoHeightPx` if their product differs from `resolutionMp × 10⁶` by ≤ 5%; otherwise (e.g. a binned 12.5 MP photo from a 50 MP sensor) width = `√(MP·10⁶·r)`, height = width / r, where r = the photo's proportions → `aspectRatio` → 4:3. Diagonal [mm] = `hypot(width, height) × pixelPitchUm / 1000`;
+   - otherwise with `cropFactor`: diagonal = `43.27 / cropFactor`;
+   - otherwise: `null`.
+2. Denominator = `(diagonal < 8 mm ? 18 : 16) / diagonal`, rounded to 0.01.
+3. Format: denominator ≥ 1.05 → `"1/" + denominator` (no unnecessary zeros, `"1/3.6"`); otherwise inches = 1/denominator with 1 decimal place (`"1"`, `"1.4"`).
 
-Przykłady: crop 6.13 → `1/2.55`; crop 8.65 → `1/3.6`; piksel 1.0 µm, 8064×6048 → `1/1.59`; 13.2×8.8 mm → `1`.
+Examples: crop 6.13 → `1/2.55`; crop 8.65 → `1/3.6`; pixel 1.0 µm, 8064×6048 → `1/1.59`; 13.2×8.8 mm → `1`.
 
-**Filtry i facety:** `SENSOR_DEN = sensorDenominator ?? sensorDenominatorApprox` w `sensor_den_min/max` (`GET /api/smartphones`), `sensorDenominatorMin/Max` w `POST /api/smartphones/search` i w `GET /api/smartphones/facets`. Wartość podana zawsze wygrywa. Zmiana względem starego `cropFactor/2.7`: np. crop 6.13 to teraz ≈2.55 (było 2.27), więc nie przechodzi już `sensorDenominatorMax: 2.3`.
+**Filters and facets:** `SENSOR_DEN = sensorDenominator ?? sensorDenominatorApprox` in `sensor_den_min/max` (`GET /api/smartphones`), `sensorDenominatorMin/Max` in `POST /api/smartphones/search` and in `GET /api/smartphones/facets`. A given value always wins. Change from the old `cropFactor/2.7`: e.g. crop 6.13 is now ≈2.55 (was 2.27), so it no longer passes `sensorDenominatorMax: 2.3`.
 
-**Porządki (moderator)** — nic nie jest czyszczone automatycznie:
-- `GET /api/cameras/sensor-format-review` → `{data: Candidate[], total}` — zatwierdzone aparaty z `sensorFormat`, który pasuje do któregoś starego wzoru (wartość wyglądająca na wyliczoną), i którego moderator jeszcze nie sprawdzał.
+**Clean-up (moderator)**: nothing is cleared automatically:
+- `GET /api/cameras/sensor-format-review` → `{data: Candidate[], total}`: approved cameras whose `sensorFormat` matches one of the old formulas (a value that looks computed) and which a moderator hasn't checked yet.
   ```ts
   type Candidate = { id; smartphoneId; type; facing; sensorFormat: string; sensorFormatApprox: string | null;
     sensorDenominator: number | null; sensorDenominatorApprox: number | null; cropFactor; pixelPitchUm; resolutionMp;
-    photoWidthPx; photoHeightPx; aspectRatio; matchedFormula: string; // np. "cropFactor / 2.7"
+    photoWidthPx; photoHeightPx; aspectRatio; matchedFormula: string; // e.g. "cropFactor / 2.7"
     phone: { id; modelName; brandName; ... } };
   ```
 - `POST /api/cameras/:id/sensor-format-review` `{action: "confirm" | "clear"}` → `{ok: true, camera}`.
-  - `confirm` — wartość jest prawdziwa (zgadza się ze specyfikacją), zostaje; aparat znika z listy.
-  - `clear` — `sensorFormat` i `sensorDenominator` = `null`; od teraz pokazuje się `≈sensorFormatApprox`.
-  - Błędy: `400 INVALID_FIELD` (`field: "action"`), `404 CAMERA_NOT_FOUND`, `403` dla nie-moderatora.
-- Aparat znika z listy także, gdy moderator ustawi `sensorFormat` w `POST /api/cameras`, `PATCH /api/cameras/:id` albo `/review` (approved).
-- Panel: tabela telefon / typ / zapisane `sensorFormat` / `≈sensorFormatApprox` / `matchedFormula` + przyciski „Potwierdź” i „Wyczyść”.
+  - `confirm`: the value is real (it agrees with the specification) and stays; the camera leaves the list.
+  - `clear`: `sensorFormat` and `sensorDenominator` = `null`; from now on `≈sensorFormatApprox` is shown.
+  - Errors: `400 INVALID_FIELD` (`field: "action"`), `404 CAMERA_NOT_FOUND`, `403` for a non-moderator.
+- A camera also leaves the list when a moderator sets `sensorFormat` in `POST /api/cameras`, `PATCH /api/cameras/:id` or `/review` (approved).
+- Panel: a table phone / type / saved `sensorFormat` / `≈sensorFormatApprox` / `matchedFormula` + buttons "Confirm" and "Clear".
 
-**Formularze (web, Android, iOS):**
-- Pole „Rozmiar matrycy” wysyłaj tylko, gdy użytkownik je wpisał (ze specyfikacji). Nie wypełniaj go wyliczeniem z cropa/piksela.
-- Panel moderatora może pokazać `≈sensorFormatApprox` jako podpowiedź obok pola, ale **nie wstawiaj** jej do pola.
+**Forms (web, Android, iOS):**
+- Send the "Sensor size" field only when the user typed it (from the specification). Don't fill it with a value computed from crop/pixel size.
+- The moderator's panel may show `≈sensorFormatApprox` as a hint next to the field, but **don't insert** it into the field.
 
 
-## 17. Rozdzielczości zdjęć: `photoResolutionsMp` zamiast `activeResolutionMp` (09.11.2026)
-**Model aparatu:**
-- `resolutionMp` — bez zmian: fizyczna liczba pikseli matrycy (iPhone 16 main 48, Pixel 8 main 50, Galaxy S24 Ultra main 200).
-- **Nowe** `photoResolutionsMp: number[]` — rozdzielczości, które faktycznie oferuje aplikacja aparatu: iPhone 16 main `[48, 24, 12]`, Pixel 8 main `[12.5]`, S24 Ultra main `[200, 50, 12]`. Nie nazywamy tego „binned”: część trybów (np. 24 MP w iPhonie) jest obliczeniowa, a nie binowaniem.
-- `pixelPitchUm` — bez zmian: fizyczny rozmiar piksela. Backend nie zapisuje rozmiaru piksela po binowaniu.
-- `activeResolutionMp` — zostaje w odpowiedziach dla starych klientów, **tylko do odczytu**: `max(photoResolutionsMp)`, a przy pustej liście `resolutionMp`. Istniejące aparaty dostały w migracji listę `[dotychczasowe activeResolutionMp]`.
+## 17. Photo resolutions: `photoResolutionsMp` instead of `activeResolutionMp` (2026-11-09)
+**Camera model:**
+- `resolutionMp`: unchanged: the physical number of sensor pixels (iPhone 16 main 48, Pixel 8 main 50, Galaxy S24 Ultra main 200).
+- **New** `photoResolutionsMp: number[]`: the resolutions the camera app actually offers: iPhone 16 main `[48, 24, 12]`, Pixel 8 main `[12.5]`, S24 Ultra main `[200, 50, 12]`. We don't call this "binned": some modes (e.g. 24 MP on the iPhone) are computational, not binning.
+- `pixelPitchUm`: unchanged: the physical pixel size. The backend doesn't save the pixel size after binning.
+- `activeResolutionMp`: stays in responses for old clients, **read-only**: `max(photoResolutionsMp)`, and `resolutionMp` when the list is empty. Existing cameras got the list `[previous activeResolutionMp]` in a migration.
 
-**Zapis** (`POST /api/cameras`, `PATCH /api/cameras/:id`, `PATCH /api/cameras/:id/review`):
-- `photoResolutionsMp: [48, 24, 12]` — pełna lista zastępuje poprzednią; `[]` albo `null` = nieznane (czyści listę). Brak pola w PATCH = bez zmian; w POST = `[]`.
-- Backend sortuje malejąco i usuwa powtórzenia (`[12, 48, 24, 12]` → `[48, 24, 12]`) i czyści szum float32.
-- Walidacja → `400 INVALID_FIELD`, `field: "photoResolutionsMp"`: nie tablica, wartość nie liczbowa, wartość poza 0.1–500, wartość > `resolutionMp × 1.02`, więcej niż 8 różnych wartości. Dotyczy też PATCH, który zmniejsza `resolutionMp` poniżej wartości z listy.
-- **Okres przejściowy:** stare `activeResolutionMp: X` (bez `photoResolutionsMp`) → lista `[X]`. Gdy przyjdą oba pola, wygrywa `photoResolutionsMp`. Błąd starego pola: `field: "activeResolutionMp"`. Docelowo `activeResolutionMp` przestanie być przyjmowane — przejdźcie na listę.
-- Scalanie zgłoszeń (konsensus): lista z najwcześniejszego zgłoszenia, bez wartości większych niż `resolutionMp` z konsensusu × 1.02.
+**Writing** (`POST /api/cameras`, `PATCH /api/cameras/:id`, `PATCH /api/cameras/:id/review`):
+- `photoResolutionsMp: [48, 24, 12]`: the full list replaces the previous one; `[]` or `null` = unknown (clears the list). No field in PATCH = no change; in POST = `[]`.
+- The backend sorts descending, removes repeats (`[12, 48, 24, 12]` → `[48, 24, 12]`) and cleans up float32 noise.
+- Validation → `400 INVALID_FIELD`, `field: "photoResolutionsMp"`: not an array, a non-numeric value, a value outside 0.1–500, a value > `resolutionMp × 1.02`, more than 8 different values. It also applies to a PATCH that lowers `resolutionMp` below a value in the list.
+- **Transition period:** the old `activeResolutionMp: X` (without `photoResolutionsMp`) → the list `[X]`. When both fields arrive, `photoResolutionsMp` wins. Error in the old field: `field: "activeResolutionMp"`. Eventually `activeResolutionMp` will stop being accepted, so move to the list.
+- Merging submissions (consensus): the list from the earliest submission, without values larger than the consensus `resolutionMp` × 1.02.
 
-**Odczyt:** `photoResolutionsMp` jest wszędzie, gdzie jest aparat: szczegóły telefonu, `/compare`, `GET /api/cameras?smartphone_id`, `/cameras/mine`, `/cameras/pending`, odpowiedzi POST/PATCH.
+**Reading:** `photoResolutionsMp` is wherever there is a camera: phone details, `/compare`, `GET /api/cameras?smartphone_id`, `/cameras/mine`, `/cameras/pending`, POST/PATCH responses.
 
-**Wyświetlanie (web, Android, iOS):**
-- Główna wartość: `resolutionMp` („50 MP”).
-- Druga linia:
-  - lista ma ≥ 2 wartości → „Zdjęcia: 48 · 24 · 12 MP”;
-  - lista ma 1 wartość mniejszą niż `resolutionMp` → „Zdjęcia: tylko 12.5 MP”;
-  - lista ma 1 wartość równą `resolutionMp` (w granicy 2 %) → nic albo „Zdjęcia: 48 MP”;
-  - pusta lista → nic.
-- **Efektywny rozmiar piksela po binowaniu liczy klient, backend go nie zapisuje.** Dla każdej wartości `v` z listy mniejszej niż `resolutionMp`: `k = resolutionMp / v`; jeśli `k` mieści się w 3 % od `n²` dla całkowitego `n ≥ 2`, to rozmiar piksela = `pixelPitchUm × n`. Pokaż największy taki rozmiar, np. „2.4 µm binned (12.5 MP)”. Gdy żadna wartość nie pasuje (np. 48 → 24 MP, k = 2, tryb obliczeniowy), nie pokazuj nic.
+**Display (web, Android, iOS):**
+- Main value: `resolutionMp` ("50 MP").
+- Second line:
+  - the list has ≥ 2 values → "Photos: 48 · 24 · 12 MP";
+  - the list has 1 value smaller than `resolutionMp` → "Photos: 12.5 MP only";
+  - the list has 1 value equal to `resolutionMp` (within 2%) → nothing or "Photos: 48 MP";
+  - empty list → nothing.
+- **The client computes the effective pixel size after binning; the backend doesn't save it.** For each value `v` in the list smaller than `resolutionMp`: `k = resolutionMp / v`; if `k` is within 3% of `n²` for an integer `n ≥ 2`, the pixel size = `pixelPitchUm × n`. Show the largest such size, e.g. "2.4 µm binned (12.5 MP)". When no value fits (e.g. 48 → 24 MP, k = 2, a computational mode), show nothing.
 
 ```ts
 function binnedPitch(c: Camera): { pitchUm: number; mp: number } | null {
@@ -501,138 +512,178 @@ function binnedPitch(c: Camera): { pitchUm: number; mp: number } | null {
   return best;
 }
 ```
-Przykłady:
-- iPhone 16 main (48 MP, 1.0 µm, `[48, 24, 12]`): 48/24 = 2 (nie kwadrat, tryb obliczeniowy), 48/12 = 4 = 2² → „2.0 µm binned (12 MP)”.
-- Pixel 8 main (50 MP, 1.2 µm, `[12.5]`): 50/12.5 = 4 → „2.4 µm binned (12.5 MP)”.
-- S24 Ultra main (200 MP, 0.6 µm, `[200, 50, 12]`): 200/50 = 4 → 1.2 µm; 200/12 = 16.7, od 16 o 4 % (> 3 %) → pomijane; wynik „1.2 µm binned (50 MP)”.
+Examples:
+- iPhone 16 main (48 MP, 1.0 µm, `[48, 24, 12]`): 48/24 = 2 (not a square, a computational mode), 48/12 = 4 = 2² → "2.0 µm binned (12 MP)".
+- Pixel 8 main (50 MP, 1.2 µm, `[12.5]`): 50/12.5 = 4 → "2.4 µm binned (12.5 MP)".
+- S24 Ultra main (200 MP, 0.6 µm, `[200, 50, 12]`): 200/50 = 4 → 1.2 µm; 200/12 = 16.7, 4% away from 16 (> 3%) → skipped; result "1.2 µm binned (50 MP)".
 
-**Filtry i facety:** `resolution_min`/`resolution_max` (`GET /api/smartphones`), `resolutionMin`/`resolutionMax` w `POST /api/smartphones/search` oraz `resolutionMpMin/Max` w `/facets` dotyczą **`resolutionMp` (matrycy)**, nie rozdzielczości zdjęć. Pixel 8 (matryca 50 MP, zdjęcia 12.5 MP) przechodzi `resolution_min=50`.
+**Filters and facets:** `resolution_min`/`resolution_max` (`GET /api/smartphones`), `resolutionMin`/`resolutionMax` in `POST /api/smartphones/search` and `resolutionMpMin/Max` in `/facets` concern **`resolutionMp` (the sensor)**, not photo resolutions. Pixel 8 (50 MP sensor, 12.5 MP photos) passes `resolution_min=50`.
 
-**Przybliżenie matrycy (sekcja 16):** bez zmian — liczone z `resolutionMp` i fizycznego `pixelPitchUm`; wymiary zdjęcia używane tylko, gdy ich iloczyn mieści się w 5 % od `resolutionMp`.
+**Sensor approximation (section 16):** unchanged: computed from `resolutionMp` and the physical `pixelPitchUm`; the photo dimensions are used only when their product is within 5% of `resolutionMp`.
 
-**Aplikacje (Android/iOS) — co zmienić:**
-- DTO: `photoResolutionsMp: List<Double> = emptyList()`; `activeResolutionMp` zostaw tylko do odczytu.
-- Formularz zgłoszenia: zamiast jednego pola „aktywna rozdzielczość” lista rozdzielczości (chipy „+ dodaj”), wstępnie wypełniona z rozmiarów zdjęć, które aparat urządzenia faktycznie oferuje (Android: `StreamConfigurationMap.getOutputSizes(ImageFormat.JPEG)` → MP, zaokrąglone do 0.1, bez powtórzeń; tylko tryby aplikacji aparatu, nie każdy rozmiar strumienia). Wysyłaj `photoResolutionsMp`, nie `activeResolutionMp`. Nie znasz → nie wysyłaj pola.
-- Specyfikacja: główna wartość `resolutionMp` + druga linia i rozmiar piksela po binowaniu wg reguł powyżej.
-
-
-## 18. Zmiany 11.11.2026
-- **`GET /api/smartphones/names`** (nowy, publiczny) → `{"names": ["Galaxy S24 Ultra", "Google", "Pixel 9 Pro", "Samsung"]}`. Zastępuje przeglądanie całej listy telefonów przy poprawianiu literówek. Opis w sekcji 3.
-- Galeria `GET /api/smartphones/:id/photos` zwraca dane zdjęcia (`exifFocalLength` — ogniskowa rzeczywista w mm, `exifAperture`, `exifIso`, `exifShutterSpeed` w sekundach, `exifDigitalZoom`) od 06.11 (sekcja 15); `null` = nieznane.
-- Upload do galerii (`/api/upload/photo/upload`): pola liczbowe `exif*` przyjmują też ułamek, np. `exifShutterSpeed=1/731` → `0.00137`. Wcześniej taka wartość była zapisywana jako `null`.
+**Apps (Android/iOS): what to change:**
+- DTO: `photoResolutionsMp: List<Double> = emptyList()`; keep `activeResolutionMp` read-only.
+- Submission form: instead of one "active resolution" field, a list of resolutions (chips "+ add"), prefilled from the photo sizes the device's camera actually offers (Android: `StreamConfigurationMap.getOutputSizes(ImageFormat.JPEG)` → MP, rounded to 0.1, without repeats; only the camera app's modes, not every stream size). Send `photoResolutionsMp`, not `activeResolutionMp`. If you don't know → don't send the field.
+- Specification: main value `resolutionMp` + the second line and the pixel size after binning by the rules above.
 
 
-## 19. Zmiany 22.12.2026: limity, zgłoszenia i blokowanie, powody decyzji, koniec wysyłania filmów
-Stare pola i kształty odpowiedzi działają jak dotąd, poza usuniętymi endpointami filmów. Tryby wideo aparatów (`videoModes`) i filtry wideo są bez zmian.
+## 18. Changes of 2026-11-11
+- **`GET /api/smartphones/names`** (new, public) → `{"names": ["Galaxy S24 Ultra", "Google", "Pixel 9 Pro", "Samsung"]}`. Replaces going through the whole phone list when correcting typos. Described in section 3.
+- The gallery `GET /api/smartphones/:id/photos` has returned photo data (`exifFocalLength`: actual focal length in mm, `exifAperture`, `exifIso`, `exifShutterSpeed` in seconds, `exifDigitalZoom`) since 2026-11-06 (section 15); `null` = unknown.
+- Upload to the gallery (`/api/upload/photo/upload`): the numeric `exif*` fields also accept a fraction, e.g. `exifShutterSpeed=1/731` → `0.00137`. Before, such a value was saved as `null`.
 
-**Koniec wysyłania filmów**
-- Usunięte (→ `404`): `POST /api/upload/video/upload`, `GET /api/smartphones/:id/videos`, `PATCH /api/admin/media/videos/:id` i `…/metadata`.
-- `POST /api/upload/review-media/upload` przyjmuje tylko obrazy (JPEG, PNG, WebP, GIF, HEIC, AVIF, maks. 60 MB); film → `400 UNSUPPORTED_MEDIA_TYPE`. `type` w odpowiedzi to zawsze `"photo"`.
-- `mediaItems` z `type: "video"` albo kluczem filmu → `400 INVALID_MEDIA`.
-- `GET /api/admin/media/pending` nadal ma `videos: []`, a `DELETE /api/cameras/:id` nadal `deletedVideos` (zawsze 0), dopóki panel WWW je czyta.
 
-**Obrazy**
-- Plik maks. 60 MB (całe żądanie 61 MB) → `413 FILE_TOO_LARGE`.
-- ~~`thumbUrl` i `mediumUrl` są `null` dla HEIC i bardzo dużych obrazów.~~ (zmienione w sekcji 20)
-- Obraz wysłany do recenzji, ale niezapisany w niej przez 7 dni, jest usuwany. Użycie go później → `409 UPLOAD_NOT_FOUND`: wyślij go ponownie (ważne dla szkiców trzymanych w aplikacji).
-- Podpisane linki nadal obsługują `Range` (np. odczyt samego EXIF z początku pliku).
+## 19. Changes of 2026-12-22: limits, reports and blocking, decision reasons, no more video uploads
+Old fields and response shapes work as before, apart from the removed video endpoints. Camera video modes (`videoModes`) and video filters are unchanged.
 
-**Limity** — `429 RATE_LIMITED` + nagłówek `Retry-After` (sekundy, dostępny też dla strony przez CORS). Pokaż „Zbyt wiele żądań, spróbuj ponownie za …” i nie ponawiaj wcześniej.
+**No more video uploads**
+- Removed (→ `404`): `POST /api/upload/video/upload`, `GET /api/smartphones/:id/videos`, `PATCH /api/admin/media/videos/:id` and `…/metadata`.
+- `POST /api/upload/review-media/upload` accepts only images (JPEG, PNG, WebP, GIF, HEIC, AVIF, max 60 MB); a video → `400 UNSUPPORTED_MEDIA_TYPE`. `type` in the response is always `"photo"`.
+- `mediaItems` with `type: "video"` or a video's key → `400 INVALID_MEDIA`.
+- `GET /api/admin/media/pending` still has `videos: []`, and `DELETE /api/cameras/:id` still `deletedVideos` (always 0), as long as the web panel reads them.
 
-| Na adres IP | Limit |
+**Images**
+- File max 60 MB (whole request 61 MB) → `413 FILE_TOO_LARGE`.
+- ~~`thumbUrl` and `mediumUrl` are `null` for HEIC and very large images.~~ (changed in section 20)
+- An image uploaded for a review but not saved in one for 7 days is deleted. Using it later → `409 UPLOAD_NOT_FOUND`: upload it again (important for drafts kept in the app).
+- Signed links still support `Range` (e.g. reading only the EXIF from the start of the file).
+
+**Limits**: `429 RATE_LIMITED` + a `Retry-After` header (seconds, also available to the website through CORS). Show "Too many requests, try again in …" and don't retry earlier.
+
+| Per IP address | Limit |
 |---|---|
-| Listy, wyszukiwanie i strony telefonów, marki | 300 na minutę |
-| Wyszukiwanie z filtrami aparatu | 60 na minutę |
-| Liczenie wyświetleń i wizyt | 60 na minutę |
-| Nowe konta | 20 na godzinę |
-| Wszystko pod `/api` razem (bez podpisanych linków do plików) | 600 na minutę |
+| Phone lists, search and pages, brands | 300 per minute |
+| Search with camera filters | 60 per minute |
+| Counting views and visits | 60 per minute |
+| New accounts | 20 per hour |
+| Everything under `/api` together (without signed file links) | 600 per minute |
 
-| Na użytkownika (moderator i admin: 10× więcej) | Limit |
+| Per user (moderator and admin: 10× more) | Limit |
 |---|---|
-| Zdjęcia do galerii i recenzji razem | 100 plików i 2 GB na dobę (nieudane też się liczą) |
-| Nowe recenzje | 10 na dobę |
-| Komentarze | 5 na minutę i 100 na dobę |
-| Zgłoszenia aparatów | 30 na dobę |
-| Nowe kody modelu przy istniejących telefonach | 5 na dobę (kolejne są pomijane, bez błędu) |
-| Polubienia, edycje, zgłoszenia treści i blokady razem | 60 na minutę |
-| Ulubione (dodawanie i usuwanie) | 300 na minutę |
+| Photos for galleries and reviews together | 100 files and 2 GB per day (failed ones count too) |
+| New reviews | 10 per day |
+| Comments | 5 per minute and 100 per day |
+| Camera submissions | 30 per day |
+| New model codes on existing phones | 5 per day (further ones are skipped, without an error) |
+| Likes, edits, content reports and blocks together | 60 per minute |
+| Favourites (adding and removing) | 300 per minute |
 
-- 10× większe limity moderatora i admina dotyczą tylko tej drugiej tabeli.
-- Kilka ulubionych naraz: `POST /api/favorites/bulk` i `/bulk-delete` (do 200 id) to jedno żądanie i jedno użycie limitu. Po `429` poczekajcie `Retry-After` i ponówcie, zamiast cofać zmianę.
-- Doba liczy się w UTC. Nowe telefony: jak dotąd 10 na 24 h; dochodzi limit nowych **marek** (2 na dobę na użytkownika i wspólny limit dla wszystkich). Oba → `429 PHONE_LIMIT_REACHED`. Telefon, który już jest w katalogu, zwraca `200` także po limicie.
-- Treść żądania poza `/api/upload`: maks. 1 MB → `413 BODY_TOO_LARGE`.
-- `q` w katalogu: maks. 100 znaków, id marki maks. 64 → `400 INVALID_FILTER` (`field: "q"` / `"brand_id"`). **Ustawcie w polu wyszukiwania limit 100 znaków.** Najwyżej 10 elementów `cameras[]`, licząc puste.
-- Recenzja: `title` maks. 256, `contentMarkdown` maks. 200 000 znaków → `400 INVALID_FIELD` + `field`.
+- The 10× larger limits for moderators and admins concern only the second table.
+- Several favourites at once: `POST /api/favorites/bulk` and `/bulk-delete` (up to 200 ids) are one request and one use of the limit. After a `429`, wait for `Retry-After` and retry instead of undoing the change.
+- A day is counted in UTC. New phones: 10 per 24 h as before; there is now also a limit on new **brands** (2 per day per user, and a shared limit for everyone). Both → `429 PHONE_LIMIT_REACHED`. A phone already in the catalogue returns `200` even after the limit.
+- Request body outside `/api/upload`: max 1 MB → `413 BODY_TOO_LARGE`.
+- `q` in the catalogue: max 100 characters, brand id max 64 → `400 INVALID_FILTER` (`field: "q"` / `"brand_id"`). **Set a limit of 100 characters on the search field.** At most 10 items in `cameras[]`, counting empty ones.
+- Review: `title` max 256, `contentMarkdown` max 200,000 characters → `400 INVALID_FIELD` + `field`.
 
-**Zgłaszanie treści**
-- `POST /api/reports` (zalogowany) → `201 {id, status: "open"}`:
+**Reporting content**
+- `POST /api/reports` (signed in) → `201 {id, status: "open"}`:
   ```ts
   { targetType: "review" | "comment" | "photo" | "phone"; targetId: string;
     reason: "spam" | "offensive" | "wrong_data" | "copyright" | "privacy" | "other"; details?: string }
   ```
-  Błędy: `400 INVALID_FIELD` + `field`, `409 ALREADY_REPORTED` (ta osoba ma już otwarte zgłoszenie tej rzeczy), `404` `REVIEW_NOT_FOUND` / `COMMENT_NOT_FOUND` / `SMARTPHONE_NOT_FOUND` / `NOT_FOUND` (zdjęcie).
-- Moderator: `GET /api/admin/reports?status=open|resolved|dismissed&page=&limit=` (domyślnie `open`, limit 20, większy niż 100 działa jak 100) → `Paged<Report> & {total}`; najczęściej zgłaszane pierwsze, zgłoszenia tej samej rzeczy obok siebie.
+  Errors: `400 INVALID_FIELD` + `field`, `409 ALREADY_REPORTED` (this person already has an open report of this item), `404` `REVIEW_NOT_FOUND` / `COMMENT_NOT_FOUND` / `SMARTPHONE_NOT_FOUND` / `NOT_FOUND` (photo).
+- Moderator: `GET /api/admin/reports?status=open|resolved|dismissed&page=&limit=` (default `open`, limit 20, more than 100 works as 100) → `Paged<Report> & {total}`; most reported first, reports of the same item next to each other.
   ```ts
   type Report = { id: string; targetType: "review" | "comment" | "photo" | "phone"; targetId: string; reason: string; details: string | null;
     status: "open" | "resolved" | "dismissed"; createdAt: string; resolvedAt: string | null;
-    reportCount: number;            // ile otwartych zgłoszeń ma ta rzecz
+    reportCount: number;            // how many open reports this item has
     reporter: { id: string; name: string }; resolvedBy: { id: string; name: string } | null;
-    target:                         // null = już nie istnieje
+    target:                         // null = no longer exists
       | { id; title; status; smartphoneId; author: { id; name } }                          // review
       | { id; content; createdAt; reviewId; author: { id; name } }                         // comment
       | { id; status; cameraId; smartphoneId; uploader: { id; name }; url; thumbUrl; mediumUrl } // photo
       | PhoneSummary                                                                       // phone
       | null };
   ```
-- `PATCH /api/admin/reports/:id {status: "resolved" | "dismissed"}` → `{ok, status}`; `404 REPORT_NOT_FOUND`, `409 REPORT_ALREADY_CLOSED`. Zamyka jedno zgłoszenie, nie wszystkie dotyczące tej rzeczy.
-- Komentarz może teraz usunąć także moderator (wcześniej autor albo admin) — pokażcie mu przycisk.
+- `PATCH /api/admin/reports/:id {status: "resolved" | "dismissed"}` → `{ok, status}`; `404 REPORT_NOT_FOUND`, `409 REPORT_ALREADY_CLOSED`. Closes one report, not all reports of the item.
+- A moderator can now delete a comment too (before: the author or an admin): show them the button.
 
-**Blokowanie użytkowników**
-- `GET /api/account/blocks` → `{userId, name, createdAt}[]` (najnowsze pierwsze), `POST` / `DELETE /api/account/blocks/:userId` → `{ok: true}`. Błędy: `400 CANNOT_BLOCK` (np. siebie), `404 USER_NOT_FOUND` (nie ma takiej osoby albo nie ma ona żadnej opublikowanej recenzji ani komentarza, więc nie ma czego ukrywać).
-- Recenzje i komentarze zablokowanych osób znikają z list tego użytkownika, więc **wysyłaj token także** w `GET /api/reviews?smartphone_id=` i `GET /api/reviews/:id/comments`. Bezpośredni link do recenzji działa dalej.
+**Blocking users**
+- `GET /api/account/blocks` → `{userId, name, createdAt}[]` (newest first), `POST` / `DELETE /api/account/blocks/:userId` → `{ok: true}`. Errors: `400 CANNOT_BLOCK` (e.g. yourself), `404 USER_NOT_FOUND` (there is no such person, or they have no published review or comment, so there is nothing to hide).
+- Reviews and comments of blocked people disappear from this user's lists, so **send the token also** in `GET /api/reviews?smartphone_id=` and `GET /api/reviews/:id/comments`. A direct link to a review keeps working.
 
-**Powody decyzji**
-- Moderator może dodać `reason` (maks. 500 znaków) w `PATCH /api/cameras/:id/review`, `PATCH /api/reviews/:id` i `PATCH /api/admin/media/photos/:id`. Za długi → `400 INVALID_FIELD`, `field: "reason"`.
-- Użytkownik dostaje go w `payload.reason` powiadomienia oraz w `reviewReason` (`GET /api/cameras/mine`) i `statusReason` (jego recenzje). Przy publikacji recenzji powód jest tylko w powiadomieniu.
-- Gdy ktoś inny rozpatrzył to samo wcześniej albo autor zmienił recenzję w trakcie zatwierdzania: `409 ALREADY_REVIEWED` (aparaty, zdjęcia i recenzje) — odśwież. Zdjęcie już usunięte → `409 MEDIA_ALREADY_DELETED`; ponowne zatwierdzenie zatwierdzonego → `200`.
+**Decision reasons**
+- A moderator can add `reason` (max 500 characters) in `PATCH /api/cameras/:id/review`, `PATCH /api/reviews/:id` and `PATCH /api/admin/media/photos/:id`. Too long → `400 INVALID_FIELD`, `field: "reason"`.
+- The user gets it in the notification's `payload.reason` and in `reviewReason` (`GET /api/cameras/mine`) and `statusReason` (their reviews). When a review is published, the reason is only in the notification.
+- When someone else handled the same thing earlier, or the author changed the review while it was being approved: `409 ALREADY_REVIEWED` (cameras, photos and reviews): refresh. A photo already deleted → `409 MEDIA_ALREADY_DELETED`; approving an approved one again → `200`.
 
-**Powiadomienia**
-- Nowe pola `phone` i `review` w `GET /api/notifications`: pokażcie nazwę, np. „Twój aparat w Pixel 9 został zatwierdzony”.
-- Nowe typy `photo_reviewed` i `review_comment` włączymy, gdy aplikacje je obsłużą. `count` = ile zdarzeń zebrano w jednym powiadomieniu.
-- Przeczytane znikają po 90 dniach, nieprzeczytane po roku.
+**Notifications**
+- New fields `phone` and `review` in `GET /api/notifications`: show the name, e.g. "Your camera in Pixel 9 has been approved".
+- We will turn on the new types `photo_reviewed` and `review_comment` when the apps support them. `count` = how many events are collected in one notification.
+- Read ones disappear after 90 days, unread ones after a year.
 
-**Katalog i marki**
-- `GET /api/brands`: `phoneCount` i `verifiedPhoneCount` — do list marek z licznikami nie trzeba już pobierać wszystkich telefonów.
-- Marki są rozpoznawane bez względu na wielkość liter, nadmiarowe spacje i niewidoczne znaki. `POST` / `PATCH /api/brands` z zajętą nazwą → `409 BRAND_EXISTS` (`field: "name"`); `DELETE` marki z telefonami → `409 BRAND_IN_USE`. Marka bez logo znika razem ze swoim ostatnim telefonem.
-- Id scalonego telefonu działa dalej w szczegółach, porównaniu, galerii, ulubionych, recenzjach i aparatach. W odpowiedzi jest już nowe `id` — zapamiętajcie je.
-- Zdjęcie telefonu ma źródło: `imageSourceUrl` (http(s), maks. 512), `imageAuthor` (256), `imageLicence` (128) w `POST` / `PATCH /api/smartphones` (moderator) i w szczegółach telefonu. Gdy serwer ma włączone `REQUIRE_IMAGE_SOURCE`, nowe zdjęcie bez kompletu → `400 MISSING_FIELDS` + `field`.
+**Catalogue and brands**
+- `GET /api/brands`: `phoneCount` and `verifiedPhoneCount`: brand lists with counters no longer need to fetch all phones.
+- Brands are recognised regardless of letter case, extra spaces and invisible characters. `POST` / `PATCH /api/brands` with a taken name → `409 BRAND_EXISTS` (`field: "name"`); `DELETE` of a brand with phones → `409 BRAND_IN_USE`. A brand without a logo disappears together with its last phone.
+- The id of a merged phone keeps working in details, comparison, gallery, favourites, reviews and cameras. The response already has the new `id`: remember it.
+- A phone picture has a source: `imageSourceUrl` (http(s), max 512), `imageAuthor` (256), `imageLicence` (128) in `POST` / `PATCH /api/smartphones` (moderator) and in phone details. When the server has `REQUIRE_IMAGE_SOURCE` on, a new picture without all of them → `400 MISSING_FIELDS` + `field`.
 
-**Panel: strony i kody modelu**
-- `GET /api/admin/users?page=&limit=&q=` (`q`: nazwa, e-mail albo nazwa użytkownika, maks. 100 znaków) i `GET /api/cameras/pending?page=&limit=` → `{data, page, limit, total}`; `GET /api/admin/media/pending?page=&limit=` → `{photos, videos: [], page, limit, total}`. Limit 1–100, domyślnie 50; zła wartość → `400 INVALID_PAGE`. Bez parametrów stary kształt (cała lista).
-- `GET /api/admin/build-models?page=&limit=` (moderator) — ostatnio dodane kody: `{data: {key, buildModel, createdAt, phone: PhoneSummary | null, addedBy: {id, name} | null}[], page, limit, total}`. `DELETE /api/admin/build-models/:key` (z `encodeURIComponent(key)`) → `{ok: true}` albo `404 BUILD_MODEL_NOT_FOUND`.
+**Panel: pages and model codes**
+- `GET /api/admin/users?page=&limit=&q=` (`q`: name, e-mail or username, max 100 characters) and `GET /api/cameras/pending?page=&limit=` → `{data, page, limit, total}`; `GET /api/admin/media/pending?page=&limit=` → `{photos, videos: [], page, limit, total}`. Limit 1–100, default 50; a bad value → `400 INVALID_PAGE`. Without parameters, the old shape (the whole list).
+- `GET /api/admin/build-models?page=&limit=` (moderator): recently added codes: `{data: {key, buildModel, createdAt, phone: PhoneSummary | null, addedBy: {id, name} | null}[], page, limit, total}`. `DELETE /api/admin/build-models/:key` (with `encodeURIComponent(key)`) → `{ok: true}` or `404 BUILD_MODEL_NOT_FOUND`.
 
-**Logowanie i maile**
-- Rejestracja i `update-user`: `name` i `username` maks. 200 znaków, `image` 512, e-mail 320 → `400 INVALID_FIELD` + `field`. Zajęta nazwa w `update-user` → `409 USERNAME_TAKEN`.
-- Ban: `POST /api/auth/sign-in/email` z poprawnym hasłem → `403 USER_BANNED` + `reason` i `expiresAt` (ISO albo `null` = bezterminowo). Pokażcie powód i termin. Przy złym haśle przychodzi zwykłe `INVALID_EMAIL_OR_PASSWORD`.
-- Po 10 złych hasłach do jednego adresu w ciągu 15 minut logowanie na ten adres jest wstrzymane do końca tego czasu (`429 RATE_LIMITED`). Otwarte sesje i reset hasła działają, a udany reset odblokowuje logowanie.
-- Najwyżej 3 maile z resetem i 3 z potwierdzeniem na godzinę na jeden adres. Odpowiedź jest wtedy taka sama jak zwykle, więc w interfejsie warto dodać „Nie ma maila? Sprawdź spam albo spróbuj za godzinę”.
-- Każde `429` z `/api/auth/*` ma teraz `code: "RATE_LIMITED"` i `Retry-After`.
-- Link z maila potwierdzającego może wrócić z `?error=USER_BANNED`.
+**Sign-in and e-mails**
+- Sign-up and `update-user`: `name` and `username` max 200 characters, `image` 512, e-mail 320 → `400 INVALID_FIELD` + `field`. A taken name in `update-user` → `409 USERNAME_TAKEN`.
+- Ban: `POST /api/auth/sign-in/email` with the right password → `403 USER_BANNED` + `reason` and `expiresAt` (ISO or `null` = no end date). Show the reason and the date. With a wrong password the ordinary `INVALID_EMAIL_OR_PASSWORD` comes back.
+- After 10 wrong passwords for one address within 15 minutes, signing in to that address is stopped until the end of that time (`429 RATE_LIMITED`). Open sessions and password reset work, and a successful reset unlocks signing in.
+- At most 3 reset e-mails and 3 confirmation e-mails per hour per address. The response is then the same as usual, so it is worth adding "No e-mail? Check your spam folder or try again in an hour" to the interface.
+- Every `429` from `/api/auth/*` now has `code: "RATE_LIMITED"` and `Retry-After`.
+- The link from a confirmation e-mail may come back with `?error=USER_BANNED`.
 
-## 20. Przejście na Cloudflare
+## 20. The move to Cloudflare
 
-**Adresy**
-- API: `https://api.mobilens.tech`, zdjęcia: `https://api.mobilens.tech/media/...`, strona: `https://mobilens.tech`. W dniu przełączenia **stary adres `mobilelens.duckdns.org` przestaje działać**, bez przekierowania, więc wersje aplikacji ze starym adresem też. Adresy zapisane w treści recenzji, komentarzy i powiadomień zostały zamienione.
-- Konta, hasła i sesje zostają: token sprzed przełączenia działa pod nowym adresem.
-- Linki aplikacji (telefon, porównanie, recenzja) mają używać domeny strony, nie API.
+**Addresses**
+- API: `https://api.mobilens.tech`, photos: `https://api.mobilens.tech/media/...`, website: `https://mobilens.tech`. On the switch day **the old address `mobilelens.duckdns.org` stops working**, without a redirect, so app versions with the old address stop too.
+- Cloudflare starts with an empty database: accounts, phones, photos and reviews from the old server are not carried over. Tokens and ids saved from the old address don't work: users create an account again, and apps should drop old sessions, drafts and guest favourites.
+- App links (phone, comparison, review) should use the website's domain, not the API's.
 
-**Miniatury**
-- `thumbUrl`, `mediumUrl`, `imageThumbUrl` i `imageMediumUrl` są podane dla każdego JPEG, PNG, WebP, GIF i HEIC, od razu po wysłaniu. Dopóki miniatura nie powstanie (zwykle kilka sekund) albo gdy nie może powstać (plik ponad 20 MB lub 100 megapikseli), **pod tym adresem jest oryginał**: może być duży i mieć inny typ niż WebP. Czytaj typ z `Content-Type`, nie z końcówki adresu.
-- Oryginał HEIC pod adresem miniatury otworzy się na iOS, ale nie w każdej przeglądarce i nie na każdym Androidzie: obsłużcie błąd wczytania obrazu.
-- `null` jest już tylko dla zdjęć AVIF użytkowników. Zasada bez zmian: `null` → następny większy.
-- Zdjęcie telefonu i logo marki (moderator): JPEG, PNG, WebP albo GIF. AVIF → `400 UNSUPPORTED_MEDIA_TYPE`.
+**Thumbnails**
+- `thumbUrl`, `mediumUrl`, `imageThumbUrl` and `imageMediumUrl` are given for every JPEG, PNG, WebP, GIF and HEIC, right after the upload. Until the thumbnail is made (usually a few seconds), or when it can't be made (a file over 20 MB or 100 megapixels), **that address serves the original**: it can be large and have a type other than WebP. Read the type from `Content-Type`, not from the end of the address.
+- A HEIC original at a thumbnail's address opens on iOS, but not in every browser and not on every Android: handle the image loading error.
+- `null` now appears only for users' AVIF photos. The rule is unchanged: `null` → the next larger one.
+- Phone picture and brand logo (moderator): JPEG, PNG, WebP or GIF. AVIF → `400 UNSUPPORTED_MEDIA_TYPE`.
 
-**Błędy i limity**
-- Nowy kod `503 BUSY` z `Retry-After: 1`: kilka osób zmieniało to samo naraz i nic nie zostało zapisane. Można ponowić to samo żądanie.
-- `503 UPLOADS_PAUSED` już nie występuje.
-- Limity na minutę są przybliżone, a ich `Retry-After` to zawsze 60. Limity dobowe, logowania i maili są dokładne, jak dotąd.
+**Errors and limits**
+- A new code `503 BUSY` with `Retry-After: 1`: several people were changing the same thing at once and nothing was saved. The same request can be repeated.
+- `503 UPLOADS_PAUSED` no longer occurs.
+- Per-minute limits are approximate, and their `Retry-After` is always 60. Daily, sign-in and e-mail limits are exact, as before.
+
+## 21. Camera geometry and modes
+
+On camera POST/PATCH and approval, send **both** active dimensions in millimetres or neither. Clear both with `null`.
+Do not substitute a photo's cropped dimensions or an optical-format label. `cropFactor` in responses is the effective
+35 mm multiplier. The server selects its `cropFactorSource`:
+
+- `calculated`: `hypot(36,24) / hypot(sensorWidthMm,sensorHeightMm)`. A submitted `cropFactorReported` is kept separately.
+- `reported`: no dimensions; use the provided `cropFactorReported` (old input `cropFactor` is an alias).
+- `legacy`: existing multiplier preserved without reinterpreting past data.
+- `estimated`: neither supplied; estimate from native pitch, sensor MP and sensor aspect (default 4:3), never from a photo mode.
+- `unknown`: insufficient information. Allow `null` for crop, native pitch, sensor MP and maximum output MP in DTOs.
+
+Use the following explicit aliases in new clients. Old names are still returned and accepted. Explicit names take precedence:
+`sensorResolutionMp` (`resolutionMp`), `nativePixelPitchUm` (`pixelPitchUm`), `maxPhotoResolutionMp` (`activeResolutionMp`),
+`apertureMinFNumber` (`aperture`), `apertureMaxFNumber` (`apertureNarrow`), `focalLengthMinMm` (`focalLengthMm`),
+`sensorAspectRatio` (`aspectRatio`), `opticalFormat` (`sensorFormat`). Send only changed fields on PATCH.
+
+```ts
+type PhotoMode = {
+  widthPx: number | null; heightPx: number | null; resolutionMp: number;
+  binningFactor: number | null; isDefault: boolean;
+};
+type Sensor = {
+  id: string; model: string; manufacturer: string | null;
+  nativeWidthPx: number | null; nativeHeightPx: number | null; nativePixelPitchUm: number | null;
+  widthMm: number | null; heightMm: number | null; nativeAspectRatio: string | null; opticalFormat: string | null;
+};
+```
+
+- `photoModes` replaces the complete list (up to eight; `[]` clears it). Give a pair of pixel dimensions, MP, or both
+  within 2%. Optional `binningFactor` is per side (2 means 2×2); at most one `isDefault: true`. The server also returns
+  the descending unique `photoResolutionsMp` for older clients. Rich modes take priority over the older lists.
+- `sensorModel` identifies the shared sensor (case-insensitive). Moderators can `PATCH /api/cameras/sensors/:id`
+  with any native fields except `id` and `model`. This changes shared metadata, never a phone's active area or crop.
+- `GET /api/smartphones`: `sensor_id` or `sensor_model` (exact, case-insensitive); POST search camera filters
+  `sensorId` and `sensorModel`. Equivalent focal ranges match any overlap with the lens's optical range.
+- Photo uploads and moderator metadata accept `exifFocalLength35mm`, separate from physical `exifFocalLength`.
+  It is already equivalent: do not multiply it by crop or digital zoom. If absent, only estimate the frame's
+  equivalent when physical focal length, effective crop and digital zoom are all known.

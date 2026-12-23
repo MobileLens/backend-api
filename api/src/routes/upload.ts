@@ -20,21 +20,21 @@ type Variables = HonoVariables & { onReceived?: (bytes: number) => void };
 const uploadRouter = new Hono<{ Variables: Variables }>();
 type Ctx = Context<{ Variables: Variables }>;
 
-const PHOTO_MAX = 60 * 1024 * 1024;           // sam plik
-const PHOTO_BODY_MAX = PHOTO_MAX + 1024 * 1024; // całe żądanie: plik, pola i nagłówki części multipart
+const PHOTO_MAX = 60 * 1024 * 1024;           // just the file
+const PHOTO_BODY_MAX = PHOTO_MAX + 1024 * 1024; // the whole request: file, fields and headers of the multipart parts
 
-/** Zapowiedziany rozmiar żądania; null, gdy klient go nie podał (Transfer-Encoding: chunked). */
+/** Announced request size; null when the client didn't give it (Transfer-Encoding: chunked). */
 function declaredBytes(c: Ctx): number | null {
   const raw = c.req.header("content-length");
   const n = raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : NaN;
   return Number.isSafeInteger(n) ? n : null;
 }
 
-// Kontrole przed uploadem, w tej kolejności: konto, rozmiar, limit dzienny. Wszystkie odpowiadają przed odczytaniem treści.
+// Checks before an upload, in this order: account, size, daily limit. All of them answer before the body is read.
 
 /**
- * Za duże żądanie odpada od razu i nie zużywa limitu dziennego, bo nic nie zostało odebrane.
- * Żądanie bez Content-Length mierzy parser w trakcie odbioru.
+ * A request that is too large is refused at once and doesn't use the daily limit, because nothing was received.
+ * A request without Content-Length is measured by the parser while being received.
  */
 async function photoLimit(c: Ctx, next: Next) {
   if ((declaredBytes(c) ?? 0) > PHOTO_BODY_MAX) {
@@ -44,8 +44,8 @@ async function photoLimit(c: Ctx, next: Next) {
 }
 
 /**
- * Dzienny limit plików i bajtów na użytkownika. Nieudany upload też się liczy, bo zajął łącze i procesor.
- * Bez Content-Length zajmujemy największy dozwolony rozmiar, a po obsłudze żądania oddajemy nadwyżkę.
+ * Daily limit of files and bytes per user. A failed upload counts too, because it used bandwidth and CPU.
+ * Without Content-Length we reserve the largest allowed size and give the excess back after handling the request.
  */
 async function dailyUploads(c: Ctx, next: Next) {
   const user = c.get("user"), day = usageDay(), declared = declaredBytes(c);
@@ -58,9 +58,9 @@ async function dailyUploads(c: Ctx, next: Next) {
 }
 
 /**
- * Odbiera upload strumieniowo (duży plik ląduje w R2, nie w pamięci).
- * UWAGA dla klientów: pola wymagane (np. cameraId, widthPx, heightPx) muszą być
- * wysłane PRZED polem "file".
+ * Receives an upload as a stream (a large file lands in R2, not in memory).
+ * NOTE for clients: required fields (e.g. cameraId, widthPx, heightPx) must be
+ * sent BEFORE the "file" field.
  */
 async function receive(c: Ctx, required: string[]) {
   try {
@@ -76,7 +76,7 @@ async function receive(c: Ctx, required: string[]) {
   }
 }
 
-/** Zoom cyfrowy zdjęcia: liczba 1-100; inna wartość (pusta, nie-liczba, poza zakresem) = nieznany (null). */
+/** Digital zoom of a photo: a number 1-100; any other value (empty, not a number, out of range) = unknown (null). */
 export function optionalDigitalZoom(fields: Record<string, string>): number | null {
   const z = optionalNumber(fields, "exifDigitalZoom");
   return z !== null && z >= 1 && z <= 100 ? z : null;
@@ -85,13 +85,13 @@ export function optionalDigitalZoom(fields: Record<string, string>): number | nu
 function optionalNumber(fields: Record<string, string>, key: string): number | null {
   const raw = fields[key];
   if (raw === undefined || raw.trim() === "") return null;
-  // ułamek "1/100" (czas naświetlania) też jest liczbą: 0.01
+  // the fraction "1/100" (exposure time) is a number too: 0.01
   const frac = /^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/.exec(raw);
   const n = frac ? Number(frac[1]) / Number(frac[2]) : Number(raw);
   return Number.isFinite(n) ? tidyNumber(n) : null;
 }
 
-/** Jeśli zapis rekordu się nie uda, nie zostawiamy osieroconego pliku. */
+/** If saving the record fails, we don't leave an orphaned file. */
 async function removeOrphan(url: string) {
   try {
     await deleteStoredObject(url);
@@ -100,7 +100,7 @@ async function removeOrphan(url: string) {
   }
 }
 
-const DEVICE_IMAGE_SIDE = 1600;            // dłuższy bok zdjęcia telefonu w katalogu
+const DEVICE_IMAGE_SIDE = 1600;            // longer side of a phone picture in the catalogue
 
 const unsupported = (c: Ctx, what: string) =>
   fail(c, 400, "UNSUPPORTED_MEDIA_TYPE", `Unsupported file type. Accepted: ${what}`);
@@ -126,22 +126,24 @@ uploadRouter.post("/photo/upload", requireAuth, photoLimit, dailyUploads, async 
     const cam = await db.select({ id: camera.id }).from(camera).where(eq(camera.id, cameraId));
     if (!cam[0]) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
 
-    // typ pliku z jego zawartości, nie z nagłówka klienta
+    // the file's type from its content, not from the client's header
     const type = await sniffFile(upload.file);
     if (!type) return unsupported(c, "JPEG, PNG, WebP, GIF, HEIC, AVIF");
 
-    // Zdjęcie jest prywatne, dopóki nie zatwierdzi go moderator. Z EXIF zostają dane aparatu (model, obiektyw, ogniskowa,
-    // przysłona, czas, ISO, data); GPS, numery seryjne i dane właściciela są usuwane.
+    // The photo is private until a moderator approves it. Camera data stays in the EXIF (model, lens, focal length,
+    // aperture, exposure time, ISO, date); GPS, serial numbers and owner data are removed.
     const objectKey = `${cameraId}/${randomUUID()}.${type.ext}`;
     const stored = storageUrl(BUCKETS.photos, objectKey);
     await storeStripped(upload.file, r2Key(BUCKETS.photos, objectKey), type.ext, "camera");
 
+    const focal35mm = optionalNumber(upload.fields, "exifFocalLength35mm");
     const newPhoto = {
       id:               randomUUID(),
       uploaderId:       user.id,
       cameraId,
       storageUrl:       stored,
       exifFocalLength:  optionalNumber(upload.fields, "exifFocalLength"),
+      exifFocalLength35mm: focal35mm !== null && focal35mm > 0 ? focal35mm : null,
       exifAperture:     optionalNumber(upload.fields, "exifAperture"),
       exifIso:          optionalNumber(upload.fields, "exifIso"),
       exifShutterSpeed: optionalNumber(upload.fields, "exifShutterSpeed"),
@@ -156,12 +158,12 @@ uploadRouter.post("/photo/upload", requireAuth, photoLimit, dailyUploads, async 
       await db.insert(photo).values(newPhoto);
     } catch (err) {
       await removeOrphan(stored);
-      // aparat (albo cały telefon) usunięty w trakcie wysyłania pliku
+      // the camera (or the whole phone) was deleted while the file was being sent
       if (isForeignKeyError(err)) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
       throw err;
     }
     await ensureVariants(stored, "photo");
-    // usunięcie w trakcie tworzenia miniatur: miniatury powstały już po skasowaniu plików, sprzątamy je
+    // deleted while thumbnails were being made: they appeared after the files were deleted, so we clean them up
     const saved = (await db.select({ status: photo.status }).from(photo).where(eq(photo.id, newPhoto.id)))[0];
     if (!saved || saved.status === "deleted") await removeOrphan(stored);
     if (!saved) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
@@ -176,9 +178,9 @@ uploadRouter.post("/photo/upload", requireAuth, photoLimit, dailyUploads, async 
 });
 
 /**
- * Zdjęcia wgrane przez zalogowanego użytkownika (do galerii aparatów), najnowsze na górze.
- * ?status=pending|verified, ?cameraId=, ?smartphoneId=, ?page= (od 1), ?limit= (domyślnie 30, maks. 100).
- * Oczekujące zdjęcia mają podpisane linki (ważne 1-2 h), zweryfikowane - publiczne.
+ * Photos uploaded by the signed-in user (to camera galleries), newest at the top.
+ * ?status=pending|verified, ?cameraId=, ?smartphoneId=, ?page= (from 1), ?limit= (default 30, max 100).
+ * Pending photos have signed links (valid 1-2 h), verified ones public links.
  */
 uploadRouter.get("/photos/mine", requireAuth, async (c) => {
   const user = c.get("user");
@@ -203,7 +205,8 @@ uploadRouter.get("/photos/mine", requireAuth, async (c) => {
     id: photo.id, cameraId: photo.cameraId, smartphoneId: camera.smartphoneId,
     cameraType: camera.type, facing: camera.facing, status: photo.status, storageUrl: photo.storageUrl,
     widthPx: photo.widthPx, heightPx: photo.heightPx,
-    exifFocalLength: photo.exifFocalLength, exifAperture: photo.exifAperture,
+    exifFocalLength: photo.exifFocalLength, exifFocalLength35mm: photo.exifFocalLength35mm,
+    exifAperture: photo.exifAperture,
     exifIso: photo.exifIso, exifShutterSpeed: photo.exifShutterSpeed, exifDigitalZoom: photo.exifDigitalZoom,
     uploadDate: photo.uploadDate,
   }).from(photo).innerJoin(camera, eq(photo.cameraId, camera.id))
@@ -229,8 +232,8 @@ uploadRouter.get("/photos/mine", requireAuth, async (c) => {
   });
 });
 
-// Obraz do recenzji: maks. 60 MB, w pełnej rozdzielczości (bez ponownego kodowania),
-// z danymi aparatu w EXIF (bez GPS i numerów seryjnych) i miniaturami 480 px oraz 1280 px.
+// Image for a review: max 60 MB, in full resolution (not re-encoded),
+// with camera data in EXIF (no GPS or serial numbers) and thumbnails of 480 px and 1280 px.
 uploadRouter.post("/review-media/upload", requireAuth, photoLimit, dailyUploads, async (c) => {
   const r = await receive(c, []);
   if ("error" in r) return r.error;
@@ -247,12 +250,12 @@ uploadRouter.post("/review-media/upload", requireAuth, photoLimit, dailyUploads,
     try {
       await db.insert(reviewUpload).values({ storageUrl: stored, createdAt: new Date() });
     } catch (err) {
-      await removeOrphan(stored); // bez tego wiersza nikt by pliku nie podpiął ani nie posprzątał
+      await removeOrphan(stored); // without this row nobody could attach the file or clean it up
       throw err;
     }
     await ensureVariants(stored, "review");
 
-    // plik jest prywatny do czasu opublikowania recenzji; autor dostaje podpisany link do podglądu
+    // the file is private until the review is published; the author gets a signed link for the preview
     return c.json({
       objectKey,
       storageUrl: stored,
@@ -268,9 +271,9 @@ uploadRouter.post("/review-media/upload", requireAuth, photoLimit, dailyUploads,
   }
 });
 
-// Zdjęcie telefonu do katalogu (moderator): zmniejszane do 1600 px, bez metadanych, z miniaturami 512 i 1024 px.
-// Nie wlicza się do limitu dziennego, który dotyczy zdjęć użytkowników. HEIC i AVIF nie: przeglądarki albo Cloudflare Images
-// ich nie obsługują, a to zdjęcie widzą wszyscy.
+// Phone picture for the catalogue (moderator): scaled down to 1600 px, without metadata, with thumbnails of 512 and 1024 px.
+// Not counted in the daily limit, which concerns users' photos. No HEIC or AVIF: browsers or Cloudflare Images
+// don't support them, and everyone sees this picture.
 uploadRouter.post("/device-image/upload", requireRole("moderator"), photoLimit, async (c) => {
   const r = await receive(c, []);
   if ("error" in r) return r.error;

@@ -2,7 +2,7 @@ import type { Context } from "hono";
 
 export type Lang = "pl" | "en";
 
-/** Język odpowiedzi: ?lang=pl|en ma pierwszeństwo, potem nagłówek Accept-Language; domyślnie angielski. */
+/** Language of the answer: ?lang=pl|en takes precedence, then the Accept-Language header; English by default. */
 export function langFromHeader(header: string | null | undefined): Lang {
   const first = (header ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
   return first.startsWith("pl") ? "pl" : "en";
@@ -15,8 +15,8 @@ export function langOf(c: Context<any, any, any>): Lang {
 }
 
 /**
- * Polskie wersje komunikatów błędów API, klucz = stały kod błędu (`code`).
- * Wersja angielska jest w kodzie przy każdym fail(); {field} jest podmieniane nazwą pola.
+ * Polish versions of API error messages, key = the fixed error code (`code`).
+ * The English version is in the code at each fail(); {field} is replaced with the field name.
  */
 const PL: Record<string, string> = {
   UNAUTHORIZED:             "Wymagane zalogowanie",
@@ -107,7 +107,7 @@ const PL: Record<string, string> = {
   EMAIL_CANNOT_BE_CHANGED:   "Nie można zmienić adresu e-mail",
 };
 
-/** Zwraca komunikat w żądanym języku; dla angielskiego (lub braku tłumaczenia) oryginał. */
+/** Returns the message in the requested language; for English (or without a translation) the original. */
 export function localize(
   lang: Lang, code: string, fallback: string, extra?: Record<string, unknown>,
 ): string {

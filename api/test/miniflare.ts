@@ -4,7 +4,7 @@ import { Miniflare } from "miniflare";
 
 const MIGRATIONS = join(import.meta.dirname, "../drizzle");
 
-/** Wykonuje zapytania z localD1() w prawdziwym (lokalnym) D1. */
+/** Runs queries from localD1() in a real (local) D1. */
 const WORKER = `export default { async fetch(request, env) {
   const { mode, statements } = await request.json();
   const list = statements.map(([sql, params]) => env.DB.prepare(sql).bind(...params));
@@ -16,8 +16,8 @@ const WORKER = `export default { async fetch(request, env) {
 } }`;
 
 /**
- * D1 z jednym żądaniem na zapytanie. Obiekt z getBindings() robi trzy (prepare, bind, wynik), a testy wysyłają
- * tysiące zapytań.
+ * D1 with one request per query. The object from getBindings() makes three (prepare, bind, result), and the tests send
+ * thousands of queries.
  */
 function localD1(mf: Miniflare): D1Database {
   type Prepared = { sql: string; params: unknown[] };
@@ -44,7 +44,7 @@ function localD1(mf: Miniflare): D1Database {
   return { prepare, batch: (list: Prepared[]) => send("batch", list) } as unknown as D1Database;
 }
 
-/** Lokalne D1, R2 i Images - ten sam kod, na którym działa `cf dev`. Dane znikają po dispose(). */
+/** Local D1, R2 and Images: the same code that `cf dev` runs on. The data disappears after dispose(). */
 export async function startResources() {
   const mf = new Miniflare({
     workers: [{
@@ -61,7 +61,7 @@ export async function startResources() {
   return { bindings, dispose: () => mf.dispose() };
 }
 
-/** Wszystkie migracje z katalogu drizzle, w kolejności. */
+/** All migrations from the drizzle folder, in order. */
 export async function applyMigrations(d1: D1Database): Promise<void> {
   for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
     const statements = readFileSync(join(MIGRATIONS, file), "utf8").split("--> statement-breakpoint").map((s) => s.trim()).filter(Boolean);

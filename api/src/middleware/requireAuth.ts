@@ -20,7 +20,7 @@ export function hasRole(role: string | null | undefined, minRole: Role): boolean
   return rank >= ROLE_RANK[minRole];
 }
 
-/** Wczytuje sesję; zwraca Response z błędem (401 / 403 USER_BANNED) albo null, gdy wszystko w porządku. */
+/** Loads the session; returns a Response with an error (401 / 403 USER_BANNED), or null when all is well. */
 async function authenticate(c: Ctx): Promise<Response | null> {
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!session) return fail(c, 401, "UNAUTHORIZED", "Unauthorized");
@@ -49,7 +49,7 @@ export function requireRole(minRole: Role) {
   };
 }
 
-/** Opcjonalna sesja (np. publiczne GET-y, które dla zalogowanych dodają `likedByMe`). Zbanowany = anonim. */
+/** Optional session (e.g. public GETs that add `likedByMe` for signed-in users). Banned = anonymous. */
 export async function optionalUser(c: Ctx): Promise<HonoVariables["user"] | null> {
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!session) return null;

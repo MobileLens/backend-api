@@ -17,17 +17,17 @@ import type { HonoVariables } from "../types/honoTypes.js";
 
 const accountRouter = new Hono<{ Variables: HonoVariables }>();
 
-// Usunięcie własnego konta. Potwierdzenie ("Are you sure?") realizuje UI klienta.
-// Sesje są kasowane, więc po tym wywołaniu token przestaje działać.
+// Deleting one's own account. The client's UI does the confirmation ("Are you sure?").
+// Sessions are deleted, so the token stops working after this call.
 accountRouter.delete("/", requireAuth, async (c) => {
   const current = c.get("user");
   await deleteUserAccount(current.id, "self");
   return c.json({ ok: true });
 });
 
-// ── Awans na reviewera (BPMN 2.3): użytkownik akceptuje albo odrzuca propozycję ──────────
+// ── Promotion to reviewer (BPMN 2.3): the user accepts or declines the offer ─────────────
 
-// Moja oczekująca propozycja awansu (albo null).
+// My pending promotion offer (or null).
 accountRouter.get("/promotion", requireAuth, async (c) => {
   const current = c.get("user");
   const offer = (await db.select().from(promotionOffer)
@@ -61,7 +61,7 @@ async function answerOffer(c: any, decision: "accepted" | "rejected") {
   });
   if (offer instanceof Response) return offer;
 
-  // powiadomienie dla osoby, która zaproponowała awans ("Receive notification about user's decision")
+  // notification for the person who offered the promotion ("Receive notification about user's decision")
   if (offer.offeredBy) {
     await notify(offer.offeredBy, "promotion_decision", { offerId: id, userId: current.id, decision });
   }
@@ -71,7 +71,7 @@ async function answerOffer(c: any, decision: "accepted" | "rejected") {
 accountRouter.post("/promotion/:id/accept", requireAuth, (c) => answerOffer(c, "accepted"));
 accountRouter.post("/promotion/:id/reject", requireAuth, (c) => answerOffer(c, "rejected"));
 
-// ── Zablokowane osoby: ich recenzji i komentarzy nie ma na listach tego użytkownika ──────
+// ── Blocked people: their reviews and comments are missing from this user's lists ────────
 
 accountRouter.get("/blocks", requireAuth, async (c) => c.json(await blocksOf(c.get("user").id)));
 
@@ -79,7 +79,7 @@ accountRouter.post("/blocks/:userId", requireAuth, limitUser("writes"), async (c
   const current = c.get("user");
   const blockedId = c.req.param("userId") as string;
   if (blockedId === current.id) return fail(c, 400, "CANNOT_BLOCK", "You cannot block yourself");
-  // tylko autorzy tego, co blokada ukrywa; konto usunięte też, bo jego recenzje i komentarze zostają w serwisie
+  // only authors of what the block hides; a deleted account too, because its reviews and comments stay on the site
   if (!(await isPublicAuthor(blockedId))) return fail(c, 404, "USER_NOT_FOUND", "User not found");
   await blockUser(current.id, blockedId);
   return c.json({ ok: true });
@@ -90,7 +90,7 @@ accountRouter.delete("/blocks/:userId", requireAuth, limitUser("writes"), async 
   return c.json({ ok: true });
 });
 
-// Eksport danych osobowych użytkownika (prawo dostępu do danych, RODO).
+// Export of the user's personal data (right of access, GDPR).
 accountRouter.get("/export", requireAuth, async (c) => {
   const current = c.get("user");
 
@@ -112,7 +112,7 @@ accountRouter.get("/export", requireAuth, async (c) => {
   const likes     = await db.select().from(reviewLike).where(eq(reviewLike.userId, current.id));
   const notifications = await db.select().from(notification).where(eq(notification.userId, current.id));
 
-  // bez resolvedBy: użytkownik nie dowiaduje się, kto rozpatrzył zgłoszenie
+  // without resolvedBy: the user doesn't learn who handled the report
   const reports = await db.select({
     id: report.id, targetType: report.targetType, targetId: report.targetId, reason: report.reason, details: report.details,
     status: report.status, createdAt: report.createdAt, resolvedAt: report.resolvedAt,

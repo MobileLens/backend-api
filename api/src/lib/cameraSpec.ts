@@ -3,7 +3,7 @@ import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { photo } from "../db/schema.js";
 import { tidyNumber } from "./numbers.js";
-import { sensorApproxFields } from "./sensorApprox.js";
+import { FULL_FRAME_DIAGONAL_MM, sensorApproxFields, sensorDiagonalMm } from "./sensorApprox.js";
 
 export const CAMERA_TYPES = ["wide", "ultrawide", "tele", "macro", "other"] as const;
 export const FACINGS      = ["back", "front", "other"] as const;
@@ -14,11 +14,15 @@ export type CameraSpec = {
   facing: (typeof FACINGS)[number];
   focalLengthMm: number;
   aperture: number;
-  cropFactor: number;
-  pixelPitchUm: number;
-  resolutionMp: number;
-  activeResolutionMp: number;       // wyliczane: max(photoResolutionsMp) albo resolutionMp
-  photoResolutionsMp: number[];     // malejąco, bez powtórzeń; [] = nieznane
+  cropFactor: number | null;
+  cropFactorReported: number | null;
+  cropFactorSource: "calculated" | "reported" | "estimated" | "legacy" | "unknown";
+  sensorWidthMm: number | null;
+  sensorHeightMm: number | null;
+  pixelPitchUm: number | null;
+  resolutionMp: number | null;
+  activeResolutionMp: number | null; // computed: max(photoResolutionsMp) or resolutionMp
+  photoResolutionsMp: number[];     // descending, no repeats; [] = unknown
   afZones: number | null;
   ois: (typeof OIS_TYPES)[number] | null;
   variableAperture: boolean;
@@ -36,16 +40,54 @@ export type CameraSpec = {
   note: string | null;
 };
 
-// Rozmiar matrycy bez znaku cala: "1/1.28", "1/2.55", "1" albo "1.5".
+const CAMERA_ALIASES = {
+  sensorResolutionMp: "resolutionMp",
+  maxPhotoResolutionMp: "activeResolutionMp",
+  apertureMinFNumber: "aperture",
+  apertureMaxFNumber: "apertureNarrow",
+  focalLengthMinMm: "focalLengthMm",
+  sensorAspectRatio: "aspectRatio",
+  nativePixelPitchUm: "pixelPitchUm",
+  opticalFormat: "sensorFormat",
+} as const satisfies Record<string, keyof CameraSpec>;
+
+/** Normalize a request before merging it with a saved row. Explicit fields win, including null. */
+export function normalizeCameraFields(input: Record<string, unknown>): Record<string, unknown> {
+  const fields = { ...input };
+  for (const [alias, key] of Object.entries(CAMERA_ALIASES)) {
+    if (Object.hasOwn(fields, alias)) {
+      fields[key] = fields[alias];
+      delete fields[alias];
+    }
+  }
+  // Only the server writes the effective crop and provenance. Keep the stored values intact on PATCH.
+  if (!Object.hasOwn(fields, "cropFactorReported") && Object.hasOwn(fields, "cropFactor")) {
+    fields["cropFactorReported"] = fields["cropFactor"];
+  }
+  delete fields["cropFactor"];
+  delete fields["cropFactorSource"];
+  return fields;
+}
+
+type AliasMap = typeof CAMERA_ALIASES;
+
+/** Extra response fields only; cropFactor is the effective value, not an alias for the report. */
+export function cameraAliases(c: Pick<CameraSpec, AliasMap[keyof AliasMap]>) {
+  return Object.fromEntries(Object.entries(CAMERA_ALIASES).map(([alias, key]) => [alias, c[key]])) as {
+    [K in keyof AliasMap]: CameraSpec[AliasMap[K]];
+  };
+}
+
+// Sensor size without the inch sign: "1/1.28", "1/2.55", "1" or "1.5".
 const SENSOR_FORMAT_RE = /^(1\/\d+(\.\d+)?|\d+(\.\d+)?)$/;
-// Proporcje matrycy: "4:3", "3:2", "1:1", "16:9" (dopuszczalne też części dziesiętne, np. "1.91:1").
+// Sensor aspect ratio: "4:3", "3:2", "1:1", "16:9" (decimals are allowed too, e.g. "1.91:1").
 const ASPECT_RATIO_RE = /^\d+(\.\d+)?:\d+(\.\d+)?$/;
 const NOTE_MAX = 500;
 const PHOTO_PX_MAX = 30000;
 
 /**
- * Mianownik rozmiaru matrycy do porównań liczbowych: "1/1.28" -> 1.28, "1" -> 1, "1.5" -> 0.6667.
- * Większa wartość = mniejsza matryca. null, gdy format jest pusty albo niepoprawny.
+ * Sensor size denominator for numeric comparison: "1/1.28" -> 1.28, "1" -> 1, "1.5" -> 0.6667.
+ * A larger value = a smaller sensor. null when the format is empty or invalid.
  */
 export function sensorDenominatorOf(format: string | null | undefined): number | null {
   if (!format || !SENSOR_FORMAT_RE.test(format)) return null;
@@ -53,7 +95,7 @@ export function sensorDenominatorOf(format: string | null | undefined): number |
   return Number.isFinite(v) && v > 0 ? Math.round(v * 10000) / 10000 : null;
 }
 
-/** Pole tekstowe opcjonalne: brak / null / "" => null; inaczej string po trim(). */
+/** Optional text field: missing / null / "" => null; otherwise the string after trim(). */
 function optText(v: unknown): { ok: true; value: string | null } | { ok: false } {
   if (v === undefined || v === null) return { ok: true, value: null };
   if (typeof v !== "string") return { ok: false };
@@ -72,31 +114,30 @@ export type Invalid = { ok: false; field: string; message: string };
 const RANGES = {
   focalLengthMm:      [0.5, 100],
   aperture:           [0.5, 32],
-  cropFactor:         [1, 20],
   pixelPitchUm:       [0.1, 10],
   resolutionMp:       [0.1, 500],
 } as const;
 
 export const PHOTO_RES_MAX_COUNT = 8;
 const PHOTO_RES_RANGE = [0.1, 500] as const;
-const PHOTO_RES_TOLERANCE = 1.02; // zdjęcie może mieć minimalnie więcej MP niż deklarowana matryca (zaokrąglenia)
+const PHOTO_RES_TOLERANCE = 1.02; // a photo may have slightly more MP than the declared sensor (rounding)
 
-/** Rozdzielczość w odpowiedziach dla zgodności wstecz: największa z listy albo rozdzielczość matrycy. */
-export function activeResolutionOf(list: number[], resolutionMp: number): number {
+/** Resolution in answers, for backward compatibility: the largest in the list, or the sensor resolution. */
+export function activeResolutionOf(list: number[], resolutionMp: number | null): number | null {
   return list.length ? Math.max(...list) : resolutionMp;
 }
 
 /**
- * Lista rozdzielczości zdjęć. `photoResolutionsMp` (pełna lista) ma pierwszeństwo; bez niej stare
- * `activeResolutionMp` X -> [X]. Brak obu (albo null / []) -> [] = nieznane.
+ * List of photo resolutions. `photoResolutionsMp` (the full list) takes precedence; without it the old
+ * `activeResolutionMp` X -> [X]. Neither (or null / []) -> [] = unknown.
  */
-function parsePhotoResolutions(input: Record<string, unknown>, resolutionMp: number): { ok: true; value: number[] } | Invalid {
-  const max = resolutionMp * PHOTO_RES_TOLERANCE;
+function parsePhotoResolutions(input: Record<string, unknown>, resolutionMp: number | null): { ok: true; value: number[] } | Invalid {
+  const max = resolutionMp === null ? PHOTO_RES_RANGE[1] : resolutionMp * PHOTO_RES_TOLERANCE;
   const raw = input["photoResolutionsMp"];
   if (raw !== undefined && raw !== null) {
     const F = "photoResolutionsMp";
     if (!Array.isArray(raw)) return bad(F, "photoResolutionsMp must be an array of numbers (use [] for unknown)");
-    if (raw.length > 100) return bad(F, `photoResolutionsMp can have at most ${PHOTO_RES_MAX_COUNT} values`); // powtórzenia są dozwolone
+    if (raw.length > 100) return bad(F, `photoResolutionsMp can have at most ${PHOTO_RES_MAX_COUNT} values`); // repeats are allowed
     const vals: number[] = [];
     for (const v of raw) {
       const n = num(v);
@@ -122,13 +163,14 @@ function parsePhotoResolutions(input: Record<string, unknown>, resolutionMp: num
 
 const bad = (field: string, message: string): Invalid => ({ ok: false, field, message });
 
-// Liczby od klientów bez szumu float32 (2.4000000953674316 -> 2.4), patrz lib/numbers.ts.
+// Numbers from clients without float32 noise (2.4000000953674316 -> 2.4), see lib/numbers.ts.
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? tidyNumber(v) : null;
 }
 
-/** Waliduje KOMPLETNĄ specyfikację aparatu (przy edycji: istniejące wartości scalone ze zmianami). */
-export function validateCameraSpec(input: Record<string, unknown>): { ok: true; data: CameraSpec } | Invalid {
+/** Validates a COMPLETE camera specification (when editing: existing values merged with the changes). */
+export function validateCameraSpec(raw: Record<string, unknown>): { ok: true; data: CameraSpec } | Invalid {
+  const input = normalizeCameraFields(raw);
   const type = input["type"];
   if (typeof type !== "string" || !(CAMERA_TYPES as readonly string[]).includes(type)) {
     return bad("type", `type must be one of: ${CAMERA_TYPES.join(", ")}`);
@@ -140,14 +182,17 @@ export function validateCameraSpec(input: Record<string, unknown>): { ok: true; 
 
   const out: Record<string, number> = {};
   for (const [key, [min, max]] of Object.entries(RANGES)) {
+    if ((key === "pixelPitchUm" || key === "resolutionMp") && input[key] == null) continue;
     const n = num(input[key]);
     if (n === null || n < min || n > max) return bad(key, `${key} must be a number between ${min} and ${max}`);
     out[key] = n;
   }
-  const pr = parsePhotoResolutions(input, out["resolutionMp"]!);
+  const resolutionMp = out["resolutionMp"] ?? null;
+  const pixelPitchUm = out["pixelPitchUm"] ?? null;
+  const pr = parsePhotoResolutions(input, resolutionMp);
   if (!pr.ok) return pr;
 
-  // afZones i ois: brak albo null = nieznane (0 / "none" znaczą "na pewno brak").
+  // afZones and ois: missing or null = unknown (0 / "none" mean "definitely none").
   const afRaw = input["afZones"] ?? null;
   const afZones = afRaw === null ? null : num(afRaw);
   if (afRaw !== null && (afZones === null || !Number.isInteger(afZones) || afZones < 0 || afZones > 100000)) {
@@ -179,7 +224,7 @@ export function validateCameraSpec(input: Record<string, unknown>): { ok: true; 
     }
   }
 
-  // ── pola dodatkowe (opcjonalne) ──
+  // ── additional fields (optional) ──
   const sf = optText(input["sensorFormat"]);
   if (!sf.ok || (sf.value !== null && (sf.value.length > 16 || !SENSOR_FORMAT_RE.test(sf.value)))) {
     return bad("sensorFormat", 'sensorFormat must look like "1/1.28" or "1" (no inch sign)');
@@ -201,7 +246,7 @@ export function validateCameraSpec(input: Record<string, unknown>): { ok: true; 
   if (photoWidthPx !== null && typeof photoWidthPx === "object") return photoWidthPx;
   let photoHeightPx = px("photoHeightPx");
   if (photoHeightPx !== null && typeof photoHeightPx === "object") return photoHeightPx;
-  // Dłuższy bok zawsze jako szerokość: zdjęcie w pionie (np. 3000x4000) zamieniamy na 4000x3000.
+  // The longer side is always the width: a portrait photo (e.g. 3000x4000) becomes 4000x3000.
   if (photoWidthPx !== null && photoHeightPx !== null && photoHeightPx > photoWidthPx) {
     [photoWidthPx, photoHeightPx] = [photoHeightPx, photoWidthPx];
   }
@@ -214,7 +259,47 @@ export function validateCameraSpec(input: Record<string, unknown>): { ok: true; 
     return bad("aspectRatio", "aspectRatio parts must be greater than 0");
   }
 
-  // Model matrycy (np. "Sony IMX989", "Samsung ISOCELL HP2"): dowolny tekst, białe znaki scalone.
+  const sensorWidthMm = num(input["sensorWidthMm"]);
+  const sensorHeightMm = num(input["sensorHeightMm"]);
+  if (input["sensorWidthMm"] != null && (sensorWidthMm === null || sensorWidthMm <= 0)) {
+    return bad("sensorWidthMm", "sensorWidthMm must be a positive number or null");
+  }
+  if (input["sensorHeightMm"] != null && (sensorHeightMm === null || sensorHeightMm <= 0)) {
+    return bad("sensorHeightMm", "sensorHeightMm must be a positive number or null");
+  }
+  if ((sensorWidthMm === null) !== (sensorHeightMm === null)) {
+    return bad(sensorWidthMm === null ? "sensorWidthMm" : "sensorHeightMm", "Provide both active sensor dimensions or neither");
+  }
+  const cropFactorReported = num(input["cropFactorReported"]);
+  if (input["cropFactorReported"] != null && (cropFactorReported === null || cropFactorReported < 1 || cropFactorReported > 20)) {
+    const field = Object.hasOwn(raw, "cropFactorReported") ? "cropFactorReported" : "cropFactor";
+    return bad(field, `${field} must be a number between 1 and 20 or null`);
+  }
+
+  // A cropped/binned photo does not describe the native sensor area.
+  const sensor = {
+    sensorWidthMm, sensorHeightMm, aspectRatio: ar.value,
+    pixelPitchUm, resolutionMp,
+  };
+  let cropFactor: number | null;
+  let cropFactorSource: CameraSpec["cropFactorSource"];
+  if (sensorWidthMm === null && cropFactorReported === null && (pixelPitchUm === null || resolutionMp === null)) {
+    cropFactor = null;
+    cropFactorSource = "unknown";
+  } else if (sensorWidthMm !== null || cropFactorReported === null) {
+    const diagonal = sensorDiagonalMm(sensor);
+    if (diagonal === null) return bad("cropFactor", "Cannot determine sensor diagonal");
+    cropFactor = FULL_FRAME_DIAGONAL_MM / diagonal;
+    cropFactorSource = sensorWidthMm !== null ? "calculated" : "estimated";
+    if (!(cropFactor >= 1 && cropFactor <= 20)) return bad("cropFactor", "Derived cropFactor must be between 1 and 20");
+  } else {
+    cropFactor = cropFactorReported;
+    // Only a merged, unchanged migrated row carries both stored crop values and a legacy source.
+    cropFactorSource = raw["cropFactorSource"] === "legacy" && raw["cropFactorReported"] === raw["cropFactor"]
+      ? "legacy" : "reported";
+  }
+
+  // Sensor model (e.g. "Sony IMX989", "Samsung ISOCELL HP2"): any text, whitespace collapsed.
   const sm = optText(input["sensorModel"]);
   if (!sm.ok || (sm.value !== null && sm.value.length > SENSOR_MODEL_MAX)) {
     return bad("sensorModel", `sensorModel must be a string of at most ${SENSOR_MODEL_MAX} characters`);
@@ -233,10 +318,14 @@ export function validateCameraSpec(input: Record<string, unknown>): { ok: true; 
       facing: facing as CameraSpec["facing"],
       focalLengthMm: out["focalLengthMm"]!,
       aperture: out["aperture"]!,
-      cropFactor: out["cropFactor"]!,
-      pixelPitchUm: out["pixelPitchUm"]!,
-      resolutionMp: out["resolutionMp"]!,
-      activeResolutionMp: activeResolutionOf(pr.value, out["resolutionMp"]!),
+      cropFactor,
+      cropFactorReported,
+      cropFactorSource,
+      sensorWidthMm,
+      sensorHeightMm,
+      pixelPitchUm,
+      resolutionMp,
+      activeResolutionMp: activeResolutionOf(pr.value, resolutionMp),
       photoResolutionsMp: pr.value,
       afZones,
       ois: ois as CameraSpec["ois"],
@@ -247,11 +336,8 @@ export function validateCameraSpec(input: Record<string, unknown>): { ok: true; 
       sensorFormat: sf.value,
       sensorModel,
       sensorDenominator: sensorDenominatorOf(sf.value),
-      // przybliżenie zawsze z danych aparatu (także gdy sensorFormat jest podany - jako podpowiedź)
-      ...sensorApproxFields({
-        pixelPitchUm: out["pixelPitchUm"]!, resolutionMp: out["resolutionMp"]!, cropFactor: out["cropFactor"]!,
-        photoWidthPx, photoHeightPx, aspectRatio: ar.value,
-      }),
+      // the approximation always comes from the camera data (also when sensorFormat is given, as a hint)
+      ...sensorApproxFields({ ...sensor, cropFactor, photoWidthPx, photoHeightPx }),
       photoWidthPx,
       photoHeightPx,
       aspectRatio: ar.value,
@@ -264,14 +350,18 @@ export function validateVideoModes(input: unknown): { ok: true; data: VideoModeI
   if (input === undefined || input === null) return { ok: true, data: [] };
   if (!Array.isArray(input) || input.length > 30) return bad("videoModes", "videoModes must be an array of at most 30 items");
   const data: VideoModeInput[] = [];
+  const seen = new Set<string>();
   for (const m of input) {
     const o = (m ?? {}) as Record<string, unknown>;
     const w = num(o["widthPx"]), h = num(o["heightPx"]), f = num(o["fpsMax"]);
     if (w === null || !Number.isInteger(w) || w < 1 || w > 16384) return bad("videoModes.widthPx", "widthPx must be an integer between 1 and 16384");
     if (h === null || !Number.isInteger(h) || h < 1 || h > 16384) return bad("videoModes.heightPx", "heightPx must be an integer between 1 and 16384");
-    // 2000: najszybsze fizyczne tryby to ok. 1920 fps. Wartości interpolowane (np. 7680 fps) nie są
-    // trybami - moderator zapisuje je w `note` trybu 1920 fps.
+    // 2000: the fastest physical modes are about 1920 fps. Interpolated values (e.g. 7680 fps) are not
+    // modes; a moderator writes them in the `note` of the 1920 fps mode.
     if (f === null || f < 1 || f > MAX_VIDEO_FPS) return bad("videoModes.fpsMax", `fpsMax must be a number between 1 and ${MAX_VIDEO_FPS}`);
+    const key = `${Math.max(w, h)}x${Math.min(w, h)}@${f}`;
+    if (seen.has(key)) return bad("videoModes", `Duplicate video mode ${w}x${h} ${f} fps`);
+    seen.add(key);
     const note = o["note"];
     if (note !== undefined && note !== null && (typeof note !== "string" || note.length > 128)) {
       return bad("videoModes.note", "note must be a string of at most 128 characters");
@@ -301,7 +391,7 @@ function coverageOf(rows: SampleRow[], flags: { variableAperture: boolean; optic
   };
 }
 
-/** Pokrycie próbkami dla wielu aparatów jednym zapytaniem (listy /mine, /pending). */
+/** Sample coverage for many cameras in one query (the /mine and /pending lists). */
 export async function sampleCoverageMany<T extends { id: string; variableAperture: boolean; opticalZoom: boolean }>(cams: T[]) {
   const byCam = new Map<string, SampleRow[]>();
   if (cams.length > 0) {
@@ -313,8 +403,8 @@ export async function sampleCoverageMany<T extends { id: string; variableApertur
 }
 
 /**
- * Aparat ze zmienną przysłoną / zoomem optycznym wymaga zdjęć wykonanych przy co najmniej
- * dwóch różnych wartościach (przysłona i/lub ogniskowa z EXIF). Liczą się zdjęcia niepodlegające usunięciu.
+ * A camera with variable aperture / optical zoom needs photos taken at at least two different
+ * values (aperture and/or focal length from EXIF). Photos that aren't deleted count.
  */
 export async function sampleCoverage(
   cameraId: string, flags: { variableAperture: boolean; opticalZoom: boolean },

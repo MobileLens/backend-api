@@ -12,15 +12,15 @@ const DRIZZLE = join(import.meta.dirname, "../drizzle");
 const { entries } = JSON.parse(readFileSync(join(DRIZZLE, "meta/_journal.json"), "utf8")) as { entries: { idx: number; when: number; tag: string }[] };
 const migration = (tag: string) => readFileSync(join(DRIZZLE, `${tag}.sql`), "utf8");
 
-const LONG = "Zażółć 'gęślą' jaźń 🙂\n; -- ".repeat(8000); // ok. 200 tys. znaków, dużo ponad limit jednego zapytania D1
+const LONG = "Zażółć 'gęślą' jaźń 🙂\n; -- ".repeat(8000); // about 200 thousand characters, far over D1's limit for one query
 let n = 0;
 
-/** Baza w stanie z VPS (migracje do 0010) z kilkoma wierszami. */
+/** A database in the state from the VPS (migrations up to 0010) with a few rows. */
 function oldDatabase(extra = "", upTo = 10): string {
   const path = join(dir, `old${++n}.sqlite`);
   const db = new DatabaseSync(path);
   db.exec("CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash text NOT NULL, created_at numeric)");
-  // migracje z VPS mogą używać natural_key(), którą stare API dodawało do SQLite
+  // migrations from the VPS may use natural_key(), which the old API added to SQLite
   db.function("natural_key", { deterministic: true }, (s) => String(s).toLowerCase());
   for (const e of entries.filter((x) => x.idx <= upTo)) {
     db.exec(migration(e.tag));
@@ -45,7 +45,7 @@ function oldDatabase(extra = "", upTo = 10): string {
 
 const FILES = ["files/device-images/b.jpg", "private/photos/c1/f1.jpg", "private/review-media/used.jpg", "private/review-media/used.w480.webp",
   "private/review-media/waiting.jpg", "private/review-media/waiting.w480.webp", ""];
-/** Pusta baza D1 po migracjach. */
+/** An empty D1 database after migrations. */
 function emptyTarget(): DatabaseSync {
   const db = new DatabaseSync(":memory:");
   for (const f of readdirSync(DRIZZLE).filter((x) => x.endsWith(".sql")).sort()) db.exec(migration(f.replace(".sql", "")).replaceAll("--> statement-breakpoint", ""));
@@ -57,7 +57,7 @@ test("the VPS database becomes a Cloudflare one, and its data arrives unchanged"
   const target = join(dir, "ready.sqlite");
   const notes = prepare(source, FILES, target);
   assert.ok(readFileSync(source).equals(before), "the original must stay as it was");
-  assert.ok(notes.includes("brakujące pliki: 0"), notes.join("\n"));
+  assert.ok(notes.includes("missing files: 0"), notes.join("\n"));
 
   const ready = open(target);
   const get = (sql: string) => ready.prepare(sql).all().map((r) => Object.values(r));
@@ -78,17 +78,44 @@ test("the VPS database becomes a Cloudflare one, and its data arrives unchanged"
   assert.equal(d1.prepare("SELECT content_markdown AS c FROM review").get()!["c"], LONG);
 
   d1.exec("UPDATE camera SET aperture = 1.7; DELETE FROM review_upload");
-  assert.deepEqual(compare(ready, d1).differences, ['camera ["c1"]: inna treść', "review_upload: 1 i 0 wierszy", 'review_upload ["storage://review-media/waiting.jpg"]: brak w drugiej']);
+  assert.deepEqual(compare(ready, d1).differences, ['camera ["c1"]: different content', "review_upload: 1 and 0 rows", 'review_upload ["storage://review-media/waiting.jpg"]: missing in the second']);
   ready.close();
+});
+
+test("legacy cameras keep their crop and restore their original submission and all revisions once", () => {
+  const source = oldDatabase(`
+    UPDATE camera SET status='approved', sensor_model='Sony IMX989', photo_resolutions_mp='[50,12]';
+    INSERT INTO camera_video_mode (id,camera_id,width_px,height_px,fps_max)
+      VALUES ('v1','c1',3840,2160,60), ('v2','c1',2160,3840,60);
+  `);
+  const path = join(dir, "history.sqlite");
+  prepare(source, FILES, path);
+  const ready = new DatabaseSync(path);
+  const target = emptyTarget();
+  try {
+    assert.deepEqual(Object.values(ready.prepare("SELECT crop_factor, crop_factor_reported, crop_factor_source FROM camera").get()!), [3.5, 3.5, "legacy"]);
+    assert.equal(ready.prepare("SELECT count(*) AS n FROM camera_video_mode").get()!["n"], 1);
+    assert.equal(ready.prepare("SELECT count(*) AS n FROM camera_photo_mode").get()!["n"], 2);
+    ready.exec("UPDATE camera SET aperture=2");
+    target.exec(toSql(ready));
+    assert.deepEqual(compare(ready, target).differences, []);
+    assert.equal(target.prepare("SELECT count(*) AS n FROM camera_revision").get()!["n"], 2);
+    target.exec("UPDATE camera SET aperture=2.5");
+    assert.equal(target.prepare("SELECT count(*) AS n FROM camera_revision").get()!["n"], 3);
+    assert.throws(() => target.exec("UPDATE camera SET optical_zoom=1"), /invalid camera/);
+  } finally {
+    ready.close();
+    target.close();
+  }
 });
 
 test("missing files are listed; videos and a database that is too old stop the move", () => {
   const notes = prepare(oldDatabase(), FILES.slice(2), join(dir, "a.sqlite"));
-  assert.ok(notes.includes("brakujące pliki: 2"));
-  assert.ok(notes.includes("  zdjęcie f1: photos/c1/f1.jpg"));
+  assert.ok(notes.includes("missing files: 2"));
+  assert.ok(notes.includes("  photo f1: photos/c1/f1.jpg"));
   const video = "INSERT INTO review_media (id, review_id, type, storage_url, display_order) VALUES ('m2', 'r1', 'video', 'storage://review-media/x.mp4', 1);";
-  assert.throws(() => prepare(oldDatabase(video), FILES, join(dir, "b.sqlite")), /filmy \(1\)/);
-  assert.ok(prepare(oldDatabase(video), FILES, join(dir, "d.sqlite"), true).includes("pominięte filmy: 1"));
+  assert.throws(() => prepare(oldDatabase(video), FILES, join(dir, "b.sqlite")), /videos \(1\)/);
+  assert.ok(prepare(oldDatabase(video), FILES, join(dir, "d.sqlite"), true).includes("skipped videos: 1"));
   assert.throws(() => prepare(oldDatabase("", 9), FILES, join(dir, "c.sqlite")), /0010_mobilens_hosts/);
   assert.deepEqual(readdirSync(dir).filter((f) => /^[bc]\.sqlite/.test(f)), [], "a failed run leaves no half-made file");
 });

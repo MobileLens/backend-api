@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { startApi } from "./helpers.js";
 
-// Nietypowe wartości pól: odpowiedź ma być szybka i nigdy 500.
+// Unusual field values: the answer should be fast and never a 500.
 const api = await startApi();
 after(() => api.close());
 const { db, schema } = api;
@@ -16,7 +16,7 @@ const mod = await api.createUser({ role: "moderator" });
 const user = await api.createUser();
 const phone = (await api.createPhone(admin.id)).id;
 
-/** Odpowiedź w czasie dalekim od granicy: zwykle to milisekundy. */
+/** An answer in a time far from the threshold: usually it takes milliseconds. */
 async function quick(...args: Parameters<typeof api.request>) {
   const start = performance.now();
   const r = await api.request(...args);

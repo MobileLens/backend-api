@@ -6,10 +6,10 @@ import { camera, photo } from "../db/schema.js";
 import { deleteStoredObject } from "../lib/storage.js";
 
 /**
- * Usuwa aparaty razem z ich zdjęciami.
- * Zdjęcia mają klucz obcy do aparatu z ON DELETE RESTRICT, więc trzeba je usunąć najpierw;
- * tryby wideo (camera_video_mode) znikają kaskadowo razem z aparatem.
- * Wiersze są usuwane jednym zapisem, a pliki dopiero po nim (błąd sprzątania plików nie cofa usunięcia z bazy).
+ * Deletes cameras together with their photos.
+ * Photos have a foreign key to the camera with ON DELETE RESTRICT, so they have to be deleted first;
+ * video modes (camera_video_mode) go with the camera by cascade.
+ * Rows are deleted in one write and files only after it (a file cleanup error doesn't undo the deletion from the database).
  */
 export async function deleteCamerasWithMedia(cameraIds: string[]) {
   const { files, ...counts } = await atomically(["catalogue", "photos"], (w) => deleteCameraRows(w, cameraIds));
@@ -17,7 +17,7 @@ export async function deleteCamerasWithMedia(cameraIds: string[]) {
   return counts;
 }
 
-/** Część bazodanowa, wewnątrz atomically (grupy catalogue i photos). `files` trzeba potem usunąć przez deleteFiles. */
+/** The database part, inside atomically (groups catalogue and photos). `files` must then be deleted with deleteFiles. */
 export async function deleteCameraRows(w: Writes, cameraIds: string[]) {
   if (cameraIds.length === 0) return { cameras: 0, photos: 0, files: [] as string[] };
   const photos = await db.select({ storageUrl: photo.storageUrl }).from(photo).where(inList(photo.cameraId, cameraIds));
@@ -29,7 +29,7 @@ export async function deleteCameraRows(w: Writes, cameraIds: string[]) {
   return { cameras, photos: photos.length, files: photos.map((p) => p.storageUrl) };
 }
 
-/** Usuwa pliki po zatwierdzonym zapisie w bazie; błąd trafia tylko do logu. */
+/** Deletes files after the database write is committed; an error only goes to the log. */
 export async function deleteFiles(files: string[]): Promise<void> {
   const results = await Promise.allSettled(files.map((u) => deleteStoredObject(u)));
   for (const r of results) {

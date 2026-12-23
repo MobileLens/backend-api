@@ -84,7 +84,7 @@ test("PATCH: 409 for another brand's name, but a brand may change its own spelli
 
   assert.equal((await patch(a.id, { name: "ALPHA" })).status, 200);
   assert.equal((await api.request("GET", `/api/brands/${a.id}`)).body.name, "ALPHA");
-  // klucz zmienia się razem z nazwą: stara nazwa jest wolna, nowa zajęta
+  // the key changes with the name: the old name is free, the new one taken
   assert.equal((await patch(a.id, { name: "Gamma" })).status, 200);
   assert.equal((await addBrand("alpha")).status, 201);
   assert.equal((await addBrand("gamma")).status, 409);

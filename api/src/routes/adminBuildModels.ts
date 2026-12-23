@@ -12,9 +12,9 @@ import type { HonoVariables } from "../types/honoTypes.js";
 const adminBuildModelsRouter = new Hono<{ Variables: HonoVariables }>();
 
 /**
- * Ostatnio dopisane kody modelu (najnowsze pierwsze): każdy zalogowany może dopisać kod do telefonu, a wtedy
- * wszyscy właściciele takiego urządzenia są z nim łączeni, więc moderator musi móc znaleźć i usunąć zły kod.
- * addedBy = null: nie wiadomo, kto dodał (kod sprzed zapisywania autora). ?page= & limit= (domyślnie 50, maks. 100).
+ * Recently added model codes (newest first): any signed-in user can add a code to a phone, and then
+ * all owners of such a device are matched to it, so a moderator must be able to find and remove a wrong code.
+ * addedBy = null: unknown who added it (a code from before the author was saved). ?page= & limit= (default 50, max 100).
  */
 adminBuildModelsRouter.get("/", requireRole("moderator"), async (c) => {
   const { page, limit, offset } = clampPage(c, 50, 100);
@@ -43,7 +43,7 @@ adminBuildModelsRouter.get("/", requireRole("moderator"), async (c) => {
   });
 });
 
-/** Usuwa kod z telefonu. Kod może zawierać "/" i "," (stąd wzorzec), w adresie zakodowany przez encodeURIComponent. */
+/** Removes a code from a phone. The code may contain "/" and "," (hence the pattern), encoded in the URL with encodeURIComponent. */
 adminBuildModelsRouter.delete("/:key{.+}", requireRole("moderator"), limitUser("writes"), async (c) => {
   const key = buildModelKey(c.req.param("key") as string);
   const removed = await db.delete(smartphoneBuildModel).where(eq(smartphoneBuildModel.buildModelKey, key))

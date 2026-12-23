@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, exists, gte, inArray, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { brand, camera, cameraVideoMode, smartphone, smartphoneBuildModel } from "../db/schema.js";
-import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE } from "../lib/cameraSpec.js";
+import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE, SENSOR_MODEL_MAX } from "../lib/cameraSpec.js";
 import { publicUrl, variantUrl } from "../lib/storage.js";
 import { cachedFixed, cachedSearch } from "./catalogueCache.js";
 
@@ -14,11 +14,11 @@ const DATE_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 const MAX_BRANDS  = 20;
 const MAX_CAMERAS = 10;
 const MAX_LIMIT   = 50;
-const MAX_PAGE    = 1_000_000;  // OFFSET musi się zmieścić w liczbie całkowitej SQLite
+const MAX_PAGE    = 1_000_000;  // OFFSET must fit in an SQLite integer
 const MAX_Q       = 100;
-const MAX_ID      = 64;         // id marki to UUID (36 znaków)
+const MAX_ID      = 64;         // brand and sensor ids
 
-/** Warunki dla JEDNEGO aparatu telefonu (wszystkie muszą być spełnione przez ten sam aparat). */
+/** Conditions for ONE camera of a phone (all must be met by the same camera). */
 export type CameraFilter = {
   type?: (typeof CAMERA_TYPES)[number];
   facing?: (typeof FACINGS)[number];
@@ -29,16 +29,18 @@ export type CameraFilter = {
   eqApertureMax?: number;
   resolutionMin?: number;
   resolutionMax?: number;
+  sensorId?: string;
+  sensorModel?: string;
   sensorDenominatorMin?: number;
   sensorDenominatorMax?: number;
   variableAperture?: boolean;
   opticalZoom?: boolean;
-  /** Aparat ma tryb wideo z MAX(szer., wys.) >= videoMinWidth I fps >= videoMinFps (ten sam tryb). */
+  /** The camera has a video mode with MAX(width, height) >= videoMinWidth AND fps >= videoMinFps (the same mode). */
   videoMinWidth?: number;
   videoMinFps?: number;
 };
 
-/** Warunek trybu wideo: dłuższy bok >= minWidth i fps >= minFps (w jednym trybie). */
+/** Video mode condition: longer side >= minWidth and fps >= minFps (in one mode). */
 export type VideoReq = { minWidth?: number; minFps?: number };
 
 export type CatalogueQuery = {
@@ -50,15 +52,15 @@ export type CatalogueQuery = {
   releaseTo?: string;
   page: number;
   limit: number;
-  /** Każdy element to osobny aparat; telefon musi mieć aparat spełniający KAŻDY z nich (AND). */
+  /** Each item is a separate camera; the phone must have a camera that meets EACH of them (AND). */
   cameras: CameraFilter[];
-  /** Każdy zatwierdzony tylny aparat wide/ultrawide/tele ma tryb spełniający warunek (POST /search). */
+  /** Every approved rear wide/ultrawide/tele camera has a mode that meets the condition (POST /search). */
   allBackCamerasVideo?: VideoReq;
-  /** Telefon ma co najmniej tyle zatwierdzonych przednich aparatów (POST /search). */
+  /** The phone has at least this many approved front cameras (POST /search). */
   frontCameraCountMin?: number;
 };
 
-/** Czy zapytanie ma filtry aparatu (kosztowne, więc z osobnym limitem). Decyduje treść, nie adres (GET ma je też). */
+/** Whether the query has camera filters (costly, so with a separate limit). The content decides, not the URL (GET has them too). */
 export const hasCameraFilters = (q: CatalogueQuery): boolean =>
   q.cameras.length > 0 || q.allBackCamerasVideo !== undefined || q.frontCameraCountMin !== undefined;
 
@@ -72,7 +74,7 @@ function isOneOf<T extends string>(v: unknown, allowed: readonly T[]): v is T {
   return typeof v === "string" && (allowed as readonly string[]).includes(v);
 }
 
-// ── walidacja pojedynczego filtra aparatu (wspólna dla GET i POST /search) ────────────────────────
+// ── validation of a single camera filter (shared by GET and POST /search) ─────────────────────────
 const NUM_KEYS = [
   "eqFocalMin", "eqFocalMax", "eqApertureMin", "eqApertureMax",
   "resolutionMin", "resolutionMax", "sensorDenominatorMin", "sensorDenominatorMax",
@@ -97,6 +99,15 @@ function parseCameraFilter(raw: Record<string, unknown>, fieldPrefix: string): P
       f.ois = [...new Set(list)] as CameraFilter["ois"];
     }
   }
+  for (const [key, max] of [["sensorId", MAX_ID], ["sensorModel", SENSOR_MODEL_MAX]] as const) {
+    const v = raw[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "string" || v.trim().length > max) {
+      return bad("INVALID_FILTER", `${key} must be a string of at most ${max} characters`, `${fieldPrefix}${key}`);
+    }
+    const value = v.trim();
+    if (value) f[key] = value;
+  }
   for (const k of NUM_KEYS) {
     const v = raw[k];
     if (v === undefined || v === null || v === "") continue;
@@ -108,7 +119,7 @@ function parseCameraFilter(raw: Record<string, unknown>, fieldPrefix: string): P
     const v = raw[k];
     if (v === undefined || v === null) continue;
     if (typeof v !== "boolean") return bad("INVALID_FILTER", `${k} must be a boolean`, `${fieldPrefix}${k}`);
-    if (v) f[k] = true; // false = brak filtra
+    if (v) f[k] = true; // false = no filter
   }
   const video = parseVideoReq(raw["videoMinWidth"], raw["videoMinFps"], `${fieldPrefix}videoMinWidth`, `${fieldPrefix}videoMinFps`);
   if (!video.ok) return video;
@@ -117,7 +128,7 @@ function parseCameraFilter(raw: Record<string, unknown>, fieldPrefix: string): P
   return { ok: true, value: f };
 }
 
-/** Opcjonalna liczba z zakresu; null/brak/"" = brak warunku (undefined). */
+/** Optional number from a range; null/missing/"" = no condition (undefined). */
 function rangeValue(raw: unknown, min: number, max: number, integer: boolean, field: string): Parsed<number | undefined> {
   if (raw === undefined || raw === null || raw === "") return { ok: true, value: undefined };
   const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
@@ -141,7 +152,7 @@ function parseVideoReq(widthRaw: unknown, fpsRaw: unknown, widthField: string, f
 const hasConditions = (f: CameraFilter) => Object.keys(f).length > 0;
 
 function parsePaging(pageRaw: unknown, limitRaw: unknown): { page: number; limit: number } {
-  // tylko liczba albo tekst
+  // only a number or text
   const num = (v: unknown) => (typeof v === "number" || typeof v === "string" ? Number(v) : NaN);
   const p = num(pageRaw ?? 1), l = num(limitRaw ?? 20);
   return {
@@ -160,7 +171,7 @@ function validateCommon(q: CatalogueQuery): Parsed<CatalogueQuery> {
   return { ok: true, value: q };
 }
 
-/** Parametry z adresu GET /api/smartphones (stare nazwy zostają, listy po przecinku albo powtórzone). */
+/** Parameters from the URL of GET /api/smartphones (old names stay, lists comma-separated or repeated). */
 export function parseCatalogueQuery(
   query: (name: string) => string | undefined,
   queries: (name: string) => string[] | undefined,
@@ -187,6 +198,8 @@ export function parseCatalogueQuery(
     eqApertureMax: query("eq_aperture_max"),
     resolutionMin: query("resolution_min"),
     resolutionMax: query("resolution_max"),
+    sensorId: query("sensor_id"),
+    sensorModel: query("sensor_model"),
     sensorDenominatorMin: query("sensor_den_min"),
     sensorDenominatorMax: query("sensor_den_max"),
     variableAperture: query("variable_aperture") === "true" ? true : undefined,
@@ -195,10 +208,11 @@ export function parseCatalogueQuery(
     videoMinFps: query("video_min_fps"),
   }, "");
   if (!cam.ok) {
-    // w adresie pola mają nazwy z podkreśleniami
+    // in the URL, fields have names with underscores
     const map: Record<string, string> = {
       type: "camera_type", eqFocalMin: "eq_focal_min", eqFocalMax: "eq_focal_max",
       eqApertureMin: "eq_aperture_min", eqApertureMax: "eq_aperture_max", resolutionMin: "resolution_min", resolutionMax: "resolution_max",
+      sensorId: "sensor_id", sensorModel: "sensor_model",
       sensorDenominatorMin: "sensor_den_min", sensorDenominatorMax: "sensor_den_max",
       videoMinWidth: "video_min_width", videoMinFps: "video_min_fps",
     };
@@ -218,7 +232,7 @@ export function parseCatalogueQuery(
   });
 }
 
-/** Treść POST /api/smartphones/search. */
+/** Body of POST /api/smartphones/search. */
 export function parseCatalogueBody(body: unknown): Parsed<CatalogueQuery> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return bad("INVALID_BODY", "Request body must be a JSON object");
   const b = body as Record<string, unknown>;
@@ -276,10 +290,11 @@ export function parseCatalogueBody(body: unknown): Parsed<CatalogueQuery> {
   });
 }
 
-// ── budowanie zapytania ───────────────────────────────────────────────────────────────────────────
-// Ekwiwalent = wartość * crop factor. Rozmiar matrycy: mianownik formatu ("1/1.28" -> 1.28);
-// gdy aparat nie ma podanego formatu, przybliżenie liczone przez backend (lib/sensorApprox.ts).
+// ── building the query ────────────────────────────────────────────────────────────────────────────
+// Equivalent = value * crop factor. Sensor size: the format's denominator ("1/1.28" -> 1.28);
+// when the camera has no given format, the backend's approximation (lib/sensorApprox.ts).
 const EQ_FOCAL      = sql`(${camera.focalLengthMm} * ${camera.cropFactor})`;
+const EQ_FOCAL_MAX  = sql`(COALESCE(${camera.focalLengthMaxMm}, ${camera.focalLengthMm}) * ${camera.cropFactor})`;
 const EQ_APERTURE   = sql`(${camera.aperture} * ${camera.cropFactor})`;
 const EQ_APERTURE_N = sql`(COALESCE(${camera.apertureNarrow}, ${camera.aperture}) * ${camera.cropFactor})`;
 const SENSOR_DEN    = sql`COALESCE(${camera.sensorDenominator}, ${camera.sensorDenominatorApprox})`;
@@ -289,11 +304,14 @@ function cameraConds(f: CameraFilter): SQL[] {
   if (f.type)   c.push(eq(camera.type, f.type));
   if (f.facing) c.push(eq(camera.facing, f.facing));
   if (f.ois)    c.push(f.ois.length === 1 ? eq(camera.ois, f.ois[0]!) : inArray(camera.ois, f.ois));
+  if (f.sensorId)    c.push(sql`${camera.sensorId} = ${f.sensorId} COLLATE NOCASE`);
+  if (f.sensorModel) c.push(sql`${camera.sensorModel} = ${f.sensorModel} COLLATE NOCASE`);
   if (f.variableAperture) c.push(eq(camera.variableAperture, true));
   if (f.opticalZoom)      c.push(eq(camera.opticalZoom, true));
-  if (f.eqFocalMin !== undefined)    c.push(sql`${EQ_FOCAL} >= ${f.eqFocalMin}`);
+  // A fixed lens is a single point; a zoom can match anywhere in its range.
+  if (f.eqFocalMin !== undefined)    c.push(sql`${EQ_FOCAL_MAX} >= ${f.eqFocalMin}`);
   if (f.eqFocalMax !== undefined)    c.push(sql`${EQ_FOCAL} <= ${f.eqFocalMax}`);
-  // zakres przysłony aparatu [najszersza, najwęższa] musi przecinać się z [min, max]
+  // the camera's aperture range [widest, narrowest] must overlap [min, max]
   if (f.eqApertureMax !== undefined) c.push(sql`${EQ_APERTURE} <= ${f.eqApertureMax}`);
   if (f.eqApertureMin !== undefined) c.push(sql`${EQ_APERTURE_N} >= ${f.eqApertureMin}`);
   if (f.resolutionMin !== undefined) c.push(gte(camera.resolutionMp, f.resolutionMin));
@@ -306,7 +324,7 @@ function cameraConds(f: CameraFilter): SQL[] {
   return c;
 }
 
-/** Warunki na wiersz trybu wideo `vm` (oba w tym samym wierszu); dłuższy bok, bo tryby bywają zapisane w pionie. */
+/** Conditions on a video mode row `vm` (both in the same row); the longer side, because modes are sometimes saved in portrait. */
 function videoModeConds(r: VideoReq): SQL {
   const parts: SQL[] = [];
   if (r.minWidth !== undefined) parts.push(sql` AND MAX(vm.width_px, vm.height_px) >= ${r.minWidth}`);
@@ -317,8 +335,8 @@ function videoModeConds(r: VideoReq): SQL {
 const MAIN_BACK_TYPES = sql`('wide', 'ultrawide', 'tele')`;
 
 /**
- * Każdy zatwierdzony tylny aparat wide/ultrawide/tele telefonu ma tryb spełniający warunek
- * (makro i "other" pomijane), i telefon ma co najmniej jeden taki aparat.
+ * Every approved rear wide/ultrawide/tele camera of the phone has a mode that meets the condition
+ * (macro and "other" are skipped), and the phone has at least one such camera.
  */
 function allBackCamerasVideoCond(r: VideoReq): SQL {
   const mainBack = sql`c.smartphone_id = ${smartphone.id} AND c.status = 'approved' AND c.facing = 'back' AND c.type IN ${MAIN_BACK_TYPES}`;
@@ -327,7 +345,7 @@ function allBackCamerasVideoCond(r: VideoReq): SQL {
       AND NOT EXISTS (SELECT 1 FROM ${cameraVideoMode} vm WHERE vm.camera_id = c.id${videoModeConds(r)})))`;
 }
 
-/** Kolumna zawiera tekst bez względu na wielkość liter A-Z. Nie LIKE, bo D1 ogranicza wzorzec do 50 bajtów. */
+/** The column contains the text, ignoring the case of letters A-Z. Not LIKE, because D1 limits the pattern to 50 bytes. */
 const contains = (column: SQLWrapper, text: string): SQL => sql`instr(lower(${column}), lower(${text})) > 0`;
 
 function whereOf(q: CatalogueQuery): SQL | undefined {
@@ -335,7 +353,7 @@ function whereOf(q: CatalogueQuery): SQL | undefined {
   if (q.verified === true)  conds.push(sql`${smartphone.verifiedBy} IS NOT NULL`);
   if (q.verified === false) conds.push(sql`${smartphone.verifiedBy} IS NULL`);
 
-  // Wyszukiwanie: każde słowo musi pasować do modelu, marki albo kodu modelu ("samsung s24", "SM-S928B")
+  // Search: every word must match the model, the brand or a model code ("samsung s24", "SM-S928B")
   for (const token of q.q.split(/\s+/).filter(Boolean).slice(0, 5)) {
     conds.push(or(
       contains(smartphone.modelName, token),
@@ -350,7 +368,7 @@ function whereOf(q: CatalogueQuery): SQL | undefined {
   if (q.releaseFrom) conds.push(gte(smartphone.releaseDate, q.releaseFrom));
   if (q.releaseTo)   conds.push(lte(smartphone.releaseDate, q.releaseTo));
 
-  // każdy filtr aparatu = osobny EXISTS (telefon musi mieć np. i szeroki, i tele)
+  // each camera filter = a separate EXISTS (the phone must have e.g. both a wide and a tele)
   for (const f of q.cameras) {
     conds.push(exists(
       db.select({ one: sql`1` }).from(camera)
@@ -365,7 +383,7 @@ function whereOf(q: CatalogueQuery): SQL | undefined {
   return conds.length > 0 ? and(...conds) : undefined;
 }
 
-/** Element listy katalogu (wspólny kształt dla listy, wyszukiwania i ulubionych). */
+/** An item of the catalogue list (the shared shape for the list, search and favourites). */
 export function listItem<T extends { imageUrl: string | null; verifiedBy?: string | null }>(r: T) {
   const { verifiedBy, ...rest } = r;
   return {
@@ -376,18 +394,18 @@ export function listItem<T extends { imageUrl: string | null; verifiedBy?: strin
   };
 }
 
-/** Strona wyników; ten sam wynik przez 30 s może dostać kilka żądań, więc nie wolno go zmieniać. */
+/** A page of results; several requests may get the same result for 30 s, so it must not be modified. */
 export const searchCatalogue = (q: CatalogueQuery) => cachedSearch(q, () => loadSearch(q));
 
 async function loadSearch(q: CatalogueQuery) {
   const where = whereOf(q);
-  // Stabilna kolejność (drugi klucz + id), żeby paginacja nie gubiła ani nie dublowała rekordów.
-  // Nazwa bez rozróżniania wielkości liter: "iPhone" i "realme" trafiają na właściwe miejsce.
+  // Stable order (second key + id), so that pagination neither loses nor repeats records.
+  // The name ignores letter case: "iPhone" and "realme" go to the right place.
   const orderBy =
     q.sort === "trending" ? [desc(smartphone.viewCount), desc(smartphone.createdAt), asc(smartphone.id)]
   : q.sort === "new"      ? [desc(smartphone.releaseDate), desc(smartphone.createdAt), asc(smartphone.id)]
-  // Nazwy sortowane naturalnie (sort_key = naturalKey nazwy, lib/names.ts): "Galaxy S8, S9, S20", "Pixel 9, 10".
-  // "brand": marka, potem model ("Xiaomi 12" z modelem "12" trafia do Xiaomi, a nie na górę listy).
+  // Names in natural order (sort_key = naturalKey of the name, lib/names.ts): "Galaxy S8, S9, S20", "Pixel 9, 10".
+  // "brand": brand, then model ("Xiaomi 12" with the model "12" goes to Xiaomi, not to the top of the list).
   : q.sort === "brand"    ? [asc(brand.sortKey), asc(smartphone.sortKey), asc(smartphone.id)]
   :                         [asc(smartphone.sortKey), asc(smartphone.id)];
 
@@ -419,7 +437,7 @@ async function loadSearch(q: CatalogueQuery) {
   return { data: rows.map(listItem), page: q.page, limit: q.limit, total: totalRows[0]?.n ?? 0, sort: q.sort };
 }
 
-// ── zakresy filtrów (GET /api/smartphones/facets) ─────────────────────────────────────────────────
+// ── filter ranges (GET /api/smartphones/facets) ───────────────────────────────────────────────────
 
 const round2 = (v: number | null) => (v === null || v === undefined ? null : Math.round(v * 100) / 100);
 
@@ -432,7 +450,7 @@ export type TypeFacet = {
   sensorDenominatorMin: number | null; sensorDenominatorMax: number | null;
   resolutionMpMin: number | null; resolutionMpMax: number | null;
   fpsValues: number[];
-  /** Próg dłuższego boku ("854", "1280", "1920", "3840", "7680") -> największy fps trybu o boku >= progu; null = brak. */
+  /** Longer side threshold ("854", "1280", "1920", "3840", "7680") -> highest fps of a mode with side >= threshold; null = none. */
   videoMaxFpsByWidth: Record<string, number | null>;
 };
 
@@ -447,7 +465,7 @@ type ModeRow = { type: string; facing: string; side: number; fps: number };
 const minOf = (xs: (number | null)[]) => { const v = xs.filter((x): x is number => x !== null); return v.length ? Math.min(...v) : null; };
 const maxOf = (xs: (number | null)[]) => { const v = xs.filter((x): x is number => x !== null); return v.length ? Math.max(...v) : null; };
 
-/** Łączy statystyki kilku grup (np. przednie aparaty wszystkich typów) w jeden opis. */
+/** Combines the statistics of several groups (e.g. front cameras of all types) into one description. */
 function facetOf(stats: StatRow[], modes: ModeRow[]): TypeFacet {
   const byWidth: Record<string, number | null> = {};
   for (const t of VIDEO_WIDTH_THRESHOLDS) byWidth[String(t)] = round2(maxOf(modes.filter((m) => m.side >= t).map((m) => m.fps)));
@@ -464,10 +482,10 @@ function facetOf(stats: StatRow[], modes: ModeRow[]): TypeFacet {
 }
 
 /**
- * Wartości faktycznie obecne w katalogu (zatwierdzone aparaty): `types` - tylne aparaty według typu,
- * `front` - wszystkie przednie razem. Zakresy ekwiwalentnej ogniskowej i przysłony (z zoomem optycznym
- * i zmienną przysłoną), matrycy, rozdzielczości, fps trybów wideo i największy fps dla progów rozdzielczości.
- * `verified` jak w liście katalogu.
+ * Values actually present in the catalogue (approved cameras): `types` - rear cameras by type,
+ * `front` - all front ones together. Ranges of equivalent focal length and aperture (with optical zoom
+ * and variable aperture), sensor, resolution, video mode fps, and the highest fps for resolution thresholds.
+ * `verified` as in the catalogue list.
  */
 export const catalogueFacets = (verified?: boolean) => cachedFixed(`facets:${verified ?? "all"}`, () => loadFacets(verified));
 
@@ -482,7 +500,7 @@ async function loadFacets(verified?: boolean): Promise<{ types: Record<(typeof C
     facing: camera.facing,
     count: sql<number>`count(*)`,
     eqFocalMin: sql<number | null>`min(${EQ_FOCAL})`,
-    eqFocalMax: sql<number | null>`max(COALESCE(${camera.focalLengthMaxMm}, ${camera.focalLengthMm}) * ${camera.cropFactor})`,
+    eqFocalMax: sql<number | null>`max(${EQ_FOCAL_MAX})`,
     eqApertureMin: sql<number | null>`min(${EQ_APERTURE})`,
     eqApertureMax: sql<number | null>`max(${EQ_APERTURE_N})`,
     sensorDenominatorMin: sql<number | null>`min(${SENSOR_DEN})`,
@@ -491,7 +509,7 @@ async function loadFacets(verified?: boolean): Promise<{ types: Record<(typeof C
     resolutionMpMax: sql<number | null>`max(${camera.resolutionMp})`,
   }).from(camera).innerJoin(smartphone, eq(camera.smartphoneId, smartphone.id)).where(where).groupBy(camera.type, camera.facing);
 
-  // Tryby: dłuższy bok (tryby bywają zapisane w pionie) i fps
+  // Modes: longer side (modes are sometimes saved in portrait) and fps
   const modes: ModeRow[] = await db.selectDistinct({
     type: camera.type,
     facing: camera.facing,
@@ -510,8 +528,8 @@ async function loadFacets(verified?: boolean): Promise<{ types: Record<(typeof C
 }
 
 /**
- * Nazwy marek (tylko z co najmniej jednym telefonem) i modeli z całego katalogu, każda raz, dokładnie jak
- * zapisane, posortowane rosnąco (porównanie kodów znaków - stabilne body i ETag). Dla korekty literówek w aplikacjach.
+ * Names of brands (only those with at least one phone) and models from the whole catalogue, each once, exactly as
+ * saved, sorted ascending (by character codes, for a stable body and ETag). For correcting typos in the apps.
  */
 export const catalogueNames = () => cachedFixed("names", loadNames);
 

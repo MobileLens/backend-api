@@ -22,8 +22,8 @@ type ReportRow = typeof report.$inferSelect;
 const targetKey = (r: { targetType: string; targetId: string }) => `${r.targetType}:${r.targetId}`;
 
 /**
- * Zgłoszone treści: mapa `typ:id` -> opis wystarczający do oceny i otwarcia. Jedno zapytanie na typ, nie na wiersz.
- * Treść, której już nie ma (usunięta recenzja, komentarz, zdjęcie, telefon), nie trafia do mapy.
+ * Reported content: a map `type:id` -> a description sufficient to judge and open it. One query per type, not per row.
+ * Content that no longer exists (deleted review, comment, photo, phone) is not in the map.
  */
 async function targetsOf(rows: ReportRow[]) {
   const ids = (type: ReportRow["targetType"]) => [...new Set(rows.filter((r) => r.targetType === type).map((r) => r.targetId))];
@@ -44,7 +44,7 @@ async function targetsOf(rows: ReportRow[]) {
   }).from(photo).innerJoin(camera, eq(photo.cameraId, camera.id)).innerJoin(user, eq(photo.uploaderId, user.id))
     .where(inList(photo.id, ids("photo")));
   for (const { storageUrl, ...p } of photos) {
-    if (p.status === "deleted") continue; // wiersz zostaje, ale pliku już nie ma
+    if (p.status === "deleted") continue; // the row stays, but the file is gone
     const isPublic = p.status === "verified";
     map.set(`photo:${p.id}`, {
       ...p, url: mediaUrl(storageUrl, isPublic),
@@ -52,7 +52,7 @@ async function targetsOf(rows: ReportRow[]) {
     });
   }
 
-  // telefon scalony po zgłoszeniu: pokazujemy ten, do którego trafił
+  // phone merged after the report: show the one it went to
   const phoneIds = ids("phone");
   const current = await currentPhoneIds(phoneIds);
   const phones = await phoneSummaries(current);
@@ -63,8 +63,8 @@ async function targetsOf(rows: ReportRow[]) {
   return map;
 }
 
-// ?status=open (domyślnie) | resolved | dismissed, ?page=, ?limit= (domyślnie 20, maks. 100).
-// Najpierw rzeczy z największą liczbą otwartych zgłoszeń, potem najdłużej czekające; zgłoszenia tej samej rzeczy obok siebie.
+// ?status=open (default) | resolved | dismissed, ?page=, ?limit= (default 20, max 100).
+// First the things with the most open reports, then those waiting longest; reports of the same thing next to each other.
 adminReportsRouter.get("/", async (c) => {
   const status = (c.req.query("status") ?? "open") as ReportStatus;
   if (!REPORT_STATUSES.includes(status)) {
@@ -102,7 +102,7 @@ adminReportsRouter.get("/", async (c) => {
   });
 });
 
-// Zamknięcie zgłoszenia: { status: "resolved" | "dismissed" }. Usunięcie samej treści to osobne żądanie.
+// Closing a report: { status: "resolved" | "dismissed" }. Deleting the content itself is a separate request.
 adminReportsRouter.patch("/:id", limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
   const body = await c.req.json<{ status?: unknown }>().catch(() => null);
@@ -111,7 +111,7 @@ adminReportsRouter.patch("/:id", limitUser("writes"), async (c) => {
     return fail(c, 400, "INVALID_STATUS", "status must be resolved or dismissed");
   }
 
-  // warunek na status w samym zapisie: z dwóch moderatorów naraz zamyka tylko pierwszy
+  // the status condition is in the write itself: of two moderators at once only the first closes it
   const closed = await db.update(report).set({ status, resolvedBy: c.get("user").id, resolvedAt: new Date() })
     .where(and(eq(report.id, id), eq(report.status, "open"))).returning({ id: report.id });
   if (closed.length === 0) {

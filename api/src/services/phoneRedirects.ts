@@ -4,13 +4,13 @@ import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { smartphoneRedirect } from "../db/schema.js";
 
-/** Aktualne id telefonu: gdy `id` zostało scalone z innym telefonem - id tamtego, inaczej bez zmian. */
+/** The phone's current id: when `id` was merged into another phone, that phone's id, otherwise unchanged. */
 export async function currentPhoneId(id: string): Promise<string> {
   return (await db.select({ to: smartphoneRedirect.smartphoneId }).from(smartphoneRedirect)
     .where(eq(smartphoneRedirect.oldId, id)))[0]?.to ?? id;
 }
 
-/** To samo dla listy; wynik ma tę samą długość i kolejność. */
+/** The same for a list; the result has the same length and order. */
 export async function currentPhoneIds(ids: string[]): Promise<string[]> {
   if (ids.length === 0) return [];
   const moved = new Map((await db.select({ from: smartphoneRedirect.oldId, to: smartphoneRedirect.smartphoneId })
@@ -19,8 +19,8 @@ export async function currentPhoneIds(ids: string[]): Promise<string[]> {
 }
 
 /**
- * Zapamiętuje scalenie `sourceId` -> `targetId` (przed usunięciem źródła).
- * Wcześniejsze przekierowania na źródło prowadzą odtąd od razu do celu.
+ * Remembers the merge `sourceId` -> `targetId` (before the source is deleted).
+ * Earlier redirects to the source lead straight to the target from then on.
  */
 export function redirectPhone(w: Writes, sourceId: string, targetId: string): void {
   w.add(

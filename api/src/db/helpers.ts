@@ -5,23 +5,23 @@ import { db } from "./index.js";
 
 export type Statement = BatchItem<"sqlite">;
 
-const MAX_PARAMS = 100; // D1: tyle parametrów w jednym zapytaniu
+const MAX_PARAMS = 100; // D1: this many parameters in one query
 
 const dialect = new SQLiteAsyncDialect();
 
-/** Własny SQL jako część batch() albo atomically. Zwykłe db.run(sql`…`) z parametrami kończy się tam błędem drizzle. */
+/** Custom SQL as part of batch() or atomically. A plain db.run(sql`…`) with parameters ends in a drizzle error there. */
 export function rawStatement(query: SQL): Statement {
-  const { session } = db as unknown as { session: SQLiteSession<"async", D1Result, never, never> }; // drizzle nie podaje go w typach
+  const { session } = db as unknown as { session: SQLiteSession<"async", D1Result, never, never> }; // drizzle leaves it out of its types
   const prepared = session.prepareOneTimeQuery(dialect.sqlToQuery(query), undefined, "run", false);
   return { _prepare: () => prepared } as unknown as Statement;
 }
 
-/** `kolumna IN (lista)` dla listy dowolnej długości: cała lista to jeden parametr (inArray ma limit 100). */
+/** `column IN (list)` for a list of any length: the whole list is one parameter (inArray is limited to 100). */
 export function inList(column: SQLWrapper, values: readonly string[]): SQL {
   return sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(values)}))`;
 }
 
-/** INSERT wielu wierszy podzielony tak, żeby żadne zapytanie nie przekroczyło limitu parametrów D1. */
+/** INSERT of many rows, split so that no query exceeds D1's parameter limit. */
 export function insertRows<T extends SQLiteTable>(table: T, rows: T["$inferInsert"][]): Statement[] {
   const columns = Math.max(1, ...rows.map((r) => Object.values(r).filter((v) => v !== undefined).length));
   const size = Math.max(1, Math.floor(MAX_PARAMS / columns));
@@ -31,14 +31,14 @@ export function insertRows<T extends SQLiteTable>(table: T, rows: T["$inferInser
 }
 
 /**
- * Czy zapis zmienił jakikolwiek wiersz. D1 dolicza do `changes` wiersze zmienione przez wyzwalacze i kaskady, więc sama
- * liczba nic nie znaczy - gdy jest potrzebna, użyj returning().
+ * Whether a write changed any row. D1 adds rows changed by triggers and cascades to `changes`, so the number
+ * itself means nothing; when you need it, use returning().
  */
 export async function changed(write: PromiseLike<D1Result>): Promise<boolean> {
   return (await write).meta.changes > 0;
 }
 
-/** Komunikat błędu razem z przyczyną (drizzle może opakować błąd bazy we własny). */
+/** The error message together with its cause (drizzle may wrap a database error in its own). */
 function errorText(err: unknown): string {
   const e = err as { message?: string; cause?: unknown } | null | undefined;
   return e ? `${e.message ?? ""} ${e.cause ? errorText(e.cause) : ""}` : "";

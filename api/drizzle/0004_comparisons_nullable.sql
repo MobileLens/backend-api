@@ -8,8 +8,8 @@ CREATE TABLE `review_smartphone` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_review_smartphone_phone` ON `review_smartphone` (`smartphone_id`);--> statement-breakpoint
--- camera.af_zones i camera.ois mogą być NULL (= nieznane). Bez przebudowy tabeli camera:
--- DROP TABLE camera w transakcji migracji łamałby klucze obce (zdjęcia, filmy, tryby wideo).
+-- camera.af_zones and camera.ois may be NULL (= unknown). Without rebuilding the camera table:
+-- DROP TABLE camera in the migration's transaction would break foreign keys (photos, videos, video modes).
 ALTER TABLE `camera` ADD COLUMN `af_zones_nullable` integer;--> statement-breakpoint
 UPDATE `camera` SET `af_zones_nullable` = `af_zones`;--> statement-breakpoint
 ALTER TABLE `camera` DROP COLUMN `af_zones`;--> statement-breakpoint

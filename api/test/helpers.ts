@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { backgroundDone, env as workerEnv } from "./cloudflare-workers.js";
 import { startResources } from "./miniflare.js";
 
-// Testy wysyłają żądania do prawdziwej aplikacji (z lokalnym D1, R2 i Images), więc sprawdzają zachowanie API, a nie
-// jego budowę. Każdy plik testów działa w osobnym procesie i ma własną bazę. Kod działa tu w Node; zbudowany Worker
-// w prawdziwym środowisku sprawdza worker.test.ts.
+// Tests send requests to the real app (with local D1, R2 and Images), so they check what the API does rather than
+// how it is built. Each test file runs in its own process with its own database. The code runs in Node here;
+// worker.test.ts checks the built Worker in the real runtime.
 //
-//   const api = await startApi();              // w pliku testów, na górze; opcjonalnie zmienne środowiskowe
+//   const api = await startApi();              // at the top of the test file; optionally environment variables
 //   after(() => api.close());
 //   const u = await api.createUser();          // { id, email, name, token, password }
 //   const r = await api.request("GET", "/api/brands", { token: u.token });
@@ -14,12 +14,12 @@ import { startResources } from "./miniflare.js";
 export type Role = "user" | "reviewer" | "moderator" | "admin";
 type RequestOpts = {
   token?: string;
-  body?: unknown;                    // obiekt -> JSON; FormData, string i Buffer bez zmian
+  body?: unknown;                    // object -> JSON; FormData, string and Buffer unchanged
   headers?: Record<string, string>;
-  ip?: string;                       // CF-Connecting-IP; bez niego limity na adres nie działają
+  ip?: string;                       // CF-Connecting-IP; without it the per-address limits don't work
 };
 
-/** Limity na minutę liczone dokładnie i w pamięci: te z Cloudflare są przybliżone. Nową minutę zaczyna resetLimits(). */
+/** Per-minute limits counted exactly and in memory: Cloudflare's are approximate. resetLimits() starts a new minute. */
 function fakeRateLimits() {
   const counts = new Map<string, number>();
   const limiter = (name: string, max: number) => ({
@@ -44,7 +44,7 @@ export async function startApi(env: Record<string, string> = {}) {
     ...env,
   });
 
-  // logi serwera tylko na życzenie: TEST_LOG=1 npm test
+  // server logs only on request: TEST_LOG=1 npm test
   const logs: string[] = [];
   for (const level of ["log", "warn", "error"] as const) {
     const original = console[level].bind(console);
@@ -89,14 +89,14 @@ export async function startApi(env: Record<string, string> = {}) {
     }
     const res = await app.request(path, { method, headers, body });
     const text = await res.text();
-    if (path.startsWith("/api/auth/")) await backgroundDone(); // maile wychodzą po odpowiedzi
+    if (path.startsWith("/api/auth/")) await backgroundDone(); // e-mails go out after the response
     let json: any = null;
-    try { json = JSON.parse(text); } catch { /* nie-JSON: patrz text */ }
+    try { json = JSON.parse(text); } catch { /* not JSON: see text */ }
     return { status: res.status, headers: res.headers, text, body: json };
   }
 
   let n = 0;
-  /** Konto założone przez API; rola ustawiana wprost w bazie. */
+  /** An account created through the API; the role is set directly in the database. */
   async function createUser(opts: { role?: Role; name?: string; email?: string; password?: string } = {}) {
     n++;
     const email = opts.email ?? `user${n}@example.com`;
@@ -109,7 +109,7 @@ export async function startApi(env: Record<string, string> = {}) {
     return { id, email, name, password, token: r.body.token as string };
   }
 
-  /** Telefon wstawiony wprost do bazy (z marką, jeśli jej nie ma). */
+  /** A phone inserted directly into the database (with its brand, if missing). */
   async function createPhone(addedBy: string, opts: { modelName?: string; brandName?: string; verified?: boolean } = {}) {
     const { modelName = `Phone ${randomUUID().slice(0, 8)}`, brandName = "Samsung", verified = true } = opts;
     const key = brandKey(brandName);
@@ -125,7 +125,7 @@ export async function startApi(env: Record<string, string> = {}) {
     return { id, brandId, modelName };
   }
 
-  /** Aparat wstawiony wprost do bazy, domyślnie zatwierdzony. */
+  /** A camera inserted directly into the database, approved by default. */
   async function createCamera(smartphoneId: string, submitterId: string, over: Partial<typeof schema.camera.$inferInsert> = {}) {
     const id = randomUUID();
     await db.insert(schema.camera).values({
@@ -135,13 +135,13 @@ export async function startApi(env: Record<string, string> = {}) {
     return id;
   }
 
-  /** Mały prawdziwy JPEG. */
+  /** A small real JPEG. */
   async function jpeg(width = 64, height = 48): Promise<Buffer> {
     const { default: sharp } = await import("sharp");
     return sharp({ create: { width, height, channels: 3, background: { r: 200, g: 30, b: 60 } } }).jpeg().toBuffer();
   }
 
-  /** Formularz uploadu: pola przed plikiem. */
+  /** Upload form: fields before the file. */
   function form(file: Uint8Array, fields: Record<string, string | number> = {}, filename = "photo.jpg"): FormData {
     const f = new FormData();
     for (const [k, v] of Object.entries(fields)) f.append(k, String(v));
@@ -149,7 +149,7 @@ export async function startApi(env: Record<string, string> = {}) {
     return f;
   }
 
-  /** Obraz recenzji wysłany, ale jeszcze w żadnej nieużyty (jak po /review-media/upload); zwraca objectKey. */
+  /** A review image uploaded but not used in any review yet (as after /review-media/upload); returns the objectKey. */
   async function waitingImage(ext = "jpg", createdAt = new Date()): Promise<string> {
     const key = `${randomUUID()}.${ext}`;
     await bindings.MEDIA.put(`review-media/${key}`, "x");
@@ -157,14 +157,14 @@ export async function startApi(env: Record<string, string> = {}) {
     return key;
   }
 
-  /** Zeruje limity na minutę i liczniki okien (logowanie, rejestracja, wyświetlenia); dzienne zostają. */
+  /** Resets per-minute limits and window counters (sign-in, sign-up, views); daily ones stay. */
   async function resetLimits(): Promise<void> {
     resetMinute();
     resetLimitLog();
     await db.delete(schema.counter);
   }
 
-  /** Klucze wszystkich plików w R2, np. "review-media/x.jpg" albo "trash/photos/a/b.jpg". */
+  /** Keys of all files in R2, e.g. "review-media/x.jpg" or "trash/photos/a/b.jpg". */
   async function storedFiles(): Promise<string[]> {
     const keys: string[] = [];
     for (let cursor: string | undefined; ;) {

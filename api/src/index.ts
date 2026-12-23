@@ -6,12 +6,12 @@ import { flushViews } from "./services/phoneViews.js";
 
 export { DatabaseBackup } from "./backup.js";
 
-/** Błąd jednego zadania nie zatrzymuje pozostałych. */
+/** An error in one job does not stop the others. */
 async function attempt(name: string, job: () => Promise<unknown>): Promise<void> {
   try { await job(); } catch (err) { console.error(`[cron] ${name} failed:`, err); }
 }
 
-// Jak w cloudflare.config.ts (pilnuje worker.test.ts). Bez export: workerd przyjmuje tu tylko klasy i handlery.
+// Same as in cloudflare.config.ts (worker.test.ts checks). Not exported: workerd accepts only classes and handlers here.
 const DAILY_CRON = "17 3 * * *";
 
 export default {
@@ -19,11 +19,11 @@ export default {
 
   async scheduled(event) {
     if (event.cron === DAILY_CRON) { await attempt("maintenance", () => runDailyMaintenance()); return; }
-    // co 5 minut
+    // every 5 minutes
     await attempt("views", flushViews);
     await attempt("variants", () => retryVariants());
-    // Automatyczna agregacja zgłoszeń (konsensus) jest domyślnie WYŁĄCZONA: zgodnie z procesem z pracy
-    // (BPMN 2.4) każde zgłoszenie rozpatruje moderator. Włącz ją świadomie przez AUTO_AGGREGATION=true.
+    // Automatic aggregation of submissions (consensus) is OFF by default: following the process from the thesis
+    // (BPMN 2.4), a moderator reviews every submission. Turn it on deliberately with AUTO_AGGREGATION=true.
     if (process.env["AUTO_AGGREGATION"] === "true") await attempt("aggregation", runAggregationPipeline);
   },
 } satisfies ExportedHandler<Cloudflare.Env>;

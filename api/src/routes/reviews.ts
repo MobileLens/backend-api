@@ -37,17 +37,17 @@ const REASON_MAX = 500;
 type ReviewRow = typeof review.$inferSelect;
 type Viewer = { id: string; role?: string } | null;
 
-/** Tekst recenzji bez znaczników Markdown, skrócony do ok. 200 znaków (podgląd na liście). */
+/** Review text without Markdown marks, shortened to about 200 characters (preview in a list). */
 export function markdownExcerpt(md: string, max = 200): string {
   const text = md
-    .slice(0, max * 10)                            // dalszy tekst i tak się nie zmieści
-    .replace(/```[\s\S]*?```/g, " ")              // bloki kodu
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")        // obrazy
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")      // linki -> sam tekst
+    .slice(0, max * 10)                            // the rest won't fit anyway
+    .replace(/```[\s\S]*?```/g, " ")              // code blocks
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")        // images
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")      // links -> just the text
     .replace(/<[^>]+>/g, " ")                      // HTML
-    .replace(/`([^`]*)`/g, "$1")                   // kod w linii
-    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "") // nagłówki, cytaty, listy
-    .replace(/(\*\*|__|\*|_|~~)/g, "")              // pogrubienia, kursywa, przekreślenia
+    .replace(/`([^`]*)`/g, "$1")                   // inline code
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "") // headings, quotes, lists
+    .replace(/(\*\*|__|\*|_|~~)/g, "")              // bold, italics, strikethrough
     .replace(/\s+/g, " ")
     .trim();
   if (text.length <= max) return text;
@@ -56,14 +56,14 @@ export function markdownExcerpt(md: string, max = 200): string {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
-/** withBlocked: liczba komentarzy obejmuje też autorów zablokowanych przez oglądającego (kolejki moderacji, własne recenzje). */
+/** withBlocked: the comment count also includes authors blocked by the viewer (moderation queues, one's own reviews). */
 type DecorateOpts = { summary?: boolean; withBlocked?: boolean };
 
 /**
- * Dokłada autora, telefon (nazwa, marka, zdjęcie), liczniki lajków/komentarzy, flagę likedByMe
- * i media (z właściwymi linkami i miniaturami). Tryb `summary`: zamiast pełnej treści i mediów
- * zwraca excerpt, coverUrl i mediaCount (lista recenzji nie potrzebuje całego tekstu).
- * Powód decyzji moderatora (statusReason) dostają tylko autor i moderatorzy.
+ * Adds the author, phone (name, brand, picture), like/comment counts, the likedByMe flag
+ * and media (with the right links and thumbnails). `summary` mode: instead of the full text and media
+ * it returns excerpt, coverUrl and mediaCount (a list of reviews doesn't need the whole text).
+ * Only the author and moderators get the reason for a moderator's decision (statusReason).
  */
 async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = {}) {
   if (rows.length === 0) return [];
@@ -114,7 +114,7 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
       commentCount: comments.get(r.id) ?? 0,
       likedByMe:    liked.has(r.id),
       phone:        phones.get(r.smartphoneId) ?? null,
-      // recenzja porównawcza: wszystkie telefony, główny pierwszy (dla zwykłej recenzji jeden)
+      // comparison review: all phones, the main one first (one phone for an ordinary review)
       smartphoneIds,
       phones:       smartphoneIds.map((pid) => phones.get(pid)).filter((x) => x !== undefined),
       isComparison: smartphoneIds.length > 1,
@@ -134,10 +134,10 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
 type Ctx = Context<{ Variables: HonoVariables }>;
 
 /**
- * Wspólna obsługa list recenzji:
- *   summary=1        - bez pełnej treści i mediów (excerpt, coverUrl, mediaCount)
- *   page / limit     - stronicowanie (limit domyślnie 20, maks. 50); gdy podany którykolwiek,
- *                      odpowiedź ma postać { data, page, limit, total }, inaczej zwykła tablica
+ * Shared handling of review lists:
+ *   summary=1        - without the full text and media (excerpt, coverUrl, mediaCount)
+ *   page / limit     - pagination (limit 20 by default, max 50); when either is given,
+ *                      the answer has the form { data, page, limit, total }, otherwise a plain array
  */
 async function reviewList(c: Ctx, where: SQL, order: SQL[], viewer: Viewer, opts: { withBlocked?: boolean } = {}) {
   const summary = c.req.query("summary") === "1" || c.req.query("summary") === "true";
@@ -153,8 +153,8 @@ async function reviewList(c: Ctx, where: SQL, order: SQL[], viewer: Viewer, opts
   return c.json({ data, page, limit, total });
 }
 
-// Dane zależne od oglądającego (likedByMe, prywatne recenzje, zablokowani autorzy): tylko prywatny cache z potwierdzeniem.
-// ETag pozwala odpowiedzieć 304, gdy nic się nie zmieniło (liczony z treści, więc obejmuje też lajki).
+// Data that depends on the viewer (likedByMe, private reviews, blocked authors): private cache only, revalidated.
+// The ETag allows a 304 when nothing has changed (it is computed from the body, so it covers likes too).
 reviewsRouter.use("*", async (c, next) => {
   await next();
   if (c.req.method === "GET") {
@@ -167,19 +167,19 @@ reviewsRouter.get("*", etag({ weak: true }));
 function canSeeUnpublished(u: Viewer, row: ReviewRow): boolean {
   if (!u) return false;
   if (u.id === row.authorId || hasRole(u.role, "admin")) return true;
-  // moderatorzy widzą recenzje czekające na weryfikację; ukryte tylko administrator i autor
+  // moderators see reviews waiting for verification; hidden ones only the administrator and the author
   return hasRole(u.role, "moderator") && row.status === "pending";
 }
 
-// Dashboard moderatora: recenzje czekające na weryfikację.
+// Moderator's dashboard: reviews waiting for verification.
 reviewsRouter.get("/pending", requireRole("moderator"), async (c) =>
   reviewList(c, eq(review.status, "pending"), [asc(review.updatedAt), asc(review.id)], c.get("user"), { withBlocked: true }));
 
-// Panel administratora: ukryte recenzje ("Hidden reviews").
+// Administrator's panel: hidden reviews ("Hidden reviews").
 reviewsRouter.get("/hidden", requireRole("admin"), async (c) =>
   reviewList(c, eq(review.status, "hidden"), [desc(review.updatedAt), desc(review.id)], c.get("user"), { withBlocked: true }));
 
-// Własne recenzje autora (wszystkie statusy), np. do ekranu edycji.
+// The author's own reviews (all statuses), e.g. for the edit screen.
 reviewsRouter.get("/mine", requireAuth, async (c) => {
   const u = c.get("user");
   return reviewList(c, eq(review.authorId, u.id), [desc(review.updatedAt), desc(review.id)], u, { withBlocked: true });
@@ -189,10 +189,10 @@ reviewsRouter.get("/", async (c) => {
   const smartphoneId = c.req.query("smartphone_id");
   if (!smartphoneId) return fail(c, 400, "SMARTPHONE_ID_REQUIRED", "smartphone_id is required");
 
-  // Także recenzje porównawcze, w których ten telefon jest jednym z porównywanych.
-  // ?comparison=only - tylko porównawcze, ?comparison=exclude - bez porównawczych.
+  // Also comparison reviews in which this phone is one of those compared.
+  // ?comparison=only - only comparisons, ?comparison=exclude - without comparisons.
   const cmp = c.req.query("comparison");
-  // Telefon scalony z innym: recenzje są już przy telefonie docelowym.
+  // Phone merged into another: its reviews are already at the target phone.
   const conds: SQL[] = [reviewMentionsPhone(await currentPhoneId(smartphoneId)), eq(review.status, "published")];
   const multi = sql`(SELECT count(*) FROM review_smartphone rs WHERE rs.review_id = ${review.id}) > 1`;
   if (cmp === "only") conds.push(multi);
@@ -203,7 +203,7 @@ reviewsRouter.get("/", async (c) => {
     [desc(review.updatedAt), desc(review.id)], viewer);
 });
 
-// Komentarz usuwa autor komentarza albo moderator.
+// A comment can be deleted by its author or a moderator.
 reviewsRouter.delete("/comments/:commentId", requireAuth, limitUser("writes"), async (c) => {
   const u = c.get("user");
   const commentId = c.req.param("commentId") as string;
@@ -225,7 +225,7 @@ reviewsRouter.get("/:id", async (c) => {
   }
 
   const item = (await decorate([row], viewer))[0]!;
-  // ?include=comments&comment_limit=20 - pierwsza strona komentarzy w tej samej odpowiedzi
+  // ?include=comments&comment_limit=20 - the first page of comments in the same answer
   if (c.req.query("include") === "comments" && row.status === "published") {
     const lim = parseInt(c.req.query("comment_limit") ?? "20", 10);
     const limit = Number.isFinite(lim) ? Math.min(100, Math.max(1, lim)) : 20;
@@ -234,7 +234,7 @@ reviewsRouter.get("/:id", async (c) => {
   return c.json(item);
 });
 
-// ── Komentarze ───────────────────────────────────────────────────────────────
+// ── Comments ─────────────────────────────────────────────────────────────────
 
 reviewsRouter.get("/:id/comments", async (c) => {
   const id = c.req.param("id") as string;
@@ -247,7 +247,7 @@ reviewsRouter.get("/:id/comments", async (c) => {
   return c.json(await commentPage(id, page, limit, viewer?.id ?? null));
 });
 
-/** Strona komentarzy recenzji (od najstarszych) z łączną liczbą, bez autorów zablokowanych przez oglądającego. */
+/** A page of a review's comments (oldest first) with the total count, without authors blocked by the viewer. */
 async function commentPage(reviewId: string, page: number, limit: number, viewerId: string | null) {
   const where = and(eq(reviewComment.reviewId, reviewId), notBlockedBy(viewerId, reviewComment.authorId));
   const rows = await db
@@ -272,7 +272,7 @@ reviewsRouter.post("/:id/comments", requireAuth, limitUser("comments"), limitDai
   const body = await c.req.json<{ content?: unknown }>().catch(() => null);
   const content = typeof body?.content === "string" ? body.content.trim() : "";
 
-  // Odczyt i zapis razem, dopiero po odebraniu treści: w tym czasie recenzja mogła zniknąć, a komentujący usunąć konto.
+  // Read and write together, only after receiving the body: meanwhile the review may have gone, or the commenter deleted their account.
   const comment = { id: randomUUID(), reviewId: id, authorId: u.id, content, createdAt: new Date() };
   const row = await atomically(["reviews", "accounts"], async (w) => {
     const found = (await db.select({ status: review.status, authorId: review.authorId, authorDeleted: user.isDeletedUser })
@@ -290,14 +290,14 @@ reviewsRouter.post("/:id/comments", requireAuth, limitUser("comments"), limitDai
   });
   if (row instanceof Response) return row;
   if (row.authorId !== u.id && !row.authorDeleted && !(await hasBlocked(row.authorId, u.id))) {
-    // authorId pozwala usunąć nazwę z powiadomień, gdy komentujący usunie konto (services/userDeletion.ts)
+    // authorId lets us remove the name from notifications when the commenter deletes their account (services/userDeletion.ts)
     await notifyGrouped(row.authorId, "review_comment",
       { reviewId: id, commentId: comment.id, authorId: u.id, authorName: u.name }, ["reviewId"]);
   }
   return c.json({ ...comment, authorName: u.name }, 201);
 });
 
-// ── Polubienia ───────────────────────────────────────────────────────────────
+// ── Likes ────────────────────────────────────────────────────────────────────
 
 async function likeCount(reviewId: string): Promise<number> {
   const r = await db.select({ n: sql<number>`count(*)` }).from(reviewLike).where(eq(reviewLike.reviewId, reviewId));
@@ -322,26 +322,26 @@ reviewsRouter.delete("/:id/like", requireAuth, limitUser("writes"), async (c) =>
   return c.json({ liked: false, likeCount: await likeCount(id) });
 });
 
-// ── Tworzenie / edycja / usuwanie ────────────────────────────────────────────
+// ── Creating / editing / deleting ────────────────────────────────────────────
 
 const MAX_REVIEW_MEDIA = 30;
 const OBJECT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
-// Film wysłany, zanim przestaliśmy je przyjmować, i nigdy niepodpięty - nie może wejść do recenzji jako zdjęcie.
+// A video sent before we stopped accepting them and never attached; it can't enter a review as a photo.
 const VIDEO_KEY_RE = /\.(mp4|mov|webm)$/i;
-// Miniatura należy do swojego oryginału i nie może być osobnym medium.
+// A thumbnail belongs to its original and can't be a separate medium.
 const VARIANT_KEY_RE = new RegExp(`\\.(${VARIANTS.join("|")})\\.webp$`, "i");
-/** Ten sam plik w obu zapisach adresu (dawne wiersze mają minio://). */
+/** The same file in both address notations (old rows have minio://). */
 const bothUrls = (url: string) => [url, url.replace(/^storage:/, "minio:")];
 
 type MediaPlanItem = { id: string; type: "photo"; storageUrl: string; displayOrder: number; isNew: boolean };
 type MediaPlan = { ok: true; items: MediaPlanItem[] } | { ok: false; status: 400 | 409; code: string; message: string };
 
 /**
- * Docelowa lista mediów recenzji z `mediaItems`. Każdy element to:
- *  - istniejące medium tej recenzji: { id } albo { objectKey } pliku już podpiętego,
- *  - nowy plik z /api/upload/review-media/upload: { objectKey, type? } - zawsze zdjęcie.
- * `displayOrder` jest opcjonalne (domyślnie kolejność w tablicy); wynik jest numerowany od 0.
- * Czy nowy plik istnieje i jest wolny, sprawdza dopiero mediaProblem, razem z zapisem.
+ * The review's target media list from `mediaItems`. Each item is:
+ *  - an existing medium of this review: { id } or { objectKey } of a file already attached,
+ *  - a new file from /api/upload/review-media/upload: { objectKey, type? } - always a photo.
+ * `displayOrder` is optional (array order by default); the result is numbered from 0.
+ * Whether a new file exists and is free is checked only by mediaProblem, together with the write.
  */
 async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPlan> {
   const bad = (message: string): MediaPlan => ({ ok: false, status: 400, code: "INVALID_MEDIA", message });
@@ -391,8 +391,8 @@ async function planMedia(raw: unknown, reviewId: string | null): Promise<MediaPl
 }
 
 /**
- * Sprawdzenie w atomically: nowy plik musi czekać w review_upload (wysłany i w żadnej recenzji), a dotychczasowe medium
- * mógł przed chwilą usunąć równoległy zapis autora, razem z plikiem.
+ * A check inside atomically: a new file must be waiting in review_upload (uploaded and in no review), and an existing
+ * medium may just have been deleted, with its file, by a parallel write of the author.
  */
 async function mediaProblem(items: MediaPlanItem[]): Promise<{ code: string; message: string } | null> {
   const added = items.filter((m) => m.isNew).map((m) => m.storageUrl), kept = items.filter((m) => !m.isNew).map((m) => m.id);
@@ -409,20 +409,20 @@ async function mediaProblem(items: MediaPlanItem[]): Promise<{ code: string; mes
   return missing ? { code: "UPLOAD_NOT_FOUND", message: `Uploaded object not found: ${missing.slice(missing.lastIndexOf("/") + 1)}` } : null;
 }
 
-/** Zapisuje media recenzji; nowe pliki przestają czekać w review_upload. */
+/** Saves the review's media; new files stop waiting in review_upload. */
 function saveMedia(w: Writes, reviewId: string, items: MediaPlanItem[]): void {
   w.add(...insertRows(reviewMedia, items.map(({ isNew: _new, ...m }) => ({ reviewId, ...m }))));
   const added = items.filter((m) => m.isNew).map((m) => m.storageUrl);
   if (added.length) w.add(db.delete(reviewUpload).where(inArray(reviewUpload.storageUrl, added)));
 }
 
-/** Telefony recenzji tuż przed zapisem (w atomically): scalone w międzyczasie zamienione na docelowe. null = któryś zniknął. */
+/** The review's phones just before the write (inside atomically): ones merged meanwhile become their targets. null = one is gone. */
 async function currentPhones(ids: string[]): Promise<string[] | null> {
   const now = [...new Set(await currentPhoneIds(ids))];
   return (await missingPhones(now)).length ? null : now;
 }
 
-/** Wszystko, co moderator zatwierdza: po zmianie którejkolwiek z tych rzeczy musi obejrzeć recenzję ponownie. */
+/** Everything a moderator approves: after a change to any of these they have to look at the review again. */
 async function reviewContent(id: string): Promise<string> {
   const row = (await db.select({ title: review.title, text: review.contentMarkdown, at: review.updatedAt })
     .from(review).where(eq(review.id, id)))[0];
@@ -431,7 +431,7 @@ async function reviewContent(id: string): Promise<string> {
   return JSON.stringify([row, media]);
 }
 
-/** Za długi tytuł albo treść (SQLite nie pilnuje długości ze schematu); null = w porządku. */
+/** Title or text too long (SQLite doesn't enforce lengths from the schema); null = fine. */
 function lengthError(c: Ctx, title: string | undefined, contentMarkdown: string | undefined) {
   if (title !== undefined && title.length > TITLE_MAX) {
     return fail(c, 400, "INVALID_FIELD", `title can have at most ${TITLE_MAX} characters`, { field: "title" });
@@ -449,16 +449,16 @@ async function phonesError(c: Ctx, ids: string[] | null) {
       { field: "smartphoneIds" });
   }
   let missing = await missingPhones(ids);
-  if (missing.length) missing = await missingPhones(await currentPhoneIds(ids)); // scalone już po odczytaniu id z żądania
+  if (missing.length) missing = await missingPhones(await currentPhoneIds(ids)); // merged already after the id was read from the request
   if (missing.length) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found", { missing });
   return null;
 }
 
 /**
- * Każdy zalogowany użytkownik może napisać recenzję:
- *  - zwykły użytkownik: recenzja trafia do weryfikacji (status "pending"),
- *  - reviewer / moderator / admin: recenzja jest od razu opublikowana ("published").
- * Recenzja porównawcza: `smartphoneIds` (2-5 telefonów, pierwszy = główny).
+ * Any signed-in user can write a review:
+ *  - ordinary user: the review goes to verification (status "pending"),
+ *  - reviewer / moderator / admin: the review is published at once ("published").
+ * Comparison review: `smartphoneIds` (2-5 phones, the first = the main one).
  */
 reviewsRouter.post("/", requireAuth, limitDaily("review"), async (c) => {
   const u = c.get("user");
@@ -521,18 +521,18 @@ reviewsRouter.post("/", requireAuth, limitDaily("review"), async (c) => {
 });
 
 /**
- * Edycja recenzji.
- *  - treść i tytuł: tylko autor,
- *  - administrator: dowolna zmiana statusu (ukrycie "hidden", przywrócenie, publikacja),
- *  - moderator (nie autor): zatwierdza recenzję czekającą na weryfikację ("pending" -> "published")
- *    albo zwraca ją autorowi ("pending" -> "draft"); nie może ukrywać ani usuwać recenzji,
- *  - autor (reviewer+): może przełączać draft / pending / published, ale nie może
- *    sam odkryć recenzji ukrytej przez administratora,
- *  - autor (zwykły użytkownik): draft / pending; edycja treści opublikowanej
- *    recenzji cofa ją do weryfikacji,
- *  - autor ukrytej recenzji może ją zgłosić ponownie ("pending") - odwołanie.
- * Autor dostaje powiadomienie, gdy status zmienia ktoś inny. Ten ktoś może podać powód (`reason`): trafia do
- * powiadomienia i zostaje przy recenzji do następnej decyzji albo publikacji. `reason` od autora jest pomijany.
+ * Editing a review.
+ *  - text and title: the author only,
+ *  - administrator: any status change (hiding "hidden", restoring, publishing),
+ *  - moderator (not the author): approves a review waiting for verification ("pending" -> "published")
+ *    or returns it to the author ("pending" -> "draft"); can't hide or delete reviews,
+ *  - author (reviewer+): can switch between draft / pending / published, but can't
+ *    unhide a review hidden by the administrator,
+ *  - author (ordinary user): draft / pending; editing the text of a published
+ *    review sends it back to verification,
+ *  - the author of a hidden review can submit it again ("pending"), as an appeal.
+ * The author gets a notification when someone else changes the status. That person can give a reason (`reason`): it goes into
+ * the notification and stays with the review until the next decision or publication. A `reason` from the author is ignored.
  */
 reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   const u = c.get("user");
@@ -588,7 +588,7 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
 
   if (!isOwner && body.status === undefined) return fail(c, 400, "NOTHING_TO_UPDATE", "Provide a status");
 
-  // Telefony: pełna nowa lista (pierwszy = główny). Media: pełna nowa lista (dodanie, usunięcie, kolejność).
+  // Phones: the full new list (the first = the main one). Media: the full new list (adding, removing, order).
   let phoneIds: string[] | null = null;
   if (phonesGiven) {
     phoneIds = await parseReviewPhones(body.smartphoneId, body.smartphoneIds);
@@ -624,7 +624,7 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
       updates.status = "pending";
     }
   } else if (body.status !== undefined) {
-    // moderator, który nie jest autorem
+    // a moderator who is not the author
     const decision = body.status === "published" || body.status === "draft";
     if (decision && (current.status === "published" || current.status === "draft")) {
       return fail(c, 409, "ALREADY_REVIEWED", "This review has already been reviewed", { status: current.status });
@@ -640,16 +640,16 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   else if (statusChanged && !isOwner) updates.statusReason = reason;
 
   const reloadFirst = () => fail(c, 409, "ALREADY_REVIEWED", "This review has just changed. Reload it and try again.");
-  // wynik: odmowa albo pliki usunięte z recenzji
+  // result: a refusal, or the files removed from the review
   const removedFiles = await atomically(["catalogue", "reviews"], async (w): Promise<Response | string[]> => {
-    // Autor mógł zmienić recenzję w trakcie zatwierdzania: nie publikujemy treści, której moderator nie widział.
+    // The author may have changed the review while it was being approved: we don't publish text the moderator hasn't seen.
     if (!isOwner && statusChanged && finalStatus === "published" && await reviewContent(id) !== contentAtStart) return reloadFirst();
     const problem = plan && await mediaProblem(plan);
     if (problem) return fail(c, 409, problem.code, problem.message, { field: "mediaItems" });
     const ids = phoneIds && await currentPhones(phoneIds);
     if (phonesGiven && !ids) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
-    // Status mógł się zmienić w trakcie żądania. Bez tego warunku edycja recenzji zatwierdzonej przed chwilą
-    // zostawiłaby opublikowaną treść, której moderator nie widział.
+    // The status may have changed during the request. Without this condition, editing a review approved a moment ago
+    // would leave published text that the moderator hasn't seen.
     const now = (await db.select({ status: review.status }).from(review).where(eq(review.id, id)))[0];
     if (now?.status !== current.status) return reloadFirst();
 
@@ -663,18 +663,18 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
     return before.map((m) => m.url).filter((url) => !keep.has(url));
   });
   if (removedFiles instanceof Response) return removedFiles;
-  await deleteFiles(removedFiles); // błąd sprzątania nie cofa zmiany
+  await deleteFiles(removedFiles); // a cleanup error doesn't undo the change
 
   if (statusChanged && !isOwner) {
     await notify(current.authorId, "review_status", { reviewId: id, status: finalStatus, ...(reason ? { reason } : {}) });
   }
   const fresh = (await db.select().from(review).where(eq(review.id, id)))[0];
-  if (!fresh) return fail(c, 404, "NOT_FOUND", "Not found"); // usunięta tuż po zapisie
+  if (!fresh) return fail(c, 404, "NOT_FOUND", "Not found"); // deleted right after the write
   const decorated = (await decorate([fresh], u))[0]!;
   return c.json({ ok: true, status: finalStatus, review: decorated });
 });
 
-// Usuwa autor albo administrator (moderator nie usuwa cudzych recenzji).
+// Deleted by the author or an administrator (a moderator doesn't delete other people's reviews).
 reviewsRouter.delete("/:id", requireAuth, limitUser("writes"), async (c) => {
   const u = c.get("user");
 
@@ -686,10 +686,10 @@ reviewsRouter.delete("/:id", requireAuth, limitUser("writes"), async (c) => {
 
   const files = await atomically(["reviews"], async (w) => {
     const media = await db.select({ url: reviewMedia.storageUrl }).from(reviewMedia).where(eq(reviewMedia.reviewId, id));
-    w.add(db.delete(review).where(eq(review.id, id))); // media, komentarze i lajki usuwają się kaskadowo
+    w.add(db.delete(review).where(eq(review.id, id))); // media, comments and likes are deleted by cascade
     return media.map((m) => m.url);
   });
-  await deleteFiles(files); // błąd sprzątania nie cofa usunięcia recenzji
+  await deleteFiles(files); // a cleanup error doesn't undo the deletion of the review
 
   return c.json({ ok: true });
 });

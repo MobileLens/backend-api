@@ -26,9 +26,9 @@ const ftyp = (brand: string) => {
   b.write("ftyp" + brand, 4, "ascii");
   return b;
 };
-/** Bajty zapisanego oryginału. */
+/** Bytes of the saved original. */
 const storedFile = async (bucket: string, key: string) => Buffer.from(await (await api.media.get(`${bucket}/${key}`))!.arrayBuffer());
-/** Prawdziwy obraz z danymi doklejonymi za nim, żeby plik miał dokładnie tyle bajtów. */
+/** A real image with data appended after it, so that the file has exactly this many bytes. */
 async function padded(bytes: number): Promise<Buffer> {
   const file = Buffer.alloc(bytes);
   (await api.jpeg()).copy(file);
@@ -45,7 +45,7 @@ async function setUsage(userId: string, count: number, bytes: number) {
 const local = (url: string) => url.replace("http://localhost:3000", "");
 const tmpFiles = async () => (await api.storedFiles()).filter((f) => f.startsWith("tmp/"));
 
-/** Treść multipart jako jeden bufor (do żądań z Content-Length i przez prawdziwy serwer). */
+/** A multipart body as one buffer (for requests with Content-Length and through a real server). */
 function multipart(file: Buffer, fields: Record<string, string | number> = {}) {
   const boundary = "----test" + randomUUID();
   const head = Object.entries(fields).map(([k, v]) => `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`).join("")
@@ -65,14 +65,44 @@ test("a JPEG and a HEIC review image get 201 with type photo", async () => {
   assert.equal(heic.status, 201);
   assert.equal(heic.body.type, "photo");
   assert.match(heic.body.objectKey, /\.heic$/);
-  // miniatura, której nie da się zrobić (to nie jest prawdziwy HEIC): pod jej adresem jest oryginał, na krótko w cache
+  // a thumbnail that can't be made (this isn't a real HEIC): its address serves the original, cached briefly
   const thumb = await api.request("GET", local(heic.body.thumbUrl));
   assert.deepEqual([thumb.status, thumb.headers.get("Content-Type"), thumb.headers.get("Cache-Control")], [200, "image/heic", "private, max-age=60"]);
-  assert.equal((await api.db.select().from(api.schema.variantJob)).length, 1); // i zadanie, żeby spróbować ponownie
+  assert.equal((await api.db.select().from(api.schema.variantJob)).length, 1); // and a job to try again
 
   const photo = await api.request("POST", PHOTO, { token: owner.token, body: api.form(await api.jpeg(), photoFields) });
   assert.equal(photo.status, 201);
   assert.equal(photo.body.status, "pending");
+});
+
+test("actual and 35mm EXIF focal lengths stay separate in private, pending and public photo listings", async () => {
+  const user = await api.createUser();
+  const mod = await api.createUser({ role: "moderator" });
+  const r = await api.request("POST", PHOTO, {
+    token: user.token, body: api.form(await api.jpeg(), { ...photoFields, exifFocalLength: 6.5, exifFocalLength35mm: "49/2" }),
+  });
+  assert.equal(r.status, 201);
+  const check = (rows: { id: string; exifFocalLength: number | null; exifFocalLength35mm: number | null }[]) => {
+    const row = rows.find((p) => p.id === r.body.id);
+    assert.ok(row);
+    assert.deepEqual([row.exifFocalLength, row.exifFocalLength35mm], [6.5, 24.5]);
+  };
+  check((await api.request("GET", "/api/upload/photos/mine", { token: user.token })).body.data);
+  check((await api.request("GET", "/api/admin/media/pending", { token: mod.token })).body.photos);
+  assert.equal((await api.request("PATCH", `/api/admin/media/photos/${r.body.id}`, { token: mod.token, body: { status: "verified" } })).status, 200);
+  check((await api.request("GET", `/api/smartphones/${phone.id}/photos`)).body.data);
+});
+
+test("missing or invalid 35mm EXIF focal lengths are unknown, never inferred from actual focal length", async () => {
+  const user = await api.createUser();
+  const file = await api.jpeg();
+  for (const value of [undefined, 0, -1, "1/0", "bad"]) {
+    const fields = { ...photoFields, exifFocalLength: 6.5, ...(value === undefined ? {} : { exifFocalLength35mm: value }) };
+    const r = await api.request("POST", PHOTO, { token: user.token, body: api.form(file, fields) });
+    assert.equal(r.status, 201);
+    const [row] = await api.db.select().from(api.schema.photo).where(eq(api.schema.photo.id, r.body.id));
+    assert.equal(row!.exifFocalLength35mm, null, String(value));
+  }
 });
 
 test("PNG, WebP, GIF and AVIF are accepted", async () => {
@@ -84,7 +114,7 @@ test("PNG, WebP, GIF and AVIF are accepted", async () => {
     const r = await api.request("POST", REVIEW, { token: owner.token, body: api.form(file) });
     assert.equal(r.status, 201, ext);
     assert.ok(r.body.objectKey.endsWith(`.${ext}`), ext);
-    assert.equal(r.body.thumbUrl !== null, ext !== "avif", ext); // AVIF: bez miniatur
+    assert.equal(r.body.thumbUrl !== null, ext !== "avif", ext); // AVIF: no thumbnails
   }
 });
 
@@ -117,7 +147,7 @@ test("uploads need an account, and a device image a moderator", async () => {
   assert.equal((await api.request("POST", DEVICE, { token: owner.token, body: api.form(file) })).status, 403);
   const mod = await api.createUser({ role: "moderator" });
   assert.equal((await api.request("POST", DEVICE, { token: mod.token, body: api.form(file) })).status, 201);
-  assert.equal(await uploadUsage(mod.id), undefined); // zdjęcia katalogowe nie zużywają limitu użytkownika
+  assert.equal(await uploadUsage(mod.id), undefined); // catalogue pictures don't use the user's limit
 });
 
 test("a file of exactly 60 MB passes, one byte more gets 413, with and without Content-Length", async () => {
@@ -191,17 +221,17 @@ test("2 GB a day: counted from Content-Length, or from the received bytes when i
 
   await setUsage(u.id, 5, 2 * 1024 * MB - m.body.length + 1);
   assert.equal((await send(true)).status, 429);
-  assert.equal((await send(false)).status, 429); // nieznany rozmiar rezerwuje największy dozwolony (61 MB)
+  assert.equal((await send(false)).status, 429); // an unknown size reserves the largest allowed (61 MB)
   await setUsage(u.id, 5, 2 * 1024 * MB - 150 * MB);
   const r = await Promise.all([1, 2, 3, 4].map(() => send(false)));
-  assert.deepEqual(r.map((x) => x.status).sort(), [201, 201, 429, 429]); // równoległe też nie przekroczą limitu
+  assert.deepEqual(r.map((x) => x.status).sort(), [201, 201, 429, 429]); // parallel ones don't exceed the limit either
   assert.equal((await uploadUsage(u.id))!.bytes, 2 * 1024 * MB - 150 * MB + 2 * m.body.length);
 
   await setUsage(u.id, 5, 2 * 1024 * MB);
   assert.equal((await send(true)).status, 429);
 
   await api.db.update(api.schema.user).set({ role: "moderator" }).where(eq(api.schema.user.id, u.id));
-  assert.equal((await send(true)).status, 201); // moderator ma dziesięć razy więcej
+  assert.equal((await send(true)).status, 201); // a moderator has ten times more
 });
 
 test("an upload cut off half way leaves nothing behind", async () => {
@@ -302,7 +332,7 @@ test("GPS and the serial number are removed from EXIF, camera data and the image
   assert.deepEqual(await sharp(stored).raw().toBuffer(), await sharp(jpg).raw().toBuffer());
 });
 
-/** Czy IFD0 bloku EXIF ma wskaźnik do danych GPS (0x8825). */
+/** Whether IFD0 of the EXIF block has a pointer to GPS data (0x8825). */
 function hasGps(exif: Buffer): boolean {
   const t = exif.toString("latin1", 0, 4) === "Exif" ? exif.subarray(6) : exif;
   const le = t.toString("latin1", 0, 2) === "II";
@@ -323,7 +353,7 @@ test("private links: valid, part of the file, HEAD, expired, tampered, other fil
   assert.equal(ok.headers.get("Content-Length"), String(size));
   assert.match(ok.headers.get("Cache-Control")!, /^private, max-age=\d+$/);
 
-  // tak aplikacje czytają EXIF
+  // this is how the apps read EXIF
   const part = await api.request("GET", link, { headers: { Range: "bytes=0-99" } });
   assert.equal(part.status, 206);
   assert.equal(part.headers.get("Content-Range"), `bytes 0-99/${size}`);
@@ -344,7 +374,7 @@ test("private links: valid, part of the file, HEAD, expired, tampered, other fil
   assert.deepEqual(await code(`${url.pathname.replace("review-media", "secrets")}?exp=${exp}&sig=${sig}`), denied);
   assert.deepEqual(await code(`${url.pathname.replace(up.body.objectKey, "other.jpg")}?exp=${exp}&sig=${sig}`), denied);
 
-  // ten sam, poprawnie podpisany link po upływie ważności
+  // the same, correctly signed link after it has expired
   const realNow = Date.now;
   try {
     Date.now = () => (exp + 1) * 1000;
@@ -401,7 +431,7 @@ test("failed thumbnails are tried again later and dropped after the last attempt
   assert.ok((await api.storedFiles()).includes(`review-media/${good.replace(".jpg", ".w480.webp")}`));
   assert.deepEqual((await jobs()).map((j) => [j.storageUrl.endsWith(bad), j.attempts]), [[true, 1]]);
   assert.equal(await retryVariants(), 0);
-  assert.equal((await jobs())[0]!.attempts, 1); // jeszcze nie pora
+  assert.equal((await jobs())[0]!.attempts, 1); // not time yet
   for (let i = 0; i < 3; i++) await retryVariants(Date.now() + 48 * 3600_000 * (i + 1));
   assert.deepEqual(await jobs(), []);
 });

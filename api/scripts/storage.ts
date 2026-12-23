@@ -2,14 +2,14 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-// Tworzy buckety R2 i ustawia w nich reguły kasowania starych plików. Można uruchomić ponownie: istniejące buckety
-// i pliki zostają. Uruchamianie: npm run storage staging (albo production); z "dry-run" na końcu tylko pokazuje żądania.
+// Creates the R2 buckets and sets the rules that delete old files in them. Safe to run again: existing buckets
+// and files stay. Usage: npm run storage staging (or production); with "dry-run" at the end it only shows the requests.
 //
-// To skrypt, a nie polecenia do wklejenia, bo npx w Windows gubi cudzysłowy w JSON (w PowerShell i w Git Bash).
+// This is a script rather than commands to paste, because npx on Windows loses the quotes in JSON (PowerShell and Git Bash).
 
 const DAY = 24 * 60 * 60;
 const after = (days: number) => ({ condition: { type: "Age", maxAge: days * DAY } });
-/** Domyślna reguła R2; ustawienie własnych reguł usuwa ją, więc podajemy ją jeszcze raz. */
+/** R2's default rule; setting our own rules removes it, so we pass it again. */
 const UNFINISHED = { id: "unfinished", enabled: true, conditions: { prefix: "" }, abortMultipartUploadsTransition: after(7) };
 
 const BUCKETS = {
@@ -26,24 +26,24 @@ const BUCKETS = {
 
 const [target, option] = process.argv.slice(2);
 if ((target !== "staging" && target !== "production") || (option && option !== "dry-run")) {
-  console.error("Użycie: npm run storage staging | production [dry-run]");
+  console.error("Usage: npm run storage staging | production [dry-run]");
   process.exit(1);
 }
 
 const CF = join(dirname(createRequire(import.meta.url).resolve("cf/package.json")), "bin/cf");
-/** Uruchamia cf bez powłoki, więc argumenty dochodzą bez zmian. */
+/** Runs cf without a shell, so the arguments arrive unchanged. */
 function cf(...args: string[]): { ok: boolean; output: string } {
   const run = spawnSync(process.execPath, [CF, "r2", "buckets", ...args, "--cf-r2-jurisdiction", "eu", ...(option ? ["--dry-run"] : [])], { encoding: "utf8" });
   return { ok: run.status === 0, output: `${run.stdout}${run.stderr}`.trim() };
 }
 function must(what: string, result: ReturnType<typeof cf>): void {
-  if (!result.ok) { console.error(`BŁĄD: ${what}\n${result.output}`); process.exit(1); }
+  if (!result.ok) { console.error(`ERROR: ${what}\n${result.output}`); process.exit(1); }
   console.log(option ? result.output : `OK: ${what}`);
 }
 
 for (const [base, rules] of Object.entries(BUCKETS)) {
   const name = target === "staging" ? `${base}-staging` : base;
-  if (!option && cf("get", name).ok) console.log(`OK: ${name} już istnieje`);
+  if (!option && cf("get", name).ok) console.log(`OK: ${name} already exists`);
   else must(`bucket ${name}`, cf("create", "--name", name));
-  must(`reguły ${name}`, cf("lifecycle", "replace", name, "--rules", JSON.stringify(rules), "--force"));
+  must(`rules ${name}`, cf("lifecycle", "replace", name, "--rules", JSON.stringify(rules), "--force"));
 }

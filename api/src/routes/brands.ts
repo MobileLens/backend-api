@@ -14,15 +14,15 @@ import type { HonoVariables } from "../types/honoTypes.js";
 
 const brandsRouter = new Hono<{ Variables: HonoVariables }>();
 
-// Marki zmieniają się rzadko: klient może je trzymać 5 minut, a potem odświeżyć w tle (ETag -> 304).
+// Brands change rarely: a client may keep them for 5 minutes and then refresh in the background (ETag -> 304).
 const BRANDS_CACHE = "public, max-age=300, stale-while-revalidate=3600";
 
-// Pola wymienione z nazwy: tabela ma też kolumny, których nie wolno pokazywać publicznie (added_by).
+// Fields listed by name: the table also has columns that must not be shown publicly (added_by).
 const PUBLIC_FIELDS = { id: brand.id, name: brand.name, logoUrl: brand.logoUrl };
 const present = (r: { id: string; name: string; logoUrl: string | null }, counts: BrandCounts) =>
   ({ id: r.id, name: r.name, logoUrl: publicUrl(r.logoUrl), ...counts });
 
-// Kolejność alfabetyczna bez rozróżniania wielkości liter ("realme" obok "Redmi", nie na końcu).
+// Alphabetical order ignoring letter case ("realme" next to "Redmi", not at the end).
 brandsRouter.get("/", etag({ weak: true }), async (c) => {
   const rows = await db.select(PUBLIC_FIELDS).from(brand).orderBy(asc(brand.sortKey), asc(brand.id));
   const countsOf = await brandCounts();
@@ -44,7 +44,7 @@ type BrandInput = { name?: string; logoUrl?: string | null };
 const tooLongName = (c: Parameters<typeof fail>[0]) =>
   fail(c, 400, "INVALID_FIELD", `name can be at most ${BRAND_NAME_MAX} characters`, { field: "name" });
 
-/** Treść POST i PATCH; pole pominięte albo puste (name) = undefined. Response = błąd walidacji. */
+/** Body of POST and PATCH; a field left out or empty (name) = undefined. Response = validation error. */
 async function readBrand(c: Parameters<typeof fail>[0]): Promise<BrandInput | Response> {
   const body = await c.req.json<{ name?: unknown; logoUrl?: unknown }>().catch(() => null);
   if (!body || typeof body !== "object") return fail(c, 400, "INVALID_BODY", "Request body must be valid JSON");

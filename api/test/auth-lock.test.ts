@@ -31,12 +31,12 @@ test("the 11th attempt after 10 wrong passwords is refused, from any address and
   assert.equal((await signIn(u.email, PASSWORD)).status, 429);
   assert.match((await signIn(u.email, PASSWORD, { headers: { "Accept-Language": "pl" } })).body.message, /^Zbyt wiele/);
 
-  // otwarte sesje i inne konta działają dalej
+  // open sessions and other accounts keep working
   assert.equal((await api.request("GET", "/api/favorites", { token: u.token })).status, 200);
   const other = await api.createUser();
   assert.equal((await signIn(other.email, PASSWORD)).status, 200);
 
-  // jeden wpis w logu, bez samego adresu e-mail
+  // one log entry, without the e-mail address itself
   const lines = api.logs.filter((l) => l.startsWith("[limits] sign-in"));
   assert.equal(lines.length, 1);
   assert.ok(!lines[0]!.includes(u.email));
@@ -61,7 +61,7 @@ test("case variants share one counter, and spaces don't get past it", async () =
   for (let i = 0; i < 10; i++) assert.equal((await signIn(variants[i % 3]!, WRONG)).status, 401);
   assert.equal((await signIn(u.email, PASSWORD)).status, 429);
   assert.equal((await signIn("mIxEd.cAsE@example.com", PASSWORD)).status, 429);
-  assert.equal((await signIn(` ${u.email} `, PASSWORD)).status, 400); // better-auth nie przyjmuje spacji
+  assert.equal((await signIn(` ${u.email} `, PASSWORD)).status, 400); // better-auth doesn't accept spaces
 });
 
 test("the sign-in limit also counts parallel requests", async () => {
@@ -87,7 +87,7 @@ test("a password reset works while locked and unlocks the account", async () => 
   assert.equal((await api.request("POST", "/api/auth/request-password-reset", { body: { email: u.email } })).status, 200);
   const token = resetLink(u.email);
   assert.ok(token);
-  // nieudany reset nie odblokowuje
+  // a failed reset doesn't unlock
   assert.equal((await api.request("POST", "/api/auth/reset-password", { body: { token: "made-up", newPassword: "Fresh1234!pass" } })).status, 400);
   assert.equal((await signIn(u.email, PASSWORD)).status, 429);
   assert.equal((await api.request("POST", "/api/auth/reset-password", { body: { token, newPassword: "Fresh1234!pass" } })).status, 200);
