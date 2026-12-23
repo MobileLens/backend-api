@@ -20,6 +20,7 @@ import { brandIdsNamed, dropBrandIfAbandoned, findBrandId, newBrand, takeNewBran
 import { giveBackDaily, usageDay } from "../services/dailyUsage.js";
 import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
 import { addView } from "../services/phoneViews.js";
+import { abandonedPicture } from "../services/pictures.js";
 import { clientIp } from "../lib/clientIp.js";
 import { take } from "../lib/counter.js";
 import { fail } from "../lib/errors.js";
@@ -489,7 +490,8 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
   const imageSource = readImageSource(c, body);
   if (imageSource instanceof Response) return imageSource;
 
-  const denied = await atomically(["catalogue"], async (w): Promise<Response | null> => {
+  // result: a refusal, or the files of the previous picture
+  const oldFiles = await atomically(["catalogue"], async (w): Promise<Response | string[]> => {
     const existing = (await db.select({ brandId: smartphone.brandId, imageUrl: smartphone.imageUrl }).from(smartphone)
       .where(eq(smartphone.id, id)))[0];
     if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
@@ -519,9 +521,10 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
     w.add(db.update(smartphone).set(updates).where(eq(smartphone.id, id)));
     if (buildModels) replaceBuildModels(w, id, buildModels, user.id);
     if (brandId && brandId !== existing.brandId) dropBrandIfAbandoned(w, existing.brandId);
-    return null;
+    return updates.imageUrl === undefined ? [] : abandonedPicture(existing.imageUrl, id, updates.imageUrl);
   });
-  if (denied) return denied;
+  if (oldFiles instanceof Response) return oldFiles;
+  await deleteFiles(oldFiles); // a cleanup error doesn't undo the change
 
   return c.json({ ok: true });
 });
@@ -532,7 +535,7 @@ smartphonesRouter.delete("/:id", requireRole("admin"), limitUser("writes"), asyn
   const id = c.req.param("id") as string;
   // All rows in one write: either everything goes or nothing does. The files only after it.
   const files = await atomically(["catalogue", "photos", "reviews"], async (w) => {
-    const phone = (await db.select({ brandId: smartphone.brandId }).from(smartphone).where(eq(smartphone.id, id)))[0];
+    const phone = (await db.select({ brandId: smartphone.brandId, imageUrl: smartphone.imageUrl }).from(smartphone).where(eq(smartphone.id, id)))[0];
     if (!phone) return null;
     const cameraIds = (await db.select({ id: camera.id }).from(camera).where(eq(camera.smartphoneId, id))).map((r) => r.id);
     const cameraFiles = (await deleteCameraRows(w, cameraIds)).files;
@@ -541,7 +544,7 @@ smartphonesRouter.delete("/:id", requireRole("admin"), limitUser("writes"), asyn
     const reviewFiles = await detachPhoneFromReviews(w, id);
     w.add(db.delete(smartphone).where(eq(smartphone.id, id)));
     dropBrandIfAbandoned(w, phone.brandId);
-    return [...cameraFiles, ...reviewFiles];
+    return [...cameraFiles, ...reviewFiles, ...await abandonedPicture(phone.imageUrl, id)];
   });
   if (!files) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
   await deleteFiles(files);

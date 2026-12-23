@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { etag } from "hono/etag";
+import { atomically } from "../db/atomically.js";
 import { isUniqueError } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { brand } from "../db/schema.js";
@@ -10,6 +11,8 @@ import { fail } from "../lib/errors.js";
 import { brandKey, cleanName, RAW_NAME_MAX, naturalKey } from "../lib/names.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { addBrand, brandCounts, BRAND_NAME_MAX, deleteEmptyBrand, type BrandCounts } from "../services/brands.js";
+import { deleteFiles } from "../services/cameraDeletion.js";
+import { abandonedPicture } from "../services/pictures.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
 const brandsRouter = new Hono<{ Variables: HonoVariables }>();
@@ -92,8 +95,15 @@ brandsRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), async 
   }
 
   try {
-    const updated = await db.update(brand).set(updates).where(eq(brand.id, id)).returning({ id: brand.id });
-    if (updated.length === 0) return fail(c, 404, "NOT_FOUND", "Not found");
+    // result: a refusal, or the file of the previous logo
+    const oldFiles = await atomically(["catalogue"], async (w): Promise<Response | string[]> => {
+      const existing = (await db.select({ logoUrl: brand.logoUrl }).from(brand).where(eq(brand.id, id)))[0];
+      if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
+      w.add(db.update(brand).set(updates).where(eq(brand.id, id)));
+      return updates.logoUrl === undefined ? [] : abandonedPicture(existing.logoUrl, id, updates.logoUrl);
+    });
+    if (oldFiles instanceof Response) return oldFiles;
+    await deleteFiles(oldFiles); // a cleanup error doesn't undo the change
   } catch (err) {
     if (isUniqueError(err)) return brandExists(c);
     throw err;

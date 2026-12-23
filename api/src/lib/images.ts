@@ -41,6 +41,9 @@ export async function sniffFile(src: Source): Promise<SniffedType | null> {
 
 export type MetadataMode = "camera" | "orientation";
 
+/** The file is too damaged to find its metadata, so it can't be removed. */
+export class DamagedImageError extends Error {}
+
 // Allowed IFD0 tags: make, model, orientation, resolution, software, date saved.
 // Rejected, among others: Artist, Copyright, HostComputer, ImageDescription, the GPS pointer (0x8825).
 const IFD0_KEEP = new Set([0x010f, 0x0110, 0x0112, 0x011a, 0x011b, 0x0128, 0x0131, 0x0132, 0x0213]);
@@ -175,7 +178,7 @@ const CHUNK = 1024 * 1024;
 const MAX_BLOCKS = 100_000;
 
 function checkBlockCount(n: number): void {
-  if (n > MAX_BLOCKS) throw new Error("too many segments");
+  if (n > MAX_BLOCKS) throw new DamagedImageError("too many segments");
 }
 
 /** Orientation (tag 0x0112) from a TIFF block; null when there is none. */
@@ -224,7 +227,7 @@ async function stripJpeg(src: Source, dst: R2Writer, mode: MetadataMode): Promis
   while (pos + 4 <= size) {
     checkBlockCount(++blocks);                                    // padding bytes too
     const h = await src.read(pos, 4);
-    if (h[0] !== 0xff) throw new Error("JPEG: expected a marker");
+    if (h[0] !== 0xff) throw new DamagedImageError("JPEG: expected a marker");
     if (h[1] === 0xff) { pos += 1; continue; }                    // padding bytes
     const m = h[1]!;
     if (m === 0xda) { sosPos = pos; break; }                      // start of the image data
@@ -244,7 +247,7 @@ async function stripJpeg(src: Source, dst: R2Writer, mode: MetadataMode): Promis
     if (keep) kept.push({ marker: m, from: pos, to: Math.min(size, pos + 2 + len) });
     pos += 2 + len;
   }
-  if (sosPos < 0) throw new Error("JPEG: no image data");
+  if (sosPos < 0) throw new DamagedImageError("JPEG: no image data");
 
   // Looking for the end of the image (EOI): segments with a length are skipped, and in compressed data
   // 0xFF is always followed by 0x00 or an RSTn marker.
@@ -390,31 +393,20 @@ async function stripWebp(src: Source, dst: R2Writer, mode: MetadataMode): Promis
 
 /**
  * Saves a copy of the image without metadata (lossless) to R2 under `key`. By default it keeps the camera data ("camera").
- * An unsupported format (GIF has no EXIF; HEIC and AVIF) or a damaged file is copied unchanged; the result is then false.
+ * GIF (it has no EXIF), HEIC and AVIF (not supported) are copied unchanged. After any error nothing is saved: a JPEG, PNG or WebP
+ * must never be stored with its metadata. DamagedImageError = the fault is in the file.
  */
-export async function storeStripped(src: Source, key: string, ext: string, mode: MetadataMode = "camera"): Promise<boolean> {
+export async function storeStripped(src: Source, key: string, ext: string, mode: MetadataMode = "camera"): Promise<void> {
   const strip = ext === "jpg" ? stripJpeg : ext === "png" ? stripPng : ext === "webp" ? stripWebp : null;
-  if (strip) {
-    const dst = new R2Writer(key);
-    try {
-      await strip(src, dst, mode);
-      if (dst.size === 0) throw new Error("empty output");
-      await dst.finish();
-      return true;
-    } catch (err) {
-      await dst.abort();
-      console.error("[images] metadata strip failed:", err);
-    }
-  }
   const dst = new R2Writer(key);
   try {
-    await copyRange(src, dst, 0, src.size);
+    if (strip) await strip(src, dst, mode);
+    else await copyRange(src, dst, 0, src.size);
     await dst.finish();
   } catch (err) {
     await dst.abort();
     throw err;
   }
-  return false;
 }
 
 // ════════════════════════════════════════════════════════════════════════════

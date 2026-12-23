@@ -109,6 +109,55 @@ test("DELETE: 409 while the brand has phones, then it works", async () => {
   assert.equal((await api.request("GET", `/api/brands/${p.brandId}`)).status, 404);
 });
 
+const setLogo = async (id: string, logoUrl: string | null) =>
+  assert.equal((await api.request("PATCH", `/api/brands/${id}`, { token: mod.token, body: { logoUrl } })).status, 200);
+const deleteBrand = (id: string) => api.request("DELETE", `/api/brands/${id}`, { token: admin.token });
+
+test("a logo stops being public once it is replaced, removed or deleted with the brand", async () => {
+  const [a, b, c, d] = [await api.picture(), await api.picture(), await api.picture(), await api.picture()];
+  const { id } = (await addBrand("Logo Files", a.url)).body;
+  assert.deepEqual(await a.seen(), [200, 200]);
+  await setLogo(id, b.url);
+  assert.deepEqual([await a.seen(), await a.inTrash(), await b.seen()], [[404, 404], true, [200, 200]]);
+  await setLogo(id, null);
+  assert.deepEqual([await b.seen(), await b.inTrash()], [[404, 404], true]);
+  await setLogo(id, c.publicUrl); // a brand may also hold the public address of the file
+  await setLogo(id, d.url);
+  assert.deepEqual(await c.seen(), [404, 404]);
+  assert.equal((await deleteBrand(id)).status, 200);
+  assert.deepEqual([await d.seen(), await d.inTrash()], [[404, 404], true]);
+});
+
+test("a logo file stays when it is still the same logo, the change is refused or something else uses it", async () => {
+  const a = await api.picture(), other = await api.picture();
+  const { id } = (await addBrand("Logo Kept", a.url)).body;
+  const patch = (body: object) => api.request("PATCH", `/api/brands/${id}`, { token: mod.token, body });
+  for (const logoUrl of [a.url, a.publicUrl, a.url]) await setLogo(id, logoUrl);
+  assert.equal((await patch({ name: "Logo Kept 2" })).status, 200);
+  await addBrand("Logo Taken Name");
+  assert.equal((await patch({ name: "Logo Taken Name", logoUrl: other.url })).status, 409);
+  const phone = await api.createPhone(mod.id, { brandName: "Logo Kept 2" });
+  assert.equal(phone.brandId, id);
+  assert.equal((await deleteBrand(id)).status, 409);
+  assert.deepEqual(await a.seen(), [200, 200]);
+
+  // the phone's picture and another brand's logo are the same file
+  const second = (await addBrand("Logo Shared", a.publicUrl)).body.id;
+  await api.db.update(api.schema.smartphone).set({ imageUrl: a.url }).where(eq(api.schema.smartphone.id, phone.id));
+  await setLogo(id, null);
+  assert.deepEqual(await a.seen(), [200, 200]);
+  assert.equal((await api.request("PATCH", `/api/smartphones/${phone.id}`, { token: mod.token, body: { imageUrl: null } })).status, 200);
+  assert.deepEqual(await a.seen(), [200, 200]);
+  assert.equal((await deleteBrand(second)).status, 200); // the last one using it
+  assert.deepEqual(await a.seen(), [404, 404]);
+
+  // files that aren't catalogue pictures belong to someone else
+  const photo = await api.picture("photos");
+  await setLogo(id, photo.url);
+  await setLogo(id, null);
+  assert.ok(await photo.inStorage());
+});
+
 test("brand edits count towards the per-minute limit", async () => {
   const m = await api.createUser({ role: "moderator" });
   let status = 0;

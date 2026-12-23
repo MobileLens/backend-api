@@ -5,11 +5,13 @@ import { db } from "../db/index.js";
 import {
   brand, camera, cameraVideoMode, favorite, notification, phoneViewPending, report, review, smartphone, smartphoneBuildModel,
 } from "../db/schema.js";
-import { deleteStoredObject, publicUrl, variantUrl } from "../lib/storage.js";
+import { publicUrl, variantUrl } from "../lib/storage.js";
 import { dropBrandIfAbandoned } from "./brands.js";
+import { deleteFiles } from "./cameraDeletion.js";
 import { cameraDetails } from "./cameraDetails.js";
 import { giveBackDaily, takeDaily, usageDay } from "./dailyUsage.js";
 import { redirectPhone } from "./phoneRedirects.js";
+import { abandonedPicture } from "./pictures.js";
 import { mergeReviewPhones } from "./reviewPhones.js";
 
 // ── model codes (Build.MODEL / iOS identifier) ───────────────────────────────────────────────────
@@ -239,12 +241,9 @@ export async function mergeSmartphones(targetId: string, sourceId: string, userI
     w.add(db.delete(smartphone).where(eq(smartphone.id, sourceId)));
     dropBrandIfAbandoned(w, source.brandId);
 
-    const orphanImage = target.imageUrl && source.imageUrl !== target.imageUrl ? source.imageUrl : null;
-    return { moved, orphanImage };
+    return { moved, files: await abandonedPicture(source.imageUrl, sourceId, imageUrl) };
   });
 
-  if (result.orphanImage) {
-    await deleteStoredObject(result.orphanImage).catch((err) => console.error("[merge] image cleanup failed:", err));
-  }
+  if ("files" in result && result.files) await deleteFiles(result.files);
   return result;
 }

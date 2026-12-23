@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, exists, gte, inArray, lte, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { brand, camera, cameraVideoMode, smartphone, smartphoneBuildModel } from "../db/schema.js";
 import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE, SENSOR_MODEL_MAX } from "../lib/cameraSpec.js";
@@ -299,25 +300,31 @@ const EQ_APERTURE   = sql`(${camera.aperture} * ${camera.cropFactor})`;
 const EQ_APERTURE_N = sql`(COALESCE(${camera.apertureNarrow}, ${camera.aperture}) * ${camera.cropFactor})`;
 const SENSOR_DEN    = sql`COALESCE(${camera.sensorDenominator}, ${camera.sensorDenominatorApprox})`;
 
+/**
+ * A checked number written into the query instead of a parameter. D1 allows 100 parameters, and ten camera filters have
+ * more numbers than that. Only for numbers: text from users always goes in as a parameter.
+ */
+const num = (n: number): SQL => sql.raw(String(Number(n)));
+
 function cameraConds(f: CameraFilter): SQL[] {
   const c: SQL[] = [];
   if (f.type)   c.push(eq(camera.type, f.type));
   if (f.facing) c.push(eq(camera.facing, f.facing));
-  if (f.ois)    c.push(f.ois.length === 1 ? eq(camera.ois, f.ois[0]!) : inArray(camera.ois, f.ois));
+  if (f.ois)    c.push(inList(camera.ois, f.ois));
   if (f.sensorId)    c.push(sql`${camera.sensorId} = ${f.sensorId} COLLATE NOCASE`);
   if (f.sensorModel) c.push(sql`${camera.sensorModel} = ${f.sensorModel} COLLATE NOCASE`);
-  if (f.variableAperture) c.push(eq(camera.variableAperture, true));
-  if (f.opticalZoom)      c.push(eq(camera.opticalZoom, true));
+  if (f.variableAperture) c.push(sql`${camera.variableAperture} = 1`);
+  if (f.opticalZoom)      c.push(sql`${camera.opticalZoom} = 1`);
   // A fixed lens is a single point; a zoom can match anywhere in its range.
-  if (f.eqFocalMin !== undefined)    c.push(sql`${EQ_FOCAL_MAX} >= ${f.eqFocalMin}`);
-  if (f.eqFocalMax !== undefined)    c.push(sql`${EQ_FOCAL} <= ${f.eqFocalMax}`);
+  if (f.eqFocalMin !== undefined)    c.push(sql`${EQ_FOCAL_MAX} >= ${num(f.eqFocalMin)}`);
+  if (f.eqFocalMax !== undefined)    c.push(sql`${EQ_FOCAL} <= ${num(f.eqFocalMax)}`);
   // the camera's aperture range [widest, narrowest] must overlap [min, max]
-  if (f.eqApertureMax !== undefined) c.push(sql`${EQ_APERTURE} <= ${f.eqApertureMax}`);
-  if (f.eqApertureMin !== undefined) c.push(sql`${EQ_APERTURE_N} >= ${f.eqApertureMin}`);
-  if (f.resolutionMin !== undefined) c.push(gte(camera.resolutionMp, f.resolutionMin));
-  if (f.resolutionMax !== undefined) c.push(lte(camera.resolutionMp, f.resolutionMax));
-  if (f.sensorDenominatorMin !== undefined) c.push(sql`${SENSOR_DEN} >= ${f.sensorDenominatorMin}`);
-  if (f.sensorDenominatorMax !== undefined) c.push(sql`${SENSOR_DEN} <= ${f.sensorDenominatorMax}`);
+  if (f.eqApertureMax !== undefined) c.push(sql`${EQ_APERTURE} <= ${num(f.eqApertureMax)}`);
+  if (f.eqApertureMin !== undefined) c.push(sql`${EQ_APERTURE_N} >= ${num(f.eqApertureMin)}`);
+  if (f.resolutionMin !== undefined) c.push(gte(camera.resolutionMp, num(f.resolutionMin)));
+  if (f.resolutionMax !== undefined) c.push(lte(camera.resolutionMp, num(f.resolutionMax)));
+  if (f.sensorDenominatorMin !== undefined) c.push(sql`${SENSOR_DEN} >= ${num(f.sensorDenominatorMin)}`);
+  if (f.sensorDenominatorMax !== undefined) c.push(sql`${SENSOR_DEN} <= ${num(f.sensorDenominatorMax)}`);
   if (f.videoMinWidth !== undefined || f.videoMinFps !== undefined) {
     c.push(sql`EXISTS (SELECT 1 FROM ${cameraVideoMode} vm WHERE vm.camera_id = ${camera.id}${videoModeConds({ minWidth: f.videoMinWidth, minFps: f.videoMinFps })})`);
   }
@@ -327,8 +334,8 @@ function cameraConds(f: CameraFilter): SQL[] {
 /** Conditions on a video mode row `vm` (both in the same row); the longer side, because modes are sometimes saved in portrait. */
 function videoModeConds(r: VideoReq): SQL {
   const parts: SQL[] = [];
-  if (r.minWidth !== undefined) parts.push(sql` AND MAX(vm.width_px, vm.height_px) >= ${r.minWidth}`);
-  if (r.minFps !== undefined)   parts.push(sql` AND vm.fps_max >= ${r.minFps}`);
+  if (r.minWidth !== undefined) parts.push(sql` AND MAX(vm.width_px, vm.height_px) >= ${num(r.minWidth)}`);
+  if (r.minFps !== undefined)   parts.push(sql` AND vm.fps_max >= ${num(r.minFps)}`);
   return sql.join(parts, sql``);
 }
 
@@ -363,22 +370,22 @@ function whereOf(q: CatalogueQuery): SQL | undefined {
     )!);
   }
 
-  if (q.brandIds.length === 1) conds.push(eq(smartphone.brandId, q.brandIds[0]!));
-  if (q.brandIds.length > 1)   conds.push(inArray(smartphone.brandId, q.brandIds));
+  if (q.brandIds.length > 0) conds.push(inList(smartphone.brandId, q.brandIds));
   if (q.releaseFrom) conds.push(gte(smartphone.releaseDate, q.releaseFrom));
-  if (q.releaseTo)   conds.push(lte(smartphone.releaseDate, q.releaseTo));
+  // Dates are text of varying length: "2024" has to include "2024-05-10". "~" sorts after every digit and "-".
+  if (q.releaseTo)   conds.push(lte(smartphone.releaseDate, `${q.releaseTo}~`));
 
   // each camera filter = a separate EXISTS (the phone must have e.g. both a wide and a tele)
   for (const f of q.cameras) {
     conds.push(exists(
       db.select({ one: sql`1` }).from(camera)
-        .where(and(eq(camera.smartphoneId, smartphone.id), eq(camera.status, "approved"), ...cameraConds(f))),
+        .where(and(eq(camera.smartphoneId, smartphone.id), sql`${camera.status} = 'approved'`, ...cameraConds(f))),
     ));
   }
   if (q.allBackCamerasVideo) conds.push(allBackCamerasVideoCond(q.allBackCamerasVideo));
   if (q.frontCameraCountMin !== undefined) {
     conds.push(sql`(SELECT count(*) FROM ${camera} fc WHERE fc.smartphone_id = ${smartphone.id}
-      AND fc.status = 'approved' AND fc.facing = 'front') >= ${q.frontCameraCountMin}`);
+      AND fc.status = 'approved' AND fc.facing = 'front') >= ${num(q.frontCameraCountMin)}`);
   }
   return conds.length > 0 ? and(...conds) : undefined;
 }

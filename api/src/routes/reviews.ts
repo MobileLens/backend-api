@@ -57,13 +57,16 @@ export function markdownExcerpt(md: string, max = 200): string {
 }
 
 /** withBlocked: the comment count also includes authors blocked by the viewer (moderation queues, one's own reviews). */
+/** Whether only moderation can publish this review. "hidden" alone is enough: it may have been hidden before the column existed. */
+const needsApproval = (r: ReviewRow) => r.approvalRequired || r.status === "hidden";
+
 type DecorateOpts = { summary?: boolean; withBlocked?: boolean };
 
 /**
  * Adds the author, phone (name, brand, picture), like/comment counts, the likedByMe flag
  * and media (with the right links and thumbnails). `summary` mode: instead of the full text and media
  * it returns excerpt, coverUrl and mediaCount (a list of reviews doesn't need the whole text).
- * Only the author and moderators get the reason for a moderator's decision (statusReason).
+ * Only the author and moderators get the reason for a moderator's decision (statusReason) and approvalRequired.
  */
 async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = {}) {
   if (rows.length === 0) return [];
@@ -105,10 +108,10 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
         mediumUrl: variantUrl(m.storageUrl, "w1280", isPublic),
       }));
     const smartphoneIds = listOf(r);
-    const { statusReason, ...row } = r;
+    const { statusReason, approvalRequired: _, ...row } = r;
     const base = {
       ...row,
-      ...(isMod || r.authorId === viewerId ? { statusReason } : {}),
+      ...(isMod || r.authorId === viewerId ? { statusReason, approvalRequired: needsApproval(r) } : {}),
       authorName:   authors.get(r.authorId) ?? null,
       likeCount:    likes.get(r.id) ?? 0,
       commentCount: comments.get(r.id) ?? 0,
@@ -500,6 +503,7 @@ reviewsRouter.post("/", requireAuth, limitDaily("review"), async (c) => {
     contentMarkdown: body.contentMarkdown,
     status:          (canPublish ? "published" : "pending") as ReviewStatus,
     statusReason:    null,
+    approvalRequired: false,
     createdAt:       new Date(),
     updatedAt:       new Date(),
   };
@@ -530,7 +534,8 @@ reviewsRouter.post("/", requireAuth, limitDaily("review"), async (c) => {
  *    unhide a review hidden by the administrator,
  *  - author (ordinary user): draft / pending; editing the text of a published
  *    review sends it back to verification,
- *  - the author of a hidden review can submit it again ("pending"), as an appeal.
+ *  - the author of a hidden review can submit it again ("pending"), as an appeal; until moderation publishes it,
+ *    the author can't, whatever status it goes through (approvalRequired).
  * The author gets a notification when someone else changes the status. That person can give a reason (`reason`): it goes into
  * the notification and stays with the review until the next decision or publication. A `reason` from the author is ignored.
  */
@@ -616,7 +621,7 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
       const allowed =
           s === "draft"     ? current.status !== "hidden"
         : s === "pending"   ? true
-        : s === "published" ? canPublish && current.status !== "hidden"
+        : s === "published" ? canPublish && !needsApproval(current)
         :                     false;
       if (!allowed) return fail(c, 403, "STATUS_NOT_ALLOWED", "You cannot set this status");
       updates.status = s;
@@ -636,6 +641,7 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
 
   const finalStatus = (updates.status ?? current.status) as ReviewStatus;
   const statusChanged = finalStatus !== current.status;
+  if (statusChanged) updates.approvalRequired = finalStatus !== "published" && needsApproval(current);
   if (statusChanged && finalStatus === "published") updates.statusReason = null;
   else if (statusChanged && !isOwner) updates.statusReason = reason;
 
@@ -650,8 +656,10 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
     if (phonesGiven && !ids) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
     // The status may have changed during the request. Without this condition, editing a review approved a moment ago
     // would leave published text that the moderator hasn't seen.
-    const now = (await db.select({ status: review.status }).from(review).where(eq(review.id, id)))[0];
-    if (now?.status !== current.status) return reloadFirst();
+    // approvalRequired: it may also have been hidden and submitted again, which brings the same status back.
+    const now = (await db.select({ status: review.status, approvalRequired: review.approvalRequired })
+      .from(review).where(eq(review.id, id)))[0];
+    if (now?.status !== current.status || now.approvalRequired !== current.approvalRequired) return reloadFirst();
 
     w.add(db.update(review).set(updates).where(eq(review.id, id)));
     if (ids) setReviewPhones(w, id, ids);

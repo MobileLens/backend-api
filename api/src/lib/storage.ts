@@ -35,6 +35,10 @@ export function publicUrl(url: string | null): string | null {
   return url; // plain http(s) unchanged
 }
 
+/** The other way round: storage:// for the public address of our file; any other address unchanged. */
+export const fromPublicUrl = (url: string): string =>
+  url.startsWith(`${PUBLIC_MEDIA_URL}/`) ? `storage://${url.slice(PUBLIC_MEDIA_URL.length + 1)}` : url;
+
 export function parseStorageUrl(url: string): { bucket: BucketName; key: string } | null {
   const m = /^(?:storage|minio):\/\/([^/]+)\/(.+)$/.exec(url);
   if (!m) return null;

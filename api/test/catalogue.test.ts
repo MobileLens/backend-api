@@ -141,6 +141,12 @@ const POST_CASES: [string, object, string[]][] = [
   ["unverified", { verified: false }, ["F3"]],
   ["released from", { releaseFrom: "2024" }, ["F2"]],
   ["released to", { releaseTo: "2023-12" }, ["F1"]],
+  ["released to a year: the whole year counts", { releaseTo: "2023" }, ["F1"]],
+  ["released to a month: the whole month counts", { releaseTo: "2023-05" }, ["F1"]],
+  ["released to the very day", { releaseTo: "2023-05-10" }, ["F1"]],
+  ["released to the day before", { releaseTo: "2023-05-09" }, []],
+  ["released to the month before", { releaseTo: "2023-04" }, []],
+  ["released to: a phone dated only to the month", { releaseTo: "2025" }, ["F1", "F2"]],
   ["q: model", { q: "f2" }, ["F2"]],
   ["q: model code", { q: "sm-f1" }, ["F1"]],
   ["q: every word", { q: "FILTRY f3" }, ["F3"]],
@@ -211,6 +217,8 @@ const GET_CASES: [string, string[]][] = [
   ["video_min_width=3840&video_min_fps=120", ["F2"]],
   ["verified=false", ["F3"]],
   ["release_from=2023&release_to=2023-12", ["F1"]],
+  ["release_from=2023&release_to=2023", ["F1"]],
+  ["release_from=2025&release_to=2025", ["F2"]],
 ];
 for (const [query, expected] of GET_CASES) {
   test(`GET filter: ${query}`, async () => {
@@ -252,6 +260,40 @@ test("paging: totals, no phone twice or missing, limits of page and limit", asyn
   assert.deepEqual([past.body.data, past.body.total], [[], NATURAL.length]);
   assert.equal((await search({ limit: 1000 })).body.limit, 50);
   assert.deepEqual([(await search({ page: 0, limit: 0 })).body.page, (await search({ page: -5, limit: 0 })).body.limit], [1, 1]);
+});
+
+test("a search using every filter at its limit works (D1 allows 100 parameters)", async () => {
+  const p = await addPhone("Everything", "Phone One");
+  await update(p, { releaseDate: "2024-05-10" });
+  await addCamera(p, {
+    type: "wide", focalLengthMm: 6, focalLengthMaxMm: 12, opticalZoom: true, cropFactor: 4, aperture: 1.5, variableAperture: true, apertureNarrow: 4,
+    resolutionMp: 50, ois: "optical", sensorDenominator: 1.28, sensorId: "IMX858", sensorModel: "Sony IMX858",
+  }, [[3840, 2160, 60]]);
+  await addCamera(p, { type: "wide", facing: "front" });
+  const lens = {
+    type: "wide", facing: "back", ois: ["none", "optical", "sensor_shift"], sensorId: "imx858", sensorModel: "sony imx858",
+    variableAperture: true, opticalZoom: true, eqFocalMin: 20.5, eqFocalMax: 30, eqApertureMin: 2, eqApertureMax: 20,
+    resolutionMin: 40, resolutionMax: 60, sensorDenominatorMin: 1, sensorDenominatorMax: 1.5, videoMinWidth: 3840, videoMinFps: 60,
+  };
+  const body = {
+    q: "every phone one thing on", brandIds: [p.brandId, ...Array.from({ length: 19 }, () => randomUUID())], verified: true,
+    releaseFrom: "2024", releaseTo: "2024", cameras: Array(10).fill(lens), allBackCamerasVideo: { minWidth: 3840, minFps: 60 }, frontCameraCountMin: 1,
+  };
+  for (const sort of ["name", "brand", "trending", "new"]) {
+    const r = await search({ ...body, sort });
+    assert.equal(r.status, 200, sort);
+    assert.deepEqual([names(r), r.body.total], [["Phone One"], 1], sort);
+  }
+  // the last of the ten filters still counts
+  assert.deepEqual(names(await search({ ...body, cameras: [...Array(9).fill(lens), { ...lens, videoMinFps: 61 }] })), []);
+});
+
+test("numbers in filters may be very small, fractional or given as text", async () => {
+  const f = (cam: object) => search({ brandIds: [F1.brandId], cameras: [{ type: "wide", facing: "back", ...cam }] });
+  assert.deepEqual(names(await f({ resolutionMin: 0.0000001 })), ["F1", "F2", "F3"]);
+  assert.deepEqual(names(await f({ sensorDenominatorMin: 1.28, sensorDenominatorMax: 1.28 })), ["F1"]);
+  assert.deepEqual(names(await f({ sensorDenominatorMin: "1.28", sensorDenominatorMax: "1.5" })), ["F1", "F2"]);
+  fail400(await f({ resolutionMin: "1 OR 1=1" }), "cameras[0].resolutionMin");
 });
 
 test("results kept in memory follow every change of the database, also one made outside the API", async () => {

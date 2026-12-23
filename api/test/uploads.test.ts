@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import sharp from "sharp";
 import { and, eq } from "drizzle-orm";
+import { env as workerEnv } from "./cloudflare-workers.js";
 import { startApi } from "./helpers.js";
 
 const api = await startApi();
@@ -300,15 +301,64 @@ test("a phone image is made smaller, loses its metadata and is public at once; H
   }
 });
 
-test("a JPEG with very many segments is handled quickly", async () => {
+test("a JPEG with very many segments is refused quickly", async () => {
   const jpg = await api.jpeg();
   const junk = Buffer.alloc(20 * MB);
   for (let i = 0; i < junk.length; i += 4) junk.writeUInt32BE(0xffdd0002, i);
   const start = Date.now();
   const r = await api.request("POST", REVIEW, { token: owner.token, body: api.form(Buffer.concat([jpg.subarray(0, 2), junk, jpg.subarray(2)])) });
-  assert.equal(r.status, 201);
+  assert.deepEqual([r.status, r.body.code], [400, "INVALID_IMAGE"]);
   assert.ok(api.logs.some((l) => l.includes("too many segments")));
   assert.ok(Date.now() - start < 30_000);
+});
+
+const gpsPhoto = () => sharp({ create: { width: 64, height: 48, channels: 3, background: "#884422" } }).withExif({
+  IFD0: { Make: "TestMake" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "52/1 13/1 0/1" },
+}).jpeg().toBuffer();
+
+test("a photo whose metadata can't be removed is refused, not saved with it", async () => {
+  const mod = await api.createUser({ role: "moderator" });
+  const jpg = await gpsPhoto();
+  // one stray byte between segments: image viewers still open it
+  const at = jpg.indexOf(Buffer.from([0xff, 0xdb]));
+  const damaged = Buffer.concat([jpg.subarray(0, at), Buffer.from([0]), jpg.subarray(at)]);
+  assert.equal((await sharp(damaged, { failOn: "none" }).metadata()).width, 64);
+  const png = await sharp({ create: { width: 40, height: 30, channels: 3, background: "#123456" } }).png().toBuffer();
+  const emptyChunk = Buffer.from("0000000074455874" + "00000000", "hex"); // tEXt
+  const manyChunks = Buffer.concat([png.subarray(0, 33), Buffer.alloc(emptyChunk.length * 100_001, emptyChunk), png.subarray(33)]);
+
+  const before = await api.storedFiles();
+  for (const [name, file] of [["damaged JPEG", damaged], ["PNG with too many chunks", manyChunks]] as const) {
+    for (const [path, fields] of [[REVIEW, {}], [PHOTO, photoFields], [DEVICE, {}]] as const) {
+      const r = await api.request("POST", path, { token: mod.token, body: api.form(file, fields) });
+      assert.deepEqual([r.status, r.body.code], [400, "INVALID_IMAGE"], `${path} ${name}`);
+    }
+  }
+  assert.deepEqual(await api.storedFiles(), before);
+  assert.equal((await api.db.select().from(api.schema.photo).where(eq(api.schema.photo.uploaderId, mod.id))).length, 0);
+});
+
+test("a storage error while metadata is being removed doesn't save the original either", async () => {
+  const env = workerEnv as unknown as { MEDIA: R2Bucket };
+  const media = env.MEDIA;
+  const before = await api.storedFiles();
+  let failed = 0;
+  env.MEDIA = new Proxy(media, {
+    get(target, name) {
+      if (name === "put") return (key: string, ...rest: [never]) => {
+        if (key.startsWith("review-media/") && failed++ === 0) return Promise.reject(new Error("R2 is unavailable"));
+        return media.put(key, ...rest);
+      };
+      const value = Reflect.get(target, name) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  try {
+    const r = await api.request("POST", REVIEW, { token: owner.token, body: api.form(await gpsPhoto()) });
+    assert.equal(failed, 1);
+    assert.equal(r.status, 500);
+  } finally { env.MEDIA = media; }
+  assert.deepEqual(await api.storedFiles(), before);
 });
 
 test("GPS and the serial number are removed from EXIF, camera data and the image stay; appended data goes", async () => {

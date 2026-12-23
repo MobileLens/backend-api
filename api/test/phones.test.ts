@@ -519,3 +519,67 @@ test("PATCH: only moderators, bad input saves nothing, the catalogue shows the c
   assert.ok((await names()).includes("After") && !(await names()).includes("Before"));
   assert.equal((await get(p.id)).body.verified, true);
 });
+
+// ── picture files ────────────────────────────────────────────────────────────────────────────────
+
+const { picture } = api;
+const withPicture = async (imageUrl: string) => {
+  const p = await api.createPhone(mod.id);
+  await db.update(schema.smartphone).set({ imageUrl }).where(eq(schema.smartphone.id, p.id));
+  return p.id;
+};
+const setPicture = async (id: string, imageUrl: string | null) =>
+  assert.equal((await api.request("PATCH", `/api/smartphones/${id}`, { token: mod.token, body: { imageUrl } })).status, 200);
+const deletePhone = async (id: string) =>
+  assert.equal((await api.request("DELETE", `/api/smartphones/${id}`, { token: admin.token })).status, 200);
+
+test("a phone's picture stops being public once it is removed, replaced or deleted with the phone", async () => {
+  const [a, b, c] = [await picture(), await picture(), await picture()];
+  const id = await withPicture(a.url);
+  assert.deepEqual(await a.seen(), [200, 200]);
+  await setPicture(id, b.url);
+  assert.deepEqual([await a.seen(), await a.inTrash(), await b.seen()], [[404, 404], true, [200, 200]]);
+  await setPicture(id, null);
+  assert.deepEqual([await b.seen(), await b.inTrash()], [[404, 404], true]);
+  await setPicture(id, c.url);
+  await deletePhone(id);
+  assert.deepEqual([await c.seen(), await c.inTrash()], [[404, 404], true]);
+
+  // a phone may also hold the public address of the file
+  const d = await picture();
+  await setPicture(await withPicture(d.publicUrl), null);
+  assert.deepEqual(await d.seen(), [404, 404]);
+});
+
+test("a phone's picture file stays when it is still the same picture or something else uses it", async () => {
+  const a = await picture();
+  const id = await withPicture(a.url);
+  for (const same of [a.url, a.publicUrl]) await setPicture(id, same);
+  assert.equal((await api.request("PATCH", `/api/smartphones/${id}`, { token: mod.token, body: { modelName: "Renamed" } })).status, 200);
+  assert.deepEqual(await a.seen(), [200, 200]);
+  const viaPublic = await withPicture(a.publicUrl);
+  await setPicture(viaPublic, a.url); // the same file under its other address
+  assert.deepEqual(await a.seen(), [200, 200]);
+
+  await deletePhone(id); // viaPublic still has it
+  assert.deepEqual(await a.seen(), [200, 200]);
+  const { brandId } = await api.createPhone(mod.id, { brandName: "Logo Owner" });
+  await db.update(schema.brand).set({ logoUrl: a.url }).where(eq(schema.brand.id, brandId));
+  await setPicture(viaPublic, null); // now only the brand's logo
+  assert.deepEqual(await a.seen(), [200, 200]);
+
+  // files that aren't catalogue pictures belong to someone else
+  const photo = await picture("photos");
+  await setPicture(await withPicture(photo.url), null);
+  assert.ok(await photo.inStorage());
+});
+
+test("merge deletes the duplicate's picture only when no other phone uses it", async () => {
+  const [kept, shared, own] = [await picture(), await picture(), await picture()];
+  const target = await withPicture(kept.url);
+  const third = await withPicture(shared.url);
+  assert.equal((await merge(target, await withPicture(shared.url))).status, 200);
+  assert.equal((await merge(target, await withPicture(own.url))).status, 200);
+  assert.deepEqual([await kept.seen(), await shared.seen(), await own.seen()], [[200, 200], [200, 200], [404, 404]]);
+  assert.equal((await row(third)).imageUrl, shared.url);
+});

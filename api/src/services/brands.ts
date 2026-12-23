@@ -1,13 +1,15 @@
 import { and, eq, isNull, notExists, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import type { Writes } from "../db/atomically.js";
+import { atomically, type Writes } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import { brand, dailyUsage, smartphone } from "../db/schema.js";
 import { NEW_BRANDS_PER_DAY_ALL } from "../lib/limits.js";
 import { brandKey, cleanName, naturalKey } from "../lib/names.js";
 import { isStaff, logLimitOnce } from "../lib/rateLimit.js";
+import { deleteFiles } from "./cameraDeletion.js";
 import { cachedFixed } from "./catalogueCache.js";
 import { giveBackDaily, takeDaily, usageDay, secondsToNextDay } from "./dailyUsage.js";
+import { abandonedPicture } from "./pictures.js";
 
 export const BRAND_NAME_MAX = 128;
 
@@ -73,9 +75,17 @@ export async function takeNewBrand(user: { id: string; role?: string | null }): 
 const hasNoPhones = (brandId: string) =>
   notExists(db.select({ one: sql`1` }).from(smartphone).where(eq(smartphone.brandId, brandId)));
 
-/** Deletes a brand that has no phones. false = it has phones or doesn't exist. */
+/** Deletes a brand that has no phones, together with its logo. false = it has phones or doesn't exist. */
 export async function deleteEmptyBrand(brandId: string): Promise<boolean> {
-  return (await db.delete(brand).where(and(eq(brand.id, brandId), hasNoPhones(brandId))).returning({ id: brand.id })).length > 0;
+  const files = await atomically(["catalogue"], async (w) => {
+    const row = (await db.select({ logoUrl: brand.logoUrl }).from(brand).where(and(eq(brand.id, brandId), hasNoPhones(brandId))))[0];
+    if (!row) return null;
+    w.add(db.delete(brand).where(eq(brand.id, brandId)));
+    return abandonedPicture(row.logoUrl, brandId);
+  });
+  if (!files) return false;
+  await deleteFiles(files);
+  return true;
 }
 
 /**

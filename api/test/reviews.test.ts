@@ -83,6 +83,61 @@ test("who may change which status", async () => {
   }
 });
 
+test("a review hidden by the administrator can be published again only by moderation", async () => {
+  const hide = async () => {
+    const id = (await post(reviewer.token, {})).body.id as string;
+    assert.equal((await patch(id, admin.token, { status: "hidden" })).status, 200);
+    return id;
+  };
+  const refused = async (id: string) => {
+    const r = await patch(id, reviewer.token, { status: "published" });
+    assert.deepEqual([r.status, r.body.code], [403, "STATUS_NOT_ALLOWED"]);
+    assert.equal((await get(`/api/reviews/${id}`)).status, 404);
+  };
+  for (const steps of [["pending"], ["pending", "draft"], ["pending", "draft", "pending"]]) {
+    const id = await hide();
+    for (const status of steps) assert.equal((await patch(id, reviewer.token, { status })).status, 200, status);
+    await refused(id);
+  }
+
+  // editing the text or a moderator returning it to the author don't lift it either
+  const id = await hide();
+  assert.equal((await patch(id, reviewer.token, { status: "pending", contentMarkdown: "Corrected" })).body.status, "pending");
+  assert.equal((await patch(id, moderator.token, { status: "draft" })).status, 200);
+  await refused(id);
+
+  // a moderator's approval does: from then on it is an ordinary review again
+  assert.equal((await patch(id, reviewer.token, { status: "pending" })).status, 200);
+  assert.equal((await patch(id, moderator.token, { status: "published" })).status, 200);
+  assert.equal((await patch(id, reviewer.token, { status: "draft" })).status, 200);
+  assert.equal((await patch(id, reviewer.token, { status: "published" })).status, 200);
+});
+
+test("the same holds for a review hidden before approval_required existed, and for one written by a moderator", async () => {
+  for (const who of [reviewer, moderator]) {
+    const id = await insertReview(who.id, "hidden", { approvalRequired: false });
+    assert.equal((await get(`/api/reviews/${id}`, who.token)).body.approvalRequired, true);
+    assert.equal((await patch(id, who.token, { status: "pending" })).status, 200);
+    assert.equal((await patch(id, who.token, { status: "published" })).body.code, "STATUS_NOT_ALLOWED");
+  }
+  // a review that was never hidden is still the reviewer's to publish
+  const id = await insertReview(reviewer.id, "pending");
+  assert.equal((await patch(id, reviewer.token, { status: "published" })).status, 200);
+});
+
+test("approvalRequired tells the author and moderators, and nobody else, that moderation has to publish the review", async () => {
+  const created = await post(reviewer.token, {});
+  const id = created.body.id as string;
+  assert.equal(created.body.approvalRequired, false);
+  assert.ok(!("approvalRequired" in (await get(`/api/reviews/${id}`)).body));
+  assert.ok(!("approvalRequired" in (await get(`/api/reviews/${id}`, other.token)).body));
+  assert.equal((await get(`/api/reviews/${id}`, reviewer.token)).body.approvalRequired, false);
+  assert.equal((await patch(id, admin.token, { status: "hidden" })).body.review.approvalRequired, true);
+  assert.equal((await patch(id, reviewer.token, { status: "pending" })).body.review.approvalRequired, true);
+  assert.equal((await get(`/api/reviews/${id}`, moderator.token)).body.approvalRequired, true);
+  assert.equal((await patch(id, admin.token, { status: "published" })).body.review.approvalRequired, false);
+});
+
 test("content belongs to the author; a regular user's edit of a published review goes back to moderation", async () => {
   const id = await insertReview(author.id, "published");
   assert.equal((await patch(id, admin.token, { title: "Changed" })).status, 403);

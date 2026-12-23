@@ -90,14 +90,14 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
 ## 6. Admin (`admin`)
 - `GET /api/admin/users`, `PATCH /api/admin/users/:id/role` `{role}` (promotion to `reviewer` = an offer, `202 pending`; the user accepts it in `/api/account/promotion`), `GET|DELETE /api/admin/promotions…`, `DELETE /api/admin/users/:id`, `GET /api/admin/role-log`.
 - Bans: `POST /api/admin/users/:id/ban` `{reason (≤500), expiresAt?: ISO future date}`, `DELETE /api/admin/users/:id/ban`, `GET /api/admin/bans`.
-- Hidden reviews: `GET /api/reviews/hidden`; deleting: `DELETE /api/reviews/:id`, brands/phones: `DELETE /api/brands|smartphones/:id` (deleting a phone also deletes its cameras and photos; `404 SMARTPHONE_NOT_FOUND`; a brand with phones → `409 BRAND_IN_USE`).
+- Hidden reviews: `GET /api/reviews/hidden`; deleting: `DELETE /api/reviews/:id`, brands/phones: `DELETE /api/brands|smartphones/:id` (deleting a phone also deletes its cameras, photos and picture; `404 SMARTPHONE_NOT_FOUND`; a brand with phones → `409 BRAND_IN_USE`).
 
 ## 7. Media
 - Public files (device pictures, verified photos, media of published reviews) are under `https://api.mobilens.tech/media/...`. Use the `url`/`imageUrl` field from the API response; don't build addresses by hand.
 - Private files (before verification) have signed links `/api/media/private/...?exp&sig` (valid 1–2 h). After they expire, fetch the resource from the API again.
 
 ## 8. Most common error codes
-`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `BUSY`(503, `Retry-After`) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`/`NOTHING_TO_UPDATE`(400) · `USERNAME_TAKEN`(409) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, a page address outside `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
+`RATE_LIMITED`(429, `Retry-After`) · `BODY_TOO_LARGE`(413) · `BUSY`(503, `Retry-After`) · `PHONE_LIMIT_REACHED`(429) · `BRAND_EXISTS`/`BRAND_IN_USE`(409) · `ALREADY_REPORTED`/`REPORT_ALREADY_CLOSED`(409) · `CANNOT_BLOCK`(400) · `UNSUPPORTED_MEDIA_TYPE`(400) · `INVALID_IMAGE`(400) · `BUILD_MODEL_TAKEN`(409) · `MERGE_SAME_PHONE`(400) · `INVALID_ORIGIN`(403) · `USER_BANNED`(403) · `FORBIDDEN`(403) · `UNAUTHORIZED`(401) · `MISSING_FIELDS`/`INVALID_FIELD`(400, `field`) · `INVALID_BODY`(400) · `NOT_FOUND`/`SMARTPHONE_NOT_FOUND`/`REVIEW_NOT_FOUND`(404) · `REVIEW_NOT_PUBLISHED`(409) · `ALREADY_REVIEWED`/`CAMERA_EXISTS`/`DUPLICATE_SUBMISSION`(409) · `UPLOAD_NOT_FOUND`(409) · `MEDIA_ALREADY_DELETED`(409) · `STATUS_NOT_ALLOWED`(403) · `INVALID_STATUS`/`NAME_REQUIRED`/`NOTHING_TO_UPDATE`(400) · `USERNAME_TAKEN`(409) · `COMMENT_NOT_FOUND`/`REPORT_NOT_FOUND`/`BUILD_MODEL_NOT_FOUND`/`USER_NOT_FOUND`(404) · `TOO_FEW_IDS`(400) · `TOO_MANY_IDS`(400) · `INVALID_FILTER`/`INVALID_SORT`/`INVALID_PAGE`(400) · auth: `EMAIL_NOT_VERIFIED`(403), `INVALID_EMAIL_OR_PASSWORD`(401), `PASSWORD_TOO_WEAK`(400), `INVALID_TOKEN`(400), `INVALID_CALLBACK_URL`/`INVALID_REDIRECT_URL`(403, a page address outside `ALLOWED_ORIGINS`), `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`(422).
 
 ## 9. Test account (dev only)
 `admin@test.com` / `Test1234!Admin` (role admin). Change/delete it before handing the project over.
@@ -204,6 +204,7 @@ type Review = {                     // GET /reviews?smartphone_id (array), /revi
   phones: PhoneSummary[];           // the same with names and pictures, in the same order
   isComparison: boolean;            // smartphoneIds.length > 1
   statusReason?: string | null;     // reason for the moderator's last decision; only the author and moderators get this field
+  approvalRequired?: boolean;       // hidden by an administrator: only moderation can publish it again; the same people get this field
 };   // lists: an array Review[]; with ?page/&limit -> { data, page, limit, total }
 type ReviewSummary = Omit<Review, "contentMarkdown" | "media"> & {   // lists with ?summary=1
   excerpt: string; coverUrl: string | null; mediaCount: number;
@@ -267,6 +268,7 @@ Notes:
 Old fields and parameters work as before. New:
 
 **Catalogue**
+- `release_from` / `release_to` (POST: `releaseFrom` / `releaseTo`): `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. `release_to` includes the whole year or month: `release_to=2024` finds a phone released on 2024-05-10. A phone without a date never matches.
 - `GET /api/smartphones`: `brand_id=a,b,c` (or a repeated parameter, max 20), `ois=optical,sensor_shift` (a list), `eq_aperture_min` (the camera's aperture range must intersect `[min,max]`), `sensor_den_min` / `sensor_den_max` (sensor size as a denominator: `1/1.28"` → 1.28; a smaller number = a larger sensor; a camera without `sensorFormat` → `sensorDenominatorApprox`, see section 16). `q` also searches model codes.
 - Sorting by `name` ignores letter case (iPhone, realme in the right place). So does `GET /api/brands`.
 - `sort=brand` (GET and `POST /search`): first the brand name, then the model name, both ignoring letter case. "Xiaomi 12" (model "12") goes to Xiaomi, not to the top of the list as with `sort=name`.
@@ -308,6 +310,7 @@ Old fields and parameters work as before. New:
 - The file type is recognised from the content (not from the header). Photos: JPEG, PNG, WebP, GIF, HEIC, AVIF; others (videos too, since section 19) → `400 UNSUPPORTED_MEDIA_TYPE`.
 - The backend itself removes metadata from photos losslessly; orientation stays. Still send the `exif*` values in the form fields. (Since the version in section 12 the camera data in EXIF stays, only private data goes.)
 - HEIC is accepted (thumbnails: section 20), but without removing metadata; iOS: best to send JPEG.
+- A JPEG, PNG or WebP too damaged for its metadata to be removed is refused: `400 INVALID_IMAGE` (it used to be saved with its metadata). Sending the same file again won't help; ask the user for another photo or re-encode it.
 - ~~Images in reviews: max 15 MB, scaled down to 2048 px.~~ (changed in section 12: full resolution, max 60 MB). Phone picture: scaled down to 1600 px, HEIC and AVIF rejected.
 
 **Reviews**
@@ -347,6 +350,7 @@ Additive, with one exception: **a camera's `ois` and `afZones` may be `null`** (
   - optionally `displayOrder` (a number): sorting; without it, the array order. The backend numbers from 0.
 - Media not in the list are deleted (their files too). `[]` deletes everything. Without the `mediaItems` field the media don't change.
 - Max 30 items. Errors: `400 INVALID_MEDIA` (bad item, someone else's `id`, duplicate, bad `objectKey`), `409 UPLOAD_NOT_FOUND`, `409 INVALID_MEDIA` (the file belongs to another review).
+- A review hidden by an administrator can be submitted again by its author (`pending`), but only moderation can publish it, also when the author is a `reviewer` or higher: `published` → `403 STATUS_NOT_ALLOWED`. This holds through every status in between, until moderation publishes it. While it does, `approvalRequired: true` is in the review (the author and moderators get this field): show "Submit for approval" instead of "Publish".
 - When an ordinary user changes the text, phones or media of a published review → it goes back to `pending` (for reviewer+ it stays `published`).
 - PATCH response: `{ok:true, status, review: Review}`: the updated review with media (no GET needed).
 
@@ -641,6 +645,7 @@ Old fields and response shapes work as before, apart from the removed video endp
 - `thumbUrl`, `mediumUrl`, `imageThumbUrl` and `imageMediumUrl` are given for every JPEG, PNG, WebP, GIF and HEIC, right after the upload. Until the thumbnail is made (usually a few seconds), or when it can't be made (a file over 20 MB or 100 megapixels), **that address serves the original**: it can be large and have a type other than WebP. Read the type from `Content-Type`, not from the end of the address.
 - A HEIC original at a thumbnail's address opens on iOS, but not in every browser and not on every Android: handle the image loading error.
 - `null` now appears only for users' AVIF photos. The rule is unchanged: `null` → the next larger one.
+- A phone's picture (`imageUrl`) or a brand's logo (`logoUrl`) is deleted from storage when it is replaced or cleared, or when its phone or brand is deleted, unless another phone or brand uses the same file. To use a removed picture again, upload it again.
 - Phone picture and brand logo (moderator): JPEG, PNG, WebP or GIF. AVIF → `400 UNSUPPORTED_MEDIA_TYPE`.
 
 **Errors and limits**

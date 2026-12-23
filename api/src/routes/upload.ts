@@ -9,9 +9,10 @@ import { fail } from "../lib/errors.js";
 import { tooMany } from "../lib/rateLimit.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { parseMultipartUpload, UploadError } from "../lib/multipart.js";
+import type { Source } from "../lib/r2.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
-import { sniffFile, storeStripped, readDimensions } from "../lib/images.js";
+import { DamagedImageError, sniffFile, storeStripped, readDimensions, type MetadataMode } from "../lib/images.js";
 import { addDailyBytes, secondsToNextDay, takeDaily, usageDay } from "../services/dailyUsage.js";
 import { downscaleStored, ensureVariants } from "../services/mediaVariants.js";
 import { phoneSummaries } from "../services/phones.js";
@@ -105,6 +106,18 @@ const DEVICE_IMAGE_SIDE = 1600;            // longer side of a phone picture in 
 const unsupported = (c: Ctx, what: string) =>
   fail(c, 400, "UNSUPPORTED_MEDIA_TYPE", `Unsupported file type. Accepted: ${what}`);
 
+/** Saves the image without private metadata; a file it can't be removed from is refused. null = saved. */
+async function store(c: Ctx, file: Source, key: string, ext: string, mode: MetadataMode): Promise<Response | null> {
+  try {
+    await storeStripped(file, key, ext, mode);
+    return null;
+  } catch (err) {
+    if (!(err instanceof DamagedImageError)) throw err;
+    console.warn("[upload] damaged image refused:", err.message);
+    return fail(c, 400, "INVALID_IMAGE", "The image file is damaged");
+  }
+}
+
 uploadRouter.post("/photo/upload", requireAuth, photoLimit, dailyUploads, async (c) => {
   const user = c.get("user");
   const r = await receive(c, ["cameraId", "widthPx", "heightPx"]);
@@ -134,7 +147,8 @@ uploadRouter.post("/photo/upload", requireAuth, photoLimit, dailyUploads, async 
     // aperture, exposure time, ISO, date); GPS, serial numbers and owner data are removed.
     const objectKey = `${cameraId}/${randomUUID()}.${type.ext}`;
     const stored = storageUrl(BUCKETS.photos, objectKey);
-    await storeStripped(upload.file, r2Key(BUCKETS.photos, objectKey), type.ext, "camera");
+    const refused = await store(c, upload.file, r2Key(BUCKETS.photos, objectKey), type.ext, "camera");
+    if (refused) return refused;
 
     const focal35mm = optionalNumber(upload.fields, "exifFocalLength35mm");
     const newPhoto = {
@@ -246,7 +260,8 @@ uploadRouter.post("/review-media/upload", requireAuth, photoLimit, dailyUploads,
     const dims = await readDimensions(upload.file, type.ext);
     const objectKey = `${randomUUID()}.${type.ext}`;
     const stored = storageUrl(BUCKETS.reviewMedia, objectKey);
-    await storeStripped(upload.file, r2Key(BUCKETS.reviewMedia, objectKey), type.ext, "camera");
+    const refused = await store(c, upload.file, r2Key(BUCKETS.reviewMedia, objectKey), type.ext, "camera");
+    if (refused) return refused;
     try {
       await db.insert(reviewUpload).values({ storageUrl: stored, createdAt: new Date() });
     } catch (err) {
@@ -286,7 +301,8 @@ uploadRouter.post("/device-image/upload", requireRole("moderator"), photoLimit, 
     const dims = await readDimensions(upload.file, type.ext);
     const objectKey = `${randomUUID()}.${type.ext}`;
     const stored = storageUrl(BUCKETS.deviceImages, objectKey);
-    await storeStripped(upload.file, r2Key(BUCKETS.deviceImages, objectKey), type.ext, "orientation");
+    const refused = await store(c, upload.file, r2Key(BUCKETS.deviceImages, objectKey), type.ext, "orientation");
+    if (refused) return refused;
     if (!dims || Math.max(dims.width, dims.height) > DEVICE_IMAGE_SIDE) await downscaleStored(stored, DEVICE_IMAGE_SIDE);
     await ensureVariants(stored, "device");
 

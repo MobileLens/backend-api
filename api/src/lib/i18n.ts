@@ -68,6 +68,7 @@ const PL: Record<string, string> = {
   INVALID_SIGNATURE:        "Nieprawidłowy lub wygasły link do pliku",
   PASSWORD_REQUIRED:        "Hasło jest wymagane",
   UNSUPPORTED_MEDIA_TYPE:   "Nieobsługiwany typ pliku",
+  INVALID_IMAGE:            "Plik zdjęcia jest uszkodzony",
   BUILD_MODEL_TAKEN:        "Ten kod modelu jest już przypisany do innego telefonu",
   MERGE_SAME_PHONE:         "Nie można scalić telefonu z nim samym",
   INVALID_PAGE:             "Nieprawidłowy numer strony lub limit",

@@ -1,0 +1,1 @@
+ALTER TABLE `review` ADD `approval_required` integer DEFAULT false NOT NULL;

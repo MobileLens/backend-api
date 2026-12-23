@@ -157,6 +157,20 @@ export async function startApi(env: Record<string, string> = {}) {
     return key;
   }
 
+  /** A picture in storage with a thumbnail, as after /device-image/upload. */
+  async function picture(bucket = "device-images") {
+    const name = randomUUID();
+    await bindings.MEDIA.put(`${bucket}/${name}.jpg`, "original");
+    await bindings.MEDIA.put(`${bucket}/${name}.w512.webp`, "thumbnail");
+    const status = async (file: string) => (await request("GET", `/media/${bucket}/${file}`)).status;
+    return {
+      url: `storage://${bucket}/${name}.jpg`, publicUrl: `http://localhost/media/${bucket}/${name}.jpg`,
+      seen: async () => [await status(`${name}.jpg`), await status(`${name}.w512.webp`)],
+      inStorage: async () => (await bindings.MEDIA.head(`${bucket}/${name}.jpg`)) !== null,
+      inTrash: async () => (await bindings.MEDIA.head(`trash/${bucket}/${name}.jpg`)) !== null,
+    };
+  }
+
   /** Resets per-minute limits and window counters (sign-in, sign-up, views); daily ones stay. */
   async function resetLimits(): Promise<void> {
     resetMinute();
@@ -180,5 +194,5 @@ export async function startApi(env: Record<string, string> = {}) {
     await dispose();
   }
 
-  return { app, db, schema, media: bindings.MEDIA, d1: bindings.DB, logs, resetLimits, backgroundDone, request, createUser, createPhone, createCamera, jpeg, form, waitingImage, storedFiles, close };
+  return { app, db, schema, media: bindings.MEDIA, d1: bindings.DB, logs, resetLimits, backgroundDone, request, createUser, createPhone, createCamera, jpeg, form, waitingImage, picture, storedFiles, close };
 }

@@ -296,6 +296,8 @@ export const review = sqliteTable("review", {
   status: text("status", { enum: ["draft", "pending", "published", "hidden"] }).notNull().default("draft"),
   // Reason for the last status change by moderation. Only the author and moderators see it.
   statusReason: text("status_reason", { length: 500 }),
+  // The administrator has hidden the review and moderation hasn't published it since, so the author can't publish it alone.
+  approvalRequired: integer("approval_required", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
 }, (t) => [

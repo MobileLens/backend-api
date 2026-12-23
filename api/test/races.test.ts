@@ -54,6 +54,27 @@ test("a review edited while it is being approved is not published", async () => 
     ok(api.request("PATCH", `/api/reviews/${id}`, { token: author.token, body: { title: "New title" } })))).status, 200);
 });
 
+test("a review hidden and submitted again while its author is publishing it is not published", async () => {
+  const author = await api.createUser({ role: "reviewer" });
+  const { id } = await newReview(author.token, (await api.createPhone(admin.id)).id);
+  const set = (token: string, status: string) => ok(api.request("PATCH", `/api/reviews/${id}`, { token, body: { status } }));
+  await set(author.token, "pending");
+  const r = await slow("PATCH", `/api/reviews/${id}`, author.token, { status: "published" }, async () => {
+    await set(admin.token, "hidden");
+    await set(author.token, "pending"); // the same status as when the request began
+  });
+  assert.deepEqual([r.status, r.body.code], [409, "ALREADY_REVIEWED"]);
+  assert.equal((await reviewRow(id)).status, "pending");
+});
+
+test("logos of one brand changed at once: only the file of the saved one stays", async () => {
+  const { brandId } = await api.createPhone(admin.id, { brandName: "Many Logos" });
+  const logos = await Promise.all(Array.from({ length: 5 }, () => api.picture()));
+  await Promise.all(logos.map((l) => ok(api.request("PATCH", `/api/brands/${brandId}`, { token: mod.token, body: { logoUrl: l.url } }))));
+  const saved = (await db.select().from(schema.brand).where(eq(schema.brand.id, brandId)))[0]!.logoUrl;
+  for (const l of logos) assert.equal(await l.inStorage(), l.url === saved);
+});
+
 test("a phone merged or deleted while a review with photos is saved never gives a 500", async () => {
   for (let i = 0; i < 8; i++) {
     await api.resetLimits();
