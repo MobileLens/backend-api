@@ -61,7 +61,10 @@ Don't turn on public access to the buckets. The API decides who can see a photo.
 - `D1_REST_API_TOKEN`: an API token with the permission *D1: Edit* for this account only. Used for the nightly database backups.
 - `EXTRA_ORIGINS`, **only in `secrets.staging.json`**: the address of the staging website, e.g. `https://name.account.workers.dev`,
   without a trailing `/`; several are separated by commas. This repository is public, so don't write the address in it.
-  To add or change it later, put only this key in the file and deploy staging with `--secrets-file`; the other secrets stay.
+- `SIGN_UP_EMAILS`, **only in `secrets.staging.json`**: the e-mail addresses that may create an account on staging, separated by
+  commas and written in full. Everyone else gets `SIGN_UP_NOT_ALLOWED`; an empty value lets nobody in. Existing accounts keep working.
+
+To add or change a secret later, put only its key in the file and deploy with `--secrets-file`; the other secrets stay.
 
 They are given once, at the first deployment; later ones keep them:
 

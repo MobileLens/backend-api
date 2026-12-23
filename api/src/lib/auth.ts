@@ -83,6 +83,15 @@ function sendLimited(kind: "password reset" | "confirmation", to: string, mail: 
   })());
 }
 
+/**
+ * SIGN_UP_EMAILS (a secret, only on staging) lists the addresses that may create an account, comma-separated.
+ * Not set: everyone may. Set but empty: nobody.
+ */
+function maySignUp(email: string): boolean {
+  const list = process.env["SIGN_UP_EMAILS"];
+  return list === undefined || list.split(",").some((e) => e.trim() !== "" && e.trim().toLowerCase() === email.toLowerCase());
+}
+
 /** Longest values of account fields; the name is shown next to every review and comment. */
 const PROFILE_LIMITS: Record<string, [field: string, max: number][]> = {
   "/sign-up/email": [["name", 200], ["username", 200], ["image", 512], ["email", 320]],
@@ -263,6 +272,10 @@ export const auth = betterAuth({
       const isReset  = ctx.path === "/reset-password";
       const isChange = ctx.path === "/change-password";
       if (!isSignUp && !isReset && !isChange) return;
+
+      if (isSignUp && !maySignUp(String(ctx.body?.email))) {
+        throw new APIError("FORBIDDEN", { message: "Sign-up is limited to approved e-mail addresses", code: "SIGN_UP_NOT_ALLOWED" });
+      }
 
       const password = (isSignUp ? ctx.body?.password : ctx.body?.newPassword) as unknown;
 

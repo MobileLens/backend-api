@@ -93,6 +93,7 @@ const PL: Record<string, string> = {
   INVALID_PASSWORD:          "Nieprawidłowe hasło",
   INVALID_EMAIL:             "Nieprawidłowy adres e-mail",
   INVALID_TOKEN:             "Nieprawidłowy lub wygasły token",
+  SIGN_UP_NOT_ALLOWED:       "Rejestracja jest możliwa tylko dla zatwierdzonych adresów e-mail",
   EMAIL_NOT_VERIFIED:        "Adres e-mail nie został potwierdzony",
   USER_ALREADY_EXISTS:       "Użytkownik z tym adresem e-mail już istnieje",
   USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: "Użytkownik z tym adresem e-mail już istnieje",
