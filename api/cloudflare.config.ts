@@ -94,8 +94,8 @@ export default defineConfig(({ mode }) => {
         ADDRESS_LIMITS: bindings.text("true"),
         // "true": photo_reviewed and review_comment notifications. Only once the apps support them.
         NEW_NOTIFICATION_TYPES: bindings.text("false"),
-        // "true": a phone picture needs a source, author and licence. Only once the web panel sends them.
-        REQUIRE_IMAGE_SOURCE: bindings.text("false"),
+        // "true": a new phone picture needs a source, author and licence
+        REQUIRE_IMAGE_SOURCE: bindings.text("true"),
         // "true": camera submissions are approved automatically when several people agree, except for lenses
         // that a moderator has dealt with (services/cameraAggregation.ts)
         AUTO_AGGREGATION: bindings.text("true"),

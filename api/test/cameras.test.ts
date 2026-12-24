@@ -206,7 +206,7 @@ test("deleting a camera removes its photos from the database and the disk", asyn
   assert.ok((await api.storedFiles()).some((f) => f.includes(up.body.objectKey)));
   assert.equal((await api.request("DELETE", `/api/cameras/${id}`, { token: u.token })).status, 403);
   const r = await api.request("DELETE", `/api/cameras/${id}`, { token: mod.token });
-  assert.deepEqual(r.body, { ok: true, deletedPhotos: 1, deletedVideos: 0 });
+  assert.deepEqual(r.body, { ok: true, deletedPhotos: 1 });
   assert.deepEqual((await api.storedFiles()).filter((f) => f.includes(id)), [`trash/photos/${up.body.objectKey}`]);
   assert.equal((await api.request("DELETE", `/api/cameras/${id}`, { token: mod.token })).body.code, "CAMERA_NOT_FOUND");
 });

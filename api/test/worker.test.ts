@@ -129,8 +129,21 @@ test("both scheduled jobs run: views are added every 5 minutes, old counters go 
   const worker = await mf.getWorker();
   for (const cron of crons) assert.equal((await worker.scheduled({ cron, scheduledTime: new Date() })).outcome, "ok");
   assert.equal(await views(), 1);
+  const trending = await (await fetch(`${base}/api/smartphones?sort=trending`)).json() as { data: { id: string; recentViewCount: number }[] };
+  assert.deepEqual(trending.data.map((p) => [p.id, p.recentViewCount]), [[id, 1]]);
   assert.equal(await db.prepare("SELECT 1 FROM counter WHERE key = 'old'").first(), null);
   assert.doesNotMatch(log, /\[cron\]/);
+});
+
+test("with the settings we deploy, a phone picture needs its source, author and licence", async () => {
+  const mod = await signUp("moderator@example.com");
+  await db.prepare("UPDATE user SET role = 'moderator' WHERE id = ?").bind(mod.user.id).run();
+  const phone = { brandName: "Google", modelName: "Pixel 9", imageUrl: "https://example.com/1.jpg" };
+  const refused = await post("/api/smartphones", phone, mod.token);
+  const { code, field } = (await refused.json()) as { code: string; field: string };
+  assert.deepEqual([refused.status, code, field], [400, "MISSING_FIELDS", "imageSourceUrl"]);
+  const added = await post("/api/smartphones", { ...phone, imageSourceUrl: "https://example.com", imageAuthor: "Ann", imageLicence: "CC BY" }, mod.token);
+  assert.equal(added.status, 201, await added.text());
 });
 
 test("the request log has the path but never the query string", async () => {

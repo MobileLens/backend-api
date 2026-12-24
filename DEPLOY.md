@@ -112,7 +112,7 @@ Older Workers can read the schema but do not resolve the new equivalents. Keep e
 
 On staging, repeat the foreign-key and catalogue count checks above. Verify that a 6.86 mm lens with a
 24 mm EXIF equivalent still returns 24 mm after adding 9.6 × 7.2 mm active dimensions, including in an exact
-24 mm search. Enable [new mobile submissions](api/IOS_LENS_EQUIVALENCE.md) only after the Worker is live.
+24 mm search. Enable [new mobile submissions](docs/IOS_LENS_EQUIVALENCE.md) only after the Worker is live.
 
 ## First administrator
 
@@ -170,7 +170,7 @@ The values are in `cloudflare.config.ts`, with descriptions. A change takes effe
 |---|---|
 | `EMAIL_VERIFICATION` | on in staging and production; turn it off only if e-mail stops working |
 | `NEW_NOTIFICATION_TYPES` | when both apps and the website support `photo_reviewed` and `review_comment` |
-| `REQUIRE_IMAGE_SOURCE` | when the web panel sends the source, author and licence of a phone picture |
+| `REQUIRE_IMAGE_SOURCE` | on: a new phone picture needs a source, author and licence. The website published before December 2026 doesn't send them, so moderators can't add pictures there: publish the new website right after the first deployment with this on |
 | `AUTO_AGGREGATION` | on: at least 3 people who agree approve a camera, unless a moderator has submitted, corrected, reviewed or deleted that lens; turn it off if moderators should review every submission |
 
 Cloudflare counts the per-minute limits (`api/src/lib/limits.ts`) separately in each location and approximately. Daily, sign-in and

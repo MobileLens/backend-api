@@ -8,9 +8,9 @@ thumbnails from Cloudflare Images, e-mail from Email Service.
 | `api/` | code, migrations (`drizzle/`) and tests (`test/`) |
 | `api/cloudflare.config.ts` | all settings, with descriptions |
 | `api/scripts/migrate.ts` | restoring a D1 database backup |
-| `api/MOBILENS_API_FOR_FRONTEND.md` | description of the API for the apps and the website |
-| [iOS camera guide](api/IOS_CAMERA_MODEL.md) | Swift, AVFoundation, Image I/O and migration checks |
-| [Android camera guide](api/ANDROID_CAMERA_MODEL.md) | Kotlin, Camera2, ExifInterface and migration checks |
+| `docs/MOBILENS_API_FOR_FRONTEND.md` | description of the API for the apps and the website |
+| [iOS camera guide](docs/IOS_CAMERA_MODEL.md) | Swift, AVFoundation, Image I/O and migration checks |
+| [Android camera guide](docs/ANDROID_CAMERA_MODEL.md) | Kotlin, Camera2, ExifInterface and migration checks |
 | `DEPLOY.md` | deployment, switch day, backups, restoring |
 | `CLAUDE.md` | rules for AI agents working in this repository |
 

@@ -4,7 +4,7 @@ import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import { smartphone, camera, brand, photo, smartphoneBuildModel } from "../db/schema.js";
 import { eq, and, sql, desc, asc, gte, type SQL, inArray } from "drizzle-orm";
-import { requireRole, requireAuth, hasRole } from "../middleware/requireAuth.js";
+import { requireRole, requireAuth, hasRole, optionalUser } from "../middleware/requireAuth.js";
 import { publicUrl, variantUrl } from "../lib/storage.js";
 import { detachPhoneFromReviews } from "../services/reviewPhones.js";
 import { deleteCameraRows, deleteFiles } from "../services/cameraDeletion.js";
@@ -19,6 +19,7 @@ import {
 import { brandIdsNamed, dropBrandIfAbandoned, findBrandId, newBrand, takeNewBrand } from "../services/brands.js";
 import { giveBackDaily, usageDay } from "../services/dailyUsage.js";
 import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
+import { photoNotBlockedBy } from "../services/photoBlocks.js";
 import { addView } from "../services/phoneViews.js";
 import { abandonedPicture } from "../services/pictures.js";
 import { clientIp } from "../lib/clientIp.js";
@@ -34,7 +35,7 @@ import { randomUUID } from "node:crypto";
 const smartphonesRouter = new Hono<{ Variables: HonoVariables }>();
 type Ctx = Context<{ Variables: HonoVariables }>;
 
-// The catalogue holds no user-dependent data, so answers may be kept
+// The catalogue holds no user-dependent data (except the gallery for someone signed in), so answers may be kept
 // briefly in the client's cache; the ETag allows refreshing them with a 304 without a body.
 // The times are short so that moderators' changes (verification, new cameras) show quickly.
 const CATALOGUE_CACHE = "public, max-age=30, stale-while-revalidate=120";
@@ -194,16 +195,21 @@ function galleryFilter(c: Ctx, smartphoneId: string, statusCond: SQL): { where: 
 }
 
 // Photo gallery: photo has no smartphoneId, so the join goes through camera.
+// Signed-in users see which photos are theirs (isMine) and don't see uploaders they blocked. Who uploaded the others is
+// not public, so don't return uploaderId: reviews pair the same id with a name.
 // thumbUrl (480 px) and mediumUrl (1280 px) are WebP thumbnails; null when the format has none, then use url.
 smartphonesRouter.get("/:id/photos", async (c) => {
   const id = await currentPhoneId(c.req.param("id") as string);
   const { page, limit, offset } = clampPage(c, 20, 50);
   const f = galleryFilter(c, id, eq(photo.status, "verified"));
   if ("error" in f) return f.error;
+  const viewerId = (await optionalUser(c))?.id ?? null;
+  const where = and(f.where, photoNotBlockedBy(viewerId));
 
   const rows = await db
     .select({
       id:         photo.id,
+      uploaderId: photo.uploaderId, // only for isMine
       cameraId:   photo.cameraId,
       cameraType: camera.type,
       facing:     camera.facing,
@@ -221,17 +227,20 @@ smartphonesRouter.get("/:id/photos", async (c) => {
     })
     .from(photo)
     .innerJoin(camera, eq(photo.cameraId, camera.id))
-    .where(f.where)
+    .where(where)
     .orderBy(desc(photo.uploadDate), asc(photo.id))
     .limit(limit)
     .offset(offset);
   const total = (await db.select({ n: sql<number>`count(*)` }).from(photo)
-    .innerJoin(camera, eq(photo.cameraId, camera.id)).where(f.where))[0]?.n ?? 0;
+    .innerJoin(camera, eq(photo.cameraId, camera.id)).where(where))[0]?.n ?? 0;
 
-  publicCache(c);
+  if (viewerId) c.header("Cache-Control", "private, no-cache");
+  else publicCache(c);
+  c.header("Vary", "Authorization", { append: true });
   return c.json({
-    data: rows.map(({ storageUrl, ...r }) => ({
+    data: rows.map(({ storageUrl, uploaderId, ...r }) => ({
       ...r,
+      isMine:    uploaderId === viewerId,
       url:       publicUrl(storageUrl),
       thumbUrl:  variantUrl(storageUrl, "w480", true),
       mediumUrl: variantUrl(storageUrl, "w1280", true),
@@ -286,7 +295,7 @@ function readImageSource(c: Ctx, body: Record<string, unknown>): ImageSource | R
   return out;
 }
 
-/** Source of a new picture: required only with REQUIRE_IMAGE_SOURCE=true, because the current web panel doesn't send it. */
+/** Source of a new picture: required with REQUIRE_IMAGE_SOURCE=true. */
 function missingImageSource(c: Ctx, source: ImageSource): Response | null {
   if (process.env["REQUIRE_IMAGE_SOURCE"] !== "true") return null;
   const field = imageSourceKeys.find((k) => !source[k]);

@@ -35,7 +35,7 @@ npm test
 - Everything in the repository is in English: code, comments, messages, documentation, commits. The exception is text for users, which is
   in Polish and English: error messages (`src/lib/i18n.ts`) and e-mails (`src/lib/auth.ts`, `src/lib/mailer.ts`). Polish letters in tests are deliberate.
 - Comments say why, not what. Keep them short.
-- When the API changes, update `api/MOBILENS_API_FOR_FRONTEND.md` in the same change. Installed apps can't be updated at once, so
+- When the API changes, update `docs/MOBILENS_API_FOR_FRONTEND.md` in the same change. Installed apps can't be updated at once, so
   add fields instead of renaming or removing them.
 
 ## Commands

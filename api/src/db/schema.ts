@@ -108,9 +108,8 @@ export const smartphone = sqliteTable("smartphone", {
   index("idx_smartphone_sort_key").on(t.sortKey, t.id),
   index("idx_smartphone_brand").on(t.brandId),
   index("idx_smartphone_added_by").on(t.addedBy),
-  // list sorting: name ignoring letter case / popular / new
+  // list sorting: name ignoring letter case / new
   index("idx_smartphone_name_nocase").on(sql`${t.modelName} COLLATE NOCASE`, t.id),
-  index("idx_smartphone_trending").on(sql`${t.viewCount} DESC`, sql`${t.createdAt} DESC`, t.id),
   index("idx_smartphone_new").on(sql`${t.releaseDate} DESC`, sql`${t.createdAt} DESC`, t.id),
 ]);
 
@@ -213,7 +212,7 @@ export const camera = sqliteTable("camera", {
   index("idx_camera_sensor").on(t.sensorId),
   index("idx_camera_submitter").on(t.submitterId),
   index("idx_camera_status").on(t.status),
-  index("idx_camera_phone_status").on(t.smartphoneId, t.status),
+  index("idx_camera_phone_lens").on(t.smartphoneId, t.status, t.facing, t.type),
 ]);
 
 // Defined in 0018. The API, search, facets and aggregation all read the same D1 calculation.
@@ -457,6 +456,20 @@ export const userBlock = sqliteTable("user_block", {
   index("idx_user_block_blocked").on(t.blockedId),
 ]);
 
+// blocker_id does not see gallery photos by uploader_id. Separate from user_block, because who uploaded a photo is not
+// public: the user gets only `id` and the photo they used, never the uploader (services/photoBlocks.ts).
+export const photoBlock = sqliteTable("photo_block", {
+  id: text("id").primaryKey(),
+  blockerId: text("blocker_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  uploaderId: text("uploader_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  photoId: text("photo_id").references(() => photo.id, { onDelete: "set null" }),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+}, (t) => [
+  uniqueIndex("idx_photo_block_pair").on(t.blockerId, t.uploaderId),
+  index("idx_photo_block_uploader").on(t.uploaderId),
+  index("idx_photo_block_photo").on(t.photoId),
+]);
+
 // ── Technical tables (Cloudflare) ────────────────────────────────────────────
 
 // Version numbers of table groups. Triggers from migration 0012 increase them (drizzle doesn't know them); see db/atomically.ts.
@@ -482,6 +495,14 @@ export const phoneViewPending = sqliteTable("phone_view_pending", {
   smartphoneId: text("smartphone_id").primaryKey().references(() => smartphone.id, { onDelete: "cascade" }),
   n: integer("n").notNull(),
 });
+
+// Views per phone and day (UTC, "2026-12-24"), for sort=trending (services/phoneViews.ts).
+// WITHOUT ROWID (added by hand in migration 0020): a row is read and written once, not in the table and its index.
+export const phoneViewDay = sqliteTable("phone_view_day", {
+  smartphoneId: text("smartphone_id").notNull().references(() => smartphone.id, { onDelete: "cascade" }),
+  day: text("day").notNull(),
+  n: integer("n").notNull(),
+}, (t) => [primaryKey({ columns: [t.smartphoneId, t.day] })]);
 
 // Images uploaded for reviews but not saved in any. Saving one in a review deletes the row, taking it out brings the row back;
 // files older than 7 days are deleted by services/reviewImageCleanup.ts.

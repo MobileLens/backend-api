@@ -75,7 +75,7 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
   const ids = rows.map((r) => r.id);
 
   const [authorRows, likeRows, commentRows, likedRows, media, phoneLists] = await Promise.all([
-    db.select({ id: user.id, name: user.name }).from(user).where(inList(user.id, [...new Set(rows.map((r) => r.authorId))])),
+    db.select({ id: user.id, name: user.name, deleted: user.isDeletedUser }).from(user).where(inList(user.id, [...new Set(rows.map((r) => r.authorId))])),
     db.select({ id: reviewLike.reviewId, n: sql<number>`count(*)` }).from(reviewLike)
       .where(inList(reviewLike.reviewId, ids)).groupBy(reviewLike.reviewId),
     db.select({ id: reviewComment.reviewId, n: sql<number>`count(*)` }).from(reviewComment)
@@ -87,7 +87,7 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
     db.select().from(reviewMedia).where(inList(reviewMedia.reviewId, ids)),
     phonesOfReviews(ids),
   ]);
-  const authors = new Map(authorRows.map((u) => [u.id, u.name]));
+  const authors = new Map(authorRows.map((u) => [u.id, u]));
   const likes = new Map(likeRows.map((r) => [r.id, r.n]));
   const comments = new Map(commentRows.map((r) => [r.id, r.n]));
   const liked = new Set(likedRows.map((r) => r.id));
@@ -112,7 +112,8 @@ async function decorate(rows: ReviewRow[], viewer: Viewer, opts: DecorateOpts = 
     const base = {
       ...row,
       ...(isMod || r.authorId === viewerId ? { statusReason, approvalRequired: needsApproval(r) } : {}),
-      authorName:   authors.get(r.authorId) ?? null,
+      authorName:   authors.get(r.authorId)?.name ?? null,
+      authorDeleted: authors.get(r.authorId)?.deleted ?? false, // the name alone could be anyone's
       likeCount:    likes.get(r.id) ?? 0,
       commentCount: comments.get(r.id) ?? 0,
       likedByMe:    liked.has(r.id),
@@ -256,7 +257,7 @@ async function commentPage(reviewId: string, page: number, limit: number, viewer
   const rows = await db
     .select({
       id: reviewComment.id, reviewId: reviewComment.reviewId, authorId: reviewComment.authorId,
-      authorName: user.name, content: reviewComment.content, createdAt: reviewComment.createdAt,
+      authorName: user.name, authorDeleted: user.isDeletedUser, content: reviewComment.content, createdAt: reviewComment.createdAt,
     })
     .from(reviewComment)
     .innerJoin(user, eq(reviewComment.authorId, user.id))
@@ -297,7 +298,7 @@ reviewsRouter.post("/:id/comments", requireAuth, limitUser("comments"), limitDai
     await notifyGrouped(row.authorId, "review_comment",
       { reviewId: id, commentId: comment.id, authorId: u.id, authorName: u.name }, ["reviewId"]);
   }
-  return c.json({ ...comment, authorName: u.name }, 201);
+  return c.json({ ...comment, authorName: u.name, authorDeleted: false }, 201);
 });
 
 // ── Likes ────────────────────────────────────────────────────────────────────

@@ -3,7 +3,7 @@ import { atomically, type Writes } from "../db/atomically.js";
 import { inList, isForeignKeyError, rawStatement } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import {
-  brand, camera, cameraVideoMode, favorite, notification, phoneViewPending, report, review, smartphone, smartphoneBuildModel,
+  brand, camera, cameraVideoMode, favorite, notification, phoneViewDay, phoneViewPending, report, review, smartphone, smartphoneBuildModel,
 } from "../db/schema.js";
 import { publicUrl, variantUrl } from "../lib/storage.js";
 import { dropBrandIfAbandoned } from "./brands.js";
@@ -230,6 +230,9 @@ export async function mergeSmartphones(targetId: string, sourceId: string, userI
       rawStatement(sql`INSERT INTO ${phoneViewPending} (smartphone_id, n)
         SELECT ${targetId}, n FROM ${phoneViewPending} WHERE smartphone_id = ${sourceId}
         ON CONFLICT (smartphone_id) DO UPDATE SET n = n + excluded.n`),
+      rawStatement(sql`INSERT INTO ${phoneViewDay} (smartphone_id, day, n)
+        SELECT ${targetId}, day, n FROM ${phoneViewDay} WHERE smartphone_id = ${sourceId}
+        ON CONFLICT (smartphone_id, day) DO UPDATE SET n = n + excluded.n`),
       db.update(smartphone).set({
         viewCount:   sql`${smartphone.viewCount} + (SELECT s.view_count FROM ${smartphone} s WHERE s.id = ${sourceId})`,
         imageUrl, imageSourceUrl, imageAuthor, imageLicence,

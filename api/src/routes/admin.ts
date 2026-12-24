@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { atomically } from "../db/atomically.js";
+import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import {
   user, session, roleChangeLog, photo, camera, smartphone, review, userBan, promotionOffer, visitLog,
@@ -46,7 +47,16 @@ function userMatches(q: string): SQL | undefined {
     variants.map((v) => sql`instr(lower(${col}), lower(${v})) > 0`)));
 }
 
-// Without parameters all users as an array; with ?page=, ?limit= or ?q= a page {data, page, limit, total}, newest first.
+/** The people behind these ids, for lists that only store ids. */
+async function usersById(ids: (string | null)[]) {
+  const known = [...new Set(ids.filter((id): id is string => id !== null))];
+  const rows = await db.select({ id: user.id, name: user.name, username: user.username }).from(user).where(inList(user.id, known));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  return (id: string | null) => (id === null ? null : byId.get(id) ?? null);
+}
+
+// Without parameters all users as an array; with any of ?page=, ?limit=, ?q=, ?role=, ?deleted=0 (without deleted
+// accounts) a page {data, page, limit, total}, newest first.
 adminRouter.get("/users", async (c) => {
   const query = db.select({
     id:        user.id,
@@ -57,7 +67,7 @@ adminRouter.get("/users", async (c) => {
     createdAt: user.createdAt,
     isDeleted: user.isDeletedUser,
   }).from(user);
-  if (!wantsPage(c, ["page", "limit", "q"])) return c.json(await query);
+  if (!wantsPage(c, ["page", "limit", "q", "role", "deleted"])) return c.json(await query);
 
   const p = parsePage(c);
   if (!p) return invalidPage(c);
@@ -65,7 +75,19 @@ adminRouter.get("/users", async (c) => {
   if (q.length > USER_QUERY_MAX) {
     return fail(c, 400, "INVALID_FIELD", `q must be at most ${USER_QUERY_MAX} characters`, { field: "q" });
   }
-  const where = q ? userMatches(q) : undefined;
+  const role = c.req.query("role") as Role | undefined;
+  if (role !== undefined && !VALID_ROLES.includes(role)) {
+    return fail(c, 400, "INVALID_FILTER", `role must be one of: ${VALID_ROLES.join(", ")}`, { field: "role" });
+  }
+  const deleted = c.req.query("deleted");
+  if (deleted !== undefined && deleted !== "0") {
+    return fail(c, 400, "INVALID_FILTER", "deleted can only be 0", { field: "deleted" });
+  }
+  const where = and(
+    q ? userMatches(q) : undefined,
+    role && eq(user.role, role),
+    deleted === "0" ? eq(user.isDeletedUser, false) : undefined,
+  );
   const data = await query.where(where).orderBy(desc(user.createdAt), desc(user.id)).limit(p.limit).offset(p.offset);
   return c.json({ data, page: p.page, limit: p.limit, total: await count(user, where) });
 });
@@ -141,7 +163,8 @@ adminRouter.get("/promotions", async (c) => {
     createdAt: promotionOffer.createdAt, respondedAt: promotionOffer.respondedAt,
   }).from(promotionOffer).innerJoin(user, eq(promotionOffer.userId, user.id))
     .orderBy(desc(promotionOffer.createdAt)).limit(100);
-  return c.json(rows);
+  const person = await usersById(rows.map((r) => r.offeredBy));
+  return c.json(rows.map((r) => ({ ...r, offeredByUser: person(r.offeredBy) })));
 });
 
 adminRouter.delete("/promotions/:id", limitUser("writes"), async (c) => {
@@ -221,9 +244,11 @@ async function recentBans(limit: number) {
     revokedAt: userBan.revokedAt,
   }).from(userBan).innerJoin(user, eq(userBan.userId, user.id))
     .orderBy(desc(userBan.createdAt)).limit(limit);
+  const person = await usersById(rows.map((r) => r.bannedBy));
   const now = Date.now();
   return rows.map((r) => ({
     ...r,
+    bannedByUser: person(r.bannedBy),
     active: !r.revokedAt && (!r.expiresAt || r.expiresAt.getTime() > now),
   }));
 }
@@ -292,7 +317,6 @@ adminRouter.delete("/users/:id", requireRole("admin"), limitUser("writes"), asyn
 });
 
 // Photos waiting for verification, oldest first. ?page= / ?limit= paginate the photos and add page, limit, total.
-// `videos` is always empty (videos can no longer be uploaded), but the web panel reads this field.
 adminRouter.get("/media/pending", async (c) => {
   const pending = eq(photo.status, "pending");
   const query = db.select().from(photo).where(pending).orderBy(asc(photo.uploadDate), asc(photo.id));
@@ -301,7 +325,6 @@ adminRouter.get("/media/pending", async (c) => {
     photos: rows.map((p) => ({
       ...p, url: mediaUrl(p.storageUrl, false), thumbUrl: variantUrl(p.storageUrl, "w480", false),
     })),
-    videos: [],
   });
   if (!wantsPage(c)) return c.json(present(await query));
 
@@ -440,7 +463,8 @@ adminRouter.patch("/media/photos/:id/metadata", limitUser("writes"), async (c) =
 
 adminRouter.get("/role-log", requireRole("admin"), async (c) => {
   const rows = await db.select().from(roleChangeLog);
-  return c.json(rows);
+  const person = await usersById(rows.flatMap((r) => [r.targetId, r.changedBy]));
+  return c.json(rows.map((r) => ({ ...r, targetUser: person(r.targetId), changedByUser: person(r.changedBy) })));
 });
 
 export { adminRouter };

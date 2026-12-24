@@ -376,3 +376,29 @@ for (const mode of ["self", "admin"] as const) {
     assert.equal(n.payload.reviewId, reviewId);
   });
 }
+
+test("authorDeleted tells a deleted account from someone who only uses its name", async () => {
+  const [gone, namesake] = [await api.createUser(), await api.createUser({ name: "Deleted Account" })];
+  const [byGone, byNamesake] = [await insertReview(gone.id), await insertReview(namesake.id)];
+  for (const u of [gone, namesake]) await comment(u, byNamesake);
+  const flags = (rows: any[], key: string) => Object.fromEntries(rows.map((r) => [r[key], [r.authorName, r.authorDeleted]]));
+
+  assert.equal((await get(`/api/reviews/${byGone}`)).body.authorDeleted, false);
+  assert.equal((await request("DELETE", "/api/account", { token: gone.token })).status, 200);
+
+  for (const [id, deleted] of [[byGone, true], [byNamesake, false]] as const) {
+    const r = (await get(`/api/reviews/${id}?include=comments`)).body;
+    assert.deepEqual([r.authorName, r.authorDeleted], ["Deleted Account", deleted]);
+  }
+  const phoneId = (await get(`/api/reviews/${byGone}`)).body.smartphoneId;
+  for (const query of ["", "&summary=1", "&summary=1&page=1"]) {
+    const { body } = await get(`/api/reviews?smartphone_id=${phoneId}${query}`);
+    assert.deepEqual(flags(body.data ?? body, "id")[byGone], ["Deleted Account", true], query);
+  }
+  const expected = { [gone.id]: ["Deleted Account", true], [namesake.id]: ["Deleted Account", false] };
+  assert.deepEqual(flags((await get(`/api/reviews/${byNamesake}/comments`)).body.data, "authorId"), expected);
+  assert.deepEqual(flags((await get(`/api/reviews/${byNamesake}?include=comments`)).body.comments.data, "authorId"), expected);
+
+  const added = await request("POST", `/api/reviews/${byNamesake}/comments`, { token: namesake.token, body: { content: "again" } });
+  assert.deepEqual([added.status, added.body.authorDeleted], [201, false]);
+});

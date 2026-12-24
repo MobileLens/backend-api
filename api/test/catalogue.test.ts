@@ -344,5 +344,5 @@ test("a renamed brand is in the list and /names at once", async () => {
 
 test("the list does not show the sort key or who verified a phone", async () => {
   const p = (await search({ brandIds: [F1.brandId] })).body.data[0];
-  assert.deepEqual(Object.keys(p).sort(), ["brandId", "brandName", "createdAt", "id", "imageMediumUrl", "imageThumbUrl", "imageUrl", "modelName", "releaseDate", "verified", "viewCount"]);
+  assert.deepEqual(Object.keys(p).sort(), ["brandId", "brandName", "createdAt", "id", "imageMediumUrl", "imageThumbUrl", "imageUrl", "modelName", "recentViewCount", "releaseDate", "verified", "viewCount"]);
 });

@@ -4,7 +4,7 @@ import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import {
   user, session, account, verification, favorite, review, reviewMedia, reviewComment, notification, promotionOffer,
-  report, userBlock,
+  photoBlock, report, userBlock,
 } from "../db/schema.js";
 import { deleteFiles } from "./cameraDeletion.js";
 
@@ -18,11 +18,12 @@ const DELETED_NAME = "Deleted Account";
  *           reports are deleted; likes and catalogue entries stay.
  *
  * In both modes: sessions, sign-in accounts (password hash, tokens), verification tokens,
- * favourites and the list of people they blocked are deleted. Catalogue entries, photos/video and the role change log stay.
+ * favourites and the lists of people and photo uploaders they blocked are deleted. Catalogue entries, photos/video and the role change log stay.
  * Daily counters (daily_usage) hold no content and disappear by themselves after a week.
  *
  * Blocks others put on this account: in "self" mode they stay, because its reviews and comments stay too;
  * otherwise deleting the account would show them again to people who didn't want to see them. In "admin" mode the content is gone.
+ * Blocks of this account's gallery photos stay in both modes, as the photos do.
  * Reports also stay in "self" mode (the reporter is then "Deleted Account"), so that moderators can handle them.
  *
  * Returns false when the user doesn't exist.
@@ -48,6 +49,7 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
 
     w.add(
       db.delete(userBlock).where(eq(userBlock.blockerId, userId)),
+      db.delete(photoBlock).where(eq(photoBlock.blockerId, userId)),
       // the user's name saved in other people's notifications about comments
       db.update(notification)
         .set({ payload: sql`json_set(${notification.payload}, '$.authorName', ${DELETED_NAME})` })

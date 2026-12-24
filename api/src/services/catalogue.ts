@@ -5,6 +5,7 @@ import { brand, camera, cameraEquivalence, cameraVideoMode, smartphone, smartpho
 import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE, SENSOR_MODEL_MAX } from "../lib/cameraSpec.js";
 import { publicUrl, variantUrl } from "../lib/storage.js";
 import { cachedFixed, cachedSearch } from "./catalogueCache.js";
+import { recentViews } from "./phoneViews.js";
 
 export const CAMERA_TYPES = ["wide", "ultrawide", "tele", "macro", "other"] as const;
 export const FACINGS      = ["back", "front", "other"] as const;
@@ -409,7 +410,7 @@ async function loadSearch(q: CatalogueQuery) {
   // Stable order (second key + id), so that pagination neither loses nor repeats records.
   // The name ignores letter case: "iPhone" and "realme" go to the right place.
   const orderBy =
-    q.sort === "trending" ? [desc(smartphone.viewCount), desc(smartphone.createdAt), asc(smartphone.id)]
+    q.sort === "trending" ? [sql`recent_view_count DESC`, desc(smartphone.viewCount), desc(smartphone.createdAt), asc(smartphone.id)]
   : q.sort === "new"      ? [desc(smartphone.releaseDate), desc(smartphone.createdAt), asc(smartphone.id)]
   // Names in natural order (sort_key = naturalKey of the name, lib/names.ts): "Galaxy S8, S9, S20", "Pixel 9, 10".
   // "brand": brand, then model ("Xiaomi 12" with the model "12" goes to Xiaomi, not to the top of the list).
@@ -423,6 +424,7 @@ async function loadSearch(q: CatalogueQuery) {
       imageUrl:    smartphone.imageUrl,
       releaseDate: smartphone.releaseDate,
       viewCount:   smartphone.viewCount,
+      recentViewCount: recentViews().as("recent_view_count"),
       brandId:     smartphone.brandId,
       brandName:   brand.name,
       verifiedBy:  smartphone.verifiedBy,

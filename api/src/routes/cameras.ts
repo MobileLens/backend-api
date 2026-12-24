@@ -332,7 +332,7 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes")
 
 /**
  * A moderator deletes a camera (lens), e.g. a wrong or duplicated entry.
- * Its video modes and photos (database rows and stored files) go with it. The web panel still reads deletedVideos (always 0).
+ * Its video modes and photos (database rows and stored files) go with it.
  */
 camerasRouter.delete("/:id", requireRole("moderator"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
@@ -340,7 +340,7 @@ camerasRouter.delete("/:id", requireRole("moderator"), limitUser("writes"), asyn
   if (!existing) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
 
   const removed = await deleteCamerasWithMedia([id]);
-  return c.json({ ok: true, deletedPhotos: removed.photos, deletedVideos: 0 });
+  return c.json({ ok: true, deletedPhotos: removed.photos });
 });
 
 export { camerasRouter };

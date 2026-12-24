@@ -20,7 +20,7 @@ export default {
   async scheduled(event) {
     if (event.cron === DAILY_CRON) { await attempt("maintenance", () => runDailyMaintenance()); return; }
     // every 5 minutes
-    await attempt("views", flushViews);
+    await attempt("views", () => flushViews());
     await attempt("variants", () => retryVariants());
     // Approval by agreement of several people, next to the moderators' review from the thesis (BPMN 2.4).
     // It never decides about a lens a moderator has dealt with. AUTO_AGGREGATION=false turns it off.

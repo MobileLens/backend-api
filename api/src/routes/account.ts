@@ -12,6 +12,7 @@ import { fail } from "../lib/errors.js";
 import { notify } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { blockUser, blocksOf, isPublicAuthor, unblockUser } from "../services/blocks.js";
+import { blockUploader, galleryUploader, photoBlocksOf, removePhotoBlock } from "../services/photoBlocks.js";
 import { deleteUserAccount } from "../services/userDeletion.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -90,6 +91,25 @@ accountRouter.delete("/blocks/:userId", requireAuth, limitUser("writes"), async 
   return c.json({ ok: true });
 });
 
+// ── Blocked photo uploaders: their photos are missing from the galleries this user sees. The answers never say who they are ──
+
+accountRouter.get("/photo-blocks", requireAuth, async (c) => c.json(await photoBlocksOf(c.get("user").id)));
+
+accountRouter.post("/photo-blocks", requireAuth, limitUser("writes"), async (c) => {
+  const current = c.get("user");
+  const photoId = (await c.req.json<{ photoId?: unknown } | null>().catch(() => null))?.photoId;
+  if (typeof photoId !== "string" || !photoId) return fail(c, 400, "INVALID_FIELD", "photoId is required", { field: "photoId" });
+  const uploaderId = await galleryUploader(photoId);
+  if (!uploaderId) return fail(c, 404, "NOT_FOUND", "Not found");
+  if (uploaderId === current.id) return fail(c, 400, "CANNOT_BLOCK", "You cannot block yourself");
+  return c.json({ ok: true, id: await blockUploader(current.id, uploaderId, photoId) });
+});
+
+accountRouter.delete("/photo-blocks/:id", requireAuth, limitUser("writes"), async (c) => {
+  await removePhotoBlock(c.get("user").id, c.req.param("id") as string);
+  return c.json({ ok: true });
+});
+
 // Export of the user's personal data (right of access, GDPR).
 accountRouter.get("/export", requireAuth, async (c) => {
   const current = c.get("user");
@@ -130,6 +150,7 @@ accountRouter.get("/export", requireAuth, async (c) => {
     notifications,
     reports,
     blocks: await blocksOf(current.id),
+    photoBlocks: await photoBlocksOf(current.id),
     photos: photos.map(({ storageUrl, ...p }) => ({ ...p, url: p.status === "deleted" ? null : mediaUrl(storageUrl, p.status === "verified") })),
   });
 });

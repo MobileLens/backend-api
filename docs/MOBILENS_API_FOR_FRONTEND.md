@@ -26,7 +26,7 @@ Mobile implementation guides: [iOS (Swift)](IOS_CAMERA_MODEL.md) · [Android (Ko
 
 ## 3. Public data (no auth)
 - `GET /api/brands`, `GET /api/brands/:id` → `Brand` with the number of phones (`phoneCount`, `verifiedPhoneCount`)
-- `GET /api/smartphones?q=&brand_id=&sort=&page=&limit=` (+ filters: `verified`, `variable_aperture`, `optical_zoom`, `video_min_width`, `video_min_fps`; full list in section 11) → a list with `brandName`, `verified`. `sort`: `name` (default, model name) | `brand` (brand, then model) | `trending` | `new`; any other value → `400 INVALID_SORT`
+- `GET /api/smartphones?q=&brand_id=&sort=&page=&limit=` (+ filters: `verified`, `variable_aperture`, `optical_zoom`, `video_min_width`, `video_min_fps`; full list in section 11) → a list with `brandName`, `verified`. `sort`: `name` (default, model name) | `brand` (brand, then model) | `trending` (most views in the last 30 days, then all-time views) | `new`; any other value → `400 INVALID_SORT`
 - `GET /api/smartphones/facets[?verified=true|false]` → filter ranges from values in the catalogue (type `Facets` in section 10); `Cache-Control: public, max-age=300` + `ETag`
 - `GET /api/smartphones/names` → `{names: string[]}`: names of brands (only those with at least one phone) and models of all phones (unverified ones too), each once, exactly as saved, sorted ascending. A dictionary for correcting typos in the search ("smasnug" → "Samsung"). `Cache-Control: public, max-age=300` + a weak `ETag` (`If-None-Match` → `304`).
 - `GET /api/smartphones/:id` (details + approved cameras with `videoModes`). The id of a phone merged into another keeps working: the target phone comes back, with the **new** `id` in the response.
@@ -71,7 +71,7 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
 
 ## 5. Moderator (`moderator`+)
 - `POST|PATCH /api/brands`, `PATCH /api/smartphones/:id` (edit a phone; `PATCH` marks the phone as verified). A phone added by a moderator (`POST`) is verified at once, and only a moderator may set its `imageUrl`.
-- `GET /api/cameras/pending` (each submission has `videoModes`, `samples`, `phone`), `DELETE /api/cameras/:id` (deletes the camera together with its photos and video modes → `{ok, deletedPhotos, deletedVideos}`; `deletedVideos` stays only for compatibility and will go; `404 CAMERA_NOT_FOUND`).
+- `GET /api/cameras/pending` (each submission has `videoModes`, `samples`, `phone`), `DELETE /api/cameras/:id` (deletes the camera together with its photos and video modes → `{ok, deletedPhotos}`; `404 CAMERA_NOT_FOUND`).
 - `PATCH /api/cameras/:id`: edit the specification without changing the status; `PATCH /api/cameras/:id/review` `{status:"approved"|"rejected", reason?, ...corrections}`: handle a `pending` submission (otherwise `409 ALREADY_REVIEWED`). Sample photos are not required; `samples` is only information.
   Both return `{ok:true, camera: Camera & {videoModes: VideoMode[]}}`. Review also returns `mergedInto: string | null`; use the surviving camera ID after a merge.
 - **Video modes** (e.g. adding 4K 60 fps or 1080p 960 fps that the phone didn't report): the optional field `videoModes: [{widthPx, heightPx, fpsMax, note?}]` in both PATCH requests.
@@ -113,7 +113,9 @@ type Brand = { id: string; name: string; logoUrl: string | null;
   phoneCount: number; verifiedPhoneCount: number };   // all phones of the brand / only verified ones
 type PhoneListItem = {              // GET /api/smartphones -> Paged<PhoneListItem> & {total:number; sort:string}
   id: string; modelName: string; imageUrl: string | null; releaseDate: string | null; // "YYYY-MM-DD"
-  viewCount: number; brandId: string; brandName: string | null; createdAt: string; verified: boolean;
+  viewCount: number;                // all-time views
+  recentViewCount: number;          // views in the last 30 days (what sort=trending uses); only in this list and in search
+  brandId: string; brandName: string | null; createdAt: string; verified: boolean;
   imageThumbUrl: string | null;     // 512 px thumbnail (WebP) for cards/lists; null -> use imageUrl
   imageMediumUrl: string | null;    // 1024 px (WebP) for large views (details header); null -> imageUrl
 };
@@ -180,6 +182,7 @@ type PhoneDetail = {                // GET /api/smartphones/:id ; /compare?ids= 
 };
 type PhotoItem = {                  // GET /api/smartphones/:id/photos -> Paged<PhotoItem> (verified only)
   id: string; cameraId: string; cameraType: Camera["type"]; facing: Camera["facing"];
+  isMine: boolean;                  // uploaded by the signed-in user; always false without a token
   widthPx: number; heightPx: number; uploadDate: string; url: string | null;
   thumbUrl: string | null;          // 480 px WebP (gallery grid); null -> url
   mediumUrl: string | null;         // 1280 px WebP (preview); null -> url
@@ -201,7 +204,7 @@ type PhoneSummary = { id: string; modelName: string; brandName: string | null; i
 type Review = {                     // GET /reviews?smartphone_id (array), /reviews/:id, /mine, /pending, /hidden
   id: string; authorId: string; smartphoneId: string; title: string; contentMarkdown: string;
   status: "draft" | "pending" | "published" | "hidden"; createdAt: string; updatedAt: string;
-  authorName: string | null; likeCount: number; commentCount: number; likedByMe: boolean; media: ReviewMedia[];
+  authorName: string | null; authorDeleted: boolean; likeCount: number; commentCount: number; likedByMe: boolean; media: ReviewMedia[];
   phone: PhoneSummary | null;       // the review's main phone (= smartphoneId)
   smartphoneIds: string[];          // all phones of the review, the main one first (ordinary review: 1 item)
   phones: PhoneSummary[];           // the same with names and pictures, in the same order
@@ -212,7 +215,7 @@ type Review = {                     // GET /reviews?smartphone_id (array), /revi
 type ReviewSummary = Omit<Review, "contentMarkdown" | "media"> & {   // lists with ?summary=1
   excerpt: string; coverUrl: string | null; mediaCount: number;
 };
-type Comment = { id: string; reviewId: string; authorId: string; authorName: string; content: string; createdAt: string };
+type Comment = { id: string; reviewId: string; authorId: string; authorName: string; authorDeleted: boolean; content: string; createdAt: string };
 // GET /reviews/:id/comments -> Paged<Comment> ; POST /reviews/:id/comments -> 201 Comment ;
 // POST|DELETE /reviews/:id/like -> {liked:boolean; likeCount:number}
 // POST /reviews -> 201 (review row + smartphoneIds, isComparison); PATCH /reviews/:id -> {ok:true; status; review: Review}
@@ -242,11 +245,11 @@ type PromotionOffer = { id: string; userId: string; offeredBy: string | null; st
 // POST /upload/device-image/upload -> 201 {objectKey; storageUrl; url; imageThumbUrl; imageMediumUrl}   (use storageUrl as the phone's imageUrl or the brand's logoUrl)
 
 // ── moderator / admin ──
-// GET /admin/media/pending -> {photos: (PhotoRow & {url; thumbUrl})[]; videos: []}   (videos always empty, will go; ?page/&limit: section 19)
+// GET /admin/media/pending -> {photos: (PhotoRow & {url; thumbUrl})[]}   (?page/&limit: section 19)
 //   PhotoRow = {id,uploaderId,cameraId,storageUrl,exifFocalLength,exifAperture,exifIso,exifShutterSpeed,exifDigitalZoom,widthPx,heightPx,uploadDate,status,reviewReason}  ; url = signed link, 1 h
 // PATCH /admin/media/photos/:id -> {ok:true} ; .../metadata body: {cameraId?,exifFocalLength?,exifAperture?,exifIso?,exifShutterSpeed?,exifDigitalZoom? (1–100 or null, otherwise 400),widthPx?,heightPx?}
 type AdminUser = { id: string; name: string; email: string; username: string | null; role: Role; createdAt: string; isDeleted: boolean };
-// GET /admin/users -> AdminUser[] ; with ?page, ?limit or ?q -> Paged<AdminUser> & {total:number}   (section 19)
+// GET /admin/users -> AdminUser[] ; with ?page, ?limit, ?q, ?role or ?deleted=0 -> Paged<AdminUser> & {total:number}   (section 19)
 // PATCH /admin/users/:id/role {role} -> 200 {ok;previousRole;newRole}  OR 202 {ok;status:"pending";offerId} (promotion user->reviewer = an offer)
 // GET /admin/promotions -> (PromotionOffer & {userName:string})[] ; DELETE /admin/promotions/:id -> {ok:true}
 type Ban = { id: string; userId: string; userName?: string; reason: string; bannedBy: string; createdAt: string; expiresAt: string | null; revokedAt?: string | null; active?: boolean };
@@ -256,13 +259,13 @@ type Stats = { visitsLast24h: number; visitsLastWeek: number; activeUsers: numbe
   databaseSubmissions: number; pendingSubmissions: number; phonesInDatabase: number };
 // GET /admin/stats -> Stats ; GET /admin/dashboard -> {reviewSubmissions: Review-like[]; recentBans: Ban[]; hiddenReviews: Review-like[]; stats: Stats}
 // GET /admin/role-log -> {id,targetId,previousRole,newRole,changedAt,changedBy}[]
-// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, reports, blocks}
+// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, reports, blocks, photoBlocks}
 // simple confirmations: {ok:true}   (DELETEs, PATCH /smartphones/:id, PATCH /brands/:id)
 // POST /brands -> 201 Brand ; POST /smartphones -> 201|200 {id,brandId,addedBy,verifiedBy,modelName,imageUrl,imageThumbUrl,imageMediumUrl,imageSourceUrl,imageAuthor,imageLicence,buildModels,releaseDate,viewCount,createdAt,verified:boolean,existing:boolean}
 ```
 
 Notes:
-- `GET /api/smartphones/:id` does **not** count views. `POST /api/smartphones/:id/view` does (once, on entering the details screen) → `{counted:boolean}`. Without it "Trending" doesn't change. `viewCount` in responses grows with a delay of up to 5 minutes.
+- `GET /api/smartphones/:id` does **not** count views. `POST /api/smartphones/:id/view` does (once, on entering the details screen) → `{counted:boolean}`. Without it "Trending" doesn't change. `viewCount` and `recentViewCount` grow with a delay of up to 5 minutes. Next to phones sorted by `trending` show `recentViewCount`, because `viewCount` doesn't follow that order. Views are counted per day from the first version with this field, so right after it goes live the order is still mostly by all-time views.
 - An error always has the shape `{error:string; code:string; field?:string}` (section 1). Camera validation: `code:"INVALID_FIELD"` + `field`.
 - A phone's `verified` field = `verifiedBy !== null` (a moderator calls `PATCH /smartphones/:id`).
 
@@ -552,7 +555,7 @@ Old fields and response shapes work as before, apart from the removed video endp
 - Removed (→ `404`): `POST /api/upload/video/upload`, `GET /api/smartphones/:id/videos`, `PATCH /api/admin/media/videos/:id` and `…/metadata`.
 - `POST /api/upload/review-media/upload` accepts only images (JPEG, PNG, WebP, GIF, HEIC, AVIF, max 60 MB); a video → `400 UNSUPPORTED_MEDIA_TYPE`. `type` in the response is always `"photo"`.
 - `mediaItems` with `type: "video"` or a video's key → `400 INVALID_MEDIA`.
-- `GET /api/admin/media/pending` still has `videos: []`, and `DELETE /api/cameras/:id` still `deletedVideos` (always 0), as long as the web panel reads them.
+- `GET /api/admin/media/pending` no longer has `videos`, and `DELETE /api/cameras/:id` no longer has `deletedVideos`.
 
 **Images**
 - File max 60 MB (whole request 61 MB) → `413 FILE_TOO_LARGE`.
@@ -609,10 +612,18 @@ Old fields and response shapes work as before, apart from the removed video endp
   ```
 - `PATCH /api/admin/reports/:id {status: "resolved" | "dismissed"}` → `{ok, status}`; `404 REPORT_NOT_FOUND`, `409 REPORT_ALREADY_CLOSED`. Closes one report, not all reports of the item.
 - A moderator can now delete a comment too (before: the author or an admin): show them the button.
+- Closed reports, ended bans and role changes are deleted after 3 years, so they disappear from the panel's lists and closed reports from the data export.
 
 **Blocking users**
 - `GET /api/account/blocks` → `{userId, name, createdAt}[]` (newest first), `POST` / `DELETE /api/account/blocks/:userId` → `{ok: true}`. Errors: `400 CANNOT_BLOCK` (e.g. yourself), `404 USER_NOT_FOUND` (there is no such person, or they have no published review or comment, so there is nothing to hide).
 - Reviews and comments of blocked people disappear from this user's lists, so **send the token also** in `GET /api/reviews?smartphone_id=` and `GET /api/reviews/:id/comments`. A direct link to a review keeps working.
+- Reviews and comments have `authorDeleted`: `true` when the author deleted their account. Don't offer to block them, and don't tell it from the name "Deleted Account", which anyone can use.
+
+**Gallery photos: your own and blocked uploaders** (2026-12-24)
+- **Send the token in `GET /api/smartphones/:id/photos`**: `isMine` marks the user's own photos (don't offer to report or block them), and photos of uploaders they blocked are left out, also from `total`. With a token the answer is `private, no-cache`; without one it is cached publicly as before.
+- Who uploaded a photo is not public, so the API never says it. Block through the photo: `POST /api/account/photo-blocks {photoId}` → `{ok: true, id}` hides all photos by the same person. Errors: `400 INVALID_FIELD` (`field: "photoId"`), `400 CANNOT_BLOCK` (your own photo), `404 NOT_FOUND` (not in the gallery).
+- `GET /api/account/photo-blocks` → `{id, createdAt, photo: {id, url, thumbUrl, mediumUrl} | null}[]` (newest first; `photo` = the one the block came from, `null` once it is gone). `DELETE /api/account/photo-blocks/:id` → `{ok: true}`.
+- Photo blocks don't hide reviews or comments, and blocks of authors don't hide photos. This is deliberate: otherwise what disappears would reveal whose photos they are. Say so in the interface.
 
 **Decision reasons**
 - A moderator can add `reason` (max 500 characters) in `PATCH /api/cameras/:id/review`, `PATCH /api/reviews/:id` and `PATCH /api/admin/media/photos/:id`. Too long → `400 INVALID_FIELD`, `field: "reason"`.
@@ -628,10 +639,11 @@ Old fields and response shapes work as before, apart from the removed video endp
 - `GET /api/brands`: `phoneCount` and `verifiedPhoneCount`: brand lists with counters no longer need to fetch all phones.
 - Brands are recognised regardless of letter case, extra spaces and invisible characters. `POST` / `PATCH /api/brands` with a taken name → `409 BRAND_EXISTS` (`field: "name"`); `DELETE` of a brand with phones → `409 BRAND_IN_USE`. A brand without a logo disappears together with its last phone.
 - The id of a merged phone keeps working in details, comparison, gallery, favourites, reviews and cameras. The response already has the new `id`: remember it.
-- A phone picture has a source: `imageSourceUrl` (http(s), max 512), `imageAuthor` (256), `imageLicence` (128) in `POST` / `PATCH /api/smartphones` (moderator) and in phone details. When the server has `REQUIRE_IMAGE_SOURCE` on, a new picture without all of them → `400 MISSING_FIELDS` + `field`.
+- A phone picture has a source: `imageSourceUrl` (http(s), max 512), `imageAuthor` (256), `imageLicence` (128) in `POST` / `PATCH /api/smartphones` (moderator) and in phone details. A new picture needs all three (`REQUIRE_IMAGE_SOURCE`, on everywhere), otherwise → `400 MISSING_FIELDS` + `field`.
 
 **Panel: pages and model codes**
-- `GET /api/admin/users?page=&limit=&q=` (`q`: name, e-mail or username, max 100 characters) and `GET /api/cameras/pending?page=&limit=` → `{data, page, limit, total}`; `GET /api/admin/media/pending?page=&limit=` → `{photos, videos: [], page, limit, total}`. Limit 1–100, default 50; a bad value → `400 INVALID_PAGE`. Without parameters, the old shape (the whole list).
+- `GET /api/admin/users?page=&limit=&q=&role=&deleted=0` (`q`: name, e-mail or username, max 100 characters; `role`: only that role; `deleted=0`: without deleted accounts; a bad value of the last two → `400 INVALID_FILTER` + `field`) and `GET /api/cameras/pending?page=&limit=` → `{data, page, limit, total}`; `GET /api/admin/media/pending?page=&limit=` → `{photos, page, limit, total}`. Limit 1–100, default 50; a bad value → `400 INVALID_PAGE`. Without parameters, the old shape (the whole list).
+- Who did it, so a panel needs no list of all users: `offeredByUser` in `GET /api/admin/promotions`, `bannedByUser` in `GET /api/admin/bans`, `targetUser` and `changedByUser` in `GET /api/admin/role-log`: `{id, name, username} | null`. (2026-12-24)
 - `GET /api/admin/build-models?page=&limit=` (moderator): recently added codes: `{data: {key, buildModel, createdAt, phone: PhoneSummary | null, addedBy: {id, name} | null}[], page, limit, total}`. `DELETE /api/admin/build-models/:key` (with `encodeURIComponent(key)`) → `{ok: true}` or `404 BUILD_MODEL_NOT_FOUND`.
 
 **Sign-in and e-mails**

@@ -170,6 +170,46 @@ test("users: the old array without parameters, pages and search with them", asyn
   for (const q of ["?page=0", "?limit=0", "?limit=101", "?q=a&page=-1"]) assert.equal((await get(q)).code, "INVALID_PAGE", q);
 });
 
+test("users: pages can be limited to one role and leave out deleted accounts", async () => {
+  const tag = `Filter${randomUUID().slice(0, 8)}`;
+  const reviewer = await api.createUser({ name: `${tag} reviewer`, role: "reviewer" });
+  const plain = await api.createUser({ name: `${tag} user` });
+  const gone = await api.createUser();
+  assert.equal((await api.request("DELETE", `/api/admin/users/${gone.id}`, { token: admin.token })).status, 200);
+  const get = async (query: string) => (await api.request("GET", `/api/admin/users${query}`, { token: mod.token })).body;
+
+  const reviewers = await get(`?role=reviewer&q=${tag}`);
+  assert.deepEqual([reviewers.data.map((u: any) => u.id), reviewers.total], [[reviewer.id], 1]);
+  assert.equal((await get(`?q=${tag}`)).total, 2);
+  assert.ok((await get("?role=reviewer")).data.every((u: any) => u.role === "reviewer")); // enough for a page on its own
+
+  const all = await get("?limit=100"), active = await get("?limit=100&deleted=0");
+  assert.ok(all.data.some((u: any) => u.id === gone.id));
+  assert.ok(!active.data.some((u: any) => u.id === gone.id || u.isDeleted));
+  assert.ok(active.data.some((u: any) => u.id === plain.id));
+  assert.equal(active.total, all.data.filter((u: any) => !u.isDeleted).length);
+
+  assert.deepEqual([(await get("?role=king")).code, (await get("?role=king")).field], ["INVALID_FILTER", "role"]);
+  assert.equal((await get("?deleted=maybe")).field, "deleted");
+});
+
+test("offers, bans and role changes say who, without the whole list of users", async () => {
+  const u = await api.createUser({ name: "Named" });
+  await db.update(schema.user).set({ username: "named_1" }).where(eq(schema.user.id, u.id));
+  const target = { id: u.id, name: "Named", username: "named_1" };
+  await setRole(u.id, "reviewer", mod.token);
+  const offers = (await api.request("GET", "/api/admin/promotions", { token: mod.token })).body;
+  assert.deepEqual(offers.find((o: any) => o.userId === u.id).offeredByUser, { id: mod.id, name: mod.name, username: null });
+
+  await setRole(u.id, "moderator", admin.token);
+  const change = (await api.request("GET", "/api/admin/role-log", { token: admin.token })).body.find((l: any) => l.targetId === u.id);
+  assert.deepEqual([change.targetUser, change.changedByUser], [target, { id: admin.id, name: admin.name, username: null }]);
+
+  await ban(u.id, admin.token);
+  const banned = (await api.request("GET", "/api/admin/bans", { token: admin.token })).body.find((b: any) => b.userId === u.id);
+  assert.deepEqual(banned.bannedByUser, { id: admin.id, name: admin.name, username: null });
+});
+
 // ── photos ───────────────────────────────────────────────────────────────────
 
 const uploader = await api.createUser();
@@ -256,7 +296,7 @@ test("deleting the camera while its photo is being approved leaves no public fil
   }
 });
 
-test("media queue: videos is always an empty array, paging applies to photos", async () => {
+test("media queue: only photos, with paging", async () => {
   await db.delete(schema.photo);
   const sameTime = new Date(1_700_000_000_000);
   const ids = Array.from({ length: 5 }, () => randomUUID()).sort();
@@ -265,11 +305,11 @@ test("media queue: videos is always an empty array, paging applies to photos", a
   }
   const get = async (query = "") => (await api.request("GET", `/api/admin/media/pending${query}`, { token: mod.token })).body;
   const all = await get();
-  assert.deepEqual(Object.keys(all), ["photos", "videos"]);
-  assert.deepEqual([all.photos.map((p: any) => p.id), all.videos], [ids, []]);
+  assert.deepEqual(Object.keys(all), ["photos"]);
+  assert.deepEqual(all.photos.map((p: any) => p.id), ids);
   assert.match(all.photos[0].url, /\/api\/media\/private\/photos\/.*sig=/);
   const page2 = await get("?page=2&limit=2");
-  assert.deepEqual([page2.photos.map((p: any) => p.id), page2.videos, page2.page, page2.limit, page2.total], [ids.slice(2, 4), [], 2, 2, 5]);
+  assert.deepEqual({ ...page2, photos: page2.photos.map((p: any) => p.id) }, { photos: ids.slice(2, 4), page: 2, limit: 2, total: 5 });
   assert.equal((await get("?limit=0")).code, "INVALID_PAGE");
 });
 
