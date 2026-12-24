@@ -425,7 +425,7 @@ export const dailyUsage = sqliteTable("daily_usage", {
   index("idx_daily_usage_day").on(t.day, t.action),
 ]);
 
-export const REPORT_TARGETS = ["review", "comment", "photo", "phone"] as const;
+export const REPORT_TARGETS = ["review", "comment", "photo", "phone", "user"] as const;
 export const REPORT_REASONS = ["spam", "offensive", "wrong_data", "copyright", "privacy", "other"] as const;
 
 // Content reports by users. target_id has no foreign key: the report stays after the content is deleted.
@@ -434,6 +434,7 @@ export const report = sqliteTable("report", {
   reporterId: text("reporter_id").notNull().references(() => user.id, { onDelete: "cascade" }),
   targetType: text("target_type", { enum: REPORT_TARGETS }).notNull(),
   targetId: text("target_id").notNull(),
+  cameraId: text("camera_id"), // the lens a phone report is about; no foreign key either
   reason: text("reason", { enum: REPORT_REASONS }).notNull(),
   details: text("details", { length: 1000 }),
   status: text("status", { enum: ["open", "resolved", "dismissed"] }).notNull().default("open"),
@@ -441,8 +442,10 @@ export const report = sqliteTable("report", {
   resolvedBy: text("resolved_by").references(() => user.id, { onDelete: "set null" }),
   resolvedAt: integer("resolved_at", { mode: "timestamp" }),
 }, (t) => [
-  // one open report of the same thing per user
-  uniqueIndex("idx_report_open").on(t.reporterId, t.targetType, t.targetId).where(sql`status = 'open'`),
+  // one open report of the same thing per user, and one of each lens (two indexes, because NULLs are never equal)
+  uniqueIndex("idx_report_open").on(t.reporterId, t.targetType, t.targetId).where(sql`status = 'open' AND camera_id IS NULL`),
+  uniqueIndex("idx_report_open_camera").on(t.reporterId, t.targetType, t.targetId, t.cameraId)
+    .where(sql`status = 'open' AND camera_id IS NOT NULL`),
   index("idx_report_status_target").on(t.status, t.targetType, t.targetId),
 ]);
 

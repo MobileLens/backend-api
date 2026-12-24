@@ -593,22 +593,28 @@ Old fields and response shapes work as before, apart from the removed video endp
 **Reporting content**
 - `POST /api/reports` (signed in) → `201 {id, status: "open"}`:
   ```ts
-  { targetType: "review" | "comment" | "photo" | "phone"; targetId: string;
+  { targetType: "review" | "comment" | "photo" | "phone" | "user"; targetId: string;
+    cameraId?: string | null;       // only with "phone": the lens it is about
     reason: "spam" | "offensive" | "wrong_data" | "copyright" | "privacy" | "other"; details?: string }
   ```
-  Errors: `400 INVALID_FIELD` + `field`, `409 ALREADY_REPORTED` (this person already has an open report of this item), `404` `REVIEW_NOT_FOUND` / `COMMENT_NOT_FOUND` / `SMARTPHONE_NOT_FOUND` / `NOT_FOUND` (photo).
+  Errors: `400 INVALID_FIELD` + `field`, `409 ALREADY_REPORTED` (this person already has an open report of this item), `404` `CAMERA_NOT_FOUND` / `USER_NOT_FOUND` / `REVIEW_NOT_FOUND` / `COMMENT_NOT_FOUND` / `SMARTPHONE_NOT_FOUND` / `NOT_FOUND` (photo).
+- **A phone's lens** (2026-12-24): `cameraId` is the `id` of one of the phone's approved cameras. One person can have one open report per lens, and one about the phone without a lens. Another phone's camera → `404 CAMERA_NOT_FOUND`; `cameraId` with another `targetType` → `400 INVALID_FIELD`.
+- **A user** (2026-12-24): `targetType: "user"` with the `authorId` of a review or comment. `404 USER_NOT_FOUND` when the person has no published review or comment (the same rule as for blocking) or deleted their account, so hide it when `authorDeleted`. Reporting yourself → `400 INVALID_FIELD` (`field: "targetId"`). Never offer it for a gallery photo's uploader, who is not public: report the photo.
 - Moderator: `GET /api/admin/reports?status=open|resolved|dismissed&page=&limit=` (default `open`, limit 20, more than 100 works as 100) → `Paged<Report> & {total}`; most reported first, reports of the same item next to each other.
   ```ts
-  type Report = { id: string; targetType: "review" | "comment" | "photo" | "phone"; targetId: string; reason: string; details: string | null;
+  type Report = { id: string; targetType: "review" | "comment" | "photo" | "phone" | "user"; targetId: string; cameraId: string | null; reason: string; details: string | null;
     status: "open" | "resolved" | "dismissed"; createdAt: string; resolvedAt: string | null;
-    reportCount: number;            // how many open reports this item has
+    reportCount: number;            // how many open reports this item has; for a phone, all its lenses together
     reporter: { id: string; name: string }; resolvedBy: { id: string; name: string } | null;
     target:                         // null = no longer exists
       | { id; title; status; smartphoneId; author: { id; name } }                          // review
       | { id; content; createdAt; reviewId; author: { id; name } }                         // comment
       | { id; status; cameraId; smartphoneId; uploader: { id; name }; url; thumbUrl; mediumUrl } // photo
       | PhoneSummary                                                                       // phone
-      | null };
+      | { id; name; role; banned: boolean }                                                // user; null once the account is deleted
+      | null;
+    // the lens a phone report is about; null = none given (cameraId null) or deleted since
+    camera: { id; type; facing; focalLengthMm; equivalentFocalLengthMm; aperture; resolutionMp } | null };
   ```
 - `PATCH /api/admin/reports/:id {status: "resolved" | "dismissed"}` → `{ok, status}`; `404 REPORT_NOT_FOUND`, `409 REPORT_ALREADY_CLOSED`. Closes one report, not all reports of the item.
 - A moderator can now delete a comment too (before: the author or an admin): show them the button.

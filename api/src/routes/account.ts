@@ -134,7 +134,7 @@ accountRouter.get("/export", requireAuth, async (c) => {
 
   // without resolvedBy: the user doesn't learn who handled the report
   const reports = await db.select({
-    id: report.id, targetType: report.targetType, targetId: report.targetId, reason: report.reason, details: report.details,
+    id: report.id, targetType: report.targetType, targetId: report.targetId, cameraId: report.cameraId, reason: report.reason, details: report.details,
     status: report.status, createdAt: report.createdAt, resolvedAt: report.resolvedAt,
   }).from(report).where(eq(report.reporterId, current.id));
 
