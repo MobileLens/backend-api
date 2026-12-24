@@ -23,7 +23,9 @@ type Bilingual = { pl: string; en: string };
 
 // The website's look (frontend-web/src/styles/theme.css). Tables and inline styles, because Outlook and Gmail ignore much of CSS.
 const FONT = "Inter,-apple-system,'Segoe UI',Roboto,Arial,sans-serif";
-const LOGO = "https://mobilens.tech/icon-192.png"; // a PNG, because e-mail clients don't show SVG
+// A PNG, because e-mail clients don't show SVG. The logo sits on its own dark tile, so it stays readable however a client
+// recolours the e-mail in dark mode. The file comes from brand-assets/web and is served by the website.
+const LOGO = "https://mobilens.tech/email-logo.png";
 const DARK = `@media (prefers-color-scheme:dark){
 .page{background-color:#0a0a0a!important}
 .card{background-color:#111111!important;border-color:#333333!important}
@@ -77,10 +79,7 @@ export function buildMail(o: {
 <div style="display:none;max-height:0;overflow:hidden">${escapeHtml(`${o.intro.pl} / ${o.intro.en}`)}</div>
 <table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f2f2f2"><tr><td align="center" style="padding:32px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;text-align:left">
-<tr><td style="padding:0 0 20px"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td style="padding-right:12px"><img src="${LOGO}" width="40" height="40" alt="" style="display:block;border:0;border-radius:8px"></td>
-<td class="text" style="color:#111111;font:600 20px/40px ${FONT}">Mobilens</td>
-</tr></table></td></tr>
+<tr><td class="text" style="padding:0 0 20px;color:#111111;font:600 20px/44px ${FONT}"><img src="${LOGO}" width="224" height="44" alt="Mobilens" style="display:block;border:0"></td></tr>
 <tr><td class="card" bgcolor="#ffffff" style="border:1px solid #cdcdcd;border-radius:8px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${section("pl", "Cześć")}
 <tr><td style="padding:0 32px"><div class="line" style="height:1px;background-color:#cdcdcd;font-size:0;line-height:0">&nbsp;</div></td></tr>${section("en", "Hi")}
 </table></td></tr>

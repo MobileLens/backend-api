@@ -17,7 +17,7 @@ test("the HTML is a whole document with the brand and both languages marked", ()
   const { html } = mail();
   assert.match(html, /^<!doctype html>/i);
   assert.match(html, /<meta charset="utf-8">/);
-  assert.match(html, /Mobilens<\/td>/); // as text, because many clients block images
+  assert.match(html, /<td class="text" style="[^"]*font:600[^"]*"><img [^>]*alt="Mobilens"/); // styled alt text, because many clients block images
   for (const lang of ["pl", "en"]) assert.match(html, new RegExp(`<td lang="${lang}"`));
   for (const s of ["Potwierdź adres", "Confirm your address", "Cześć Żaneta", "Hi Żaneta", "Kliknij poniżej.", "Click below.", "To nie Ty? Zignoruj.", "Not you? Ignore it."]) {
     assert.ok(html.includes(s), s);
