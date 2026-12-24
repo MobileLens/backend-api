@@ -81,7 +81,7 @@ export function cameraAliases(c: Pick<CameraSpec, AliasMap[keyof AliasMap]>) {
 // Sensor size without the inch sign: "1/1.28", "1/2.55", "1" or "1.5".
 const SENSOR_FORMAT_RE = /^(1\/\d+(\.\d+)?|\d+(\.\d+)?)$/;
 // Sensor aspect ratio: "4:3", "3:2", "1:1", "16:9" (decimals are allowed too, e.g. "1.91:1").
-const ASPECT_RATIO_RE = /^\d+(\.\d+)?:\d+(\.\d+)?$/;
+export const ASPECT_RATIO_RE = /^\d+(\.\d+)?:\d+(\.\d+)?$/;
 const NOTE_MAX = 500;
 const PHOTO_PX_MAX = 30000;
 
@@ -353,8 +353,8 @@ export function validateVideoModes(input: unknown): { ok: true; data: VideoModeI
   for (const m of input) {
     const o = (m ?? {}) as Record<string, unknown>;
     const w = num(o["widthPx"]), h = num(o["heightPx"]), f = num(o["fpsMax"]);
-    if (w === null || !Number.isInteger(w) || w < 1 || w > 16384) return bad("videoModes.widthPx", "widthPx must be an integer between 1 and 16384");
-    if (h === null || !Number.isInteger(h) || h < 1 || h > 16384) return bad("videoModes.heightPx", "heightPx must be an integer between 1 and 16384");
+    if (w === null || !Number.isInteger(w) || w < 1 || w > MAX_VIDEO_SIDE) return bad("videoModes.widthPx", `widthPx must be an integer between 1 and ${MAX_VIDEO_SIDE}`);
+    if (h === null || !Number.isInteger(h) || h < 1 || h > MAX_VIDEO_SIDE) return bad("videoModes.heightPx", `heightPx must be an integer between 1 and ${MAX_VIDEO_SIDE}`);
     // 2000: the fastest physical modes are about 1920 fps. Interpolated values (e.g. 7680 fps) are not
     // modes; a moderator writes them in the `note` of the 1920 fps mode.
     if (f === null || f < 1 || f > MAX_VIDEO_FPS) return bad("videoModes.fpsMax", `fpsMax must be a number between 1 and ${MAX_VIDEO_FPS}`);

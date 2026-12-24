@@ -99,6 +99,11 @@ export function variantUrl(url: string | null, variant: Variant, isPublic: boole
   return mediaUrl(storageUrl(parsed.bucket, variantKey(parsed.key, variant)), isPublic);
 }
 
+/** Address fields of a phone picture in answers. */
+export const pictureUrls = (url: string | null) => ({
+  imageUrl: publicUrl(url), imageThumbUrl: variantUrl(url, "w512", true), imageMediumUrl: variantUrl(url, "w1024", true),
+});
+
 /** Whether the file is in storage. An address outside it (e.g. https://) is not checked. */
 export async function fileExists(url: string): Promise<boolean> {
   const parsed = parseStorageUrl(url);
@@ -135,7 +140,7 @@ export function verifySignature(bucket: string, key: string, exp: number, sig: s
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-/** Link to a private file, valid for an hour. Issue it only after checking permissions. */
+/** Link to a private file, valid for 1-2 hours. Issue it only after checking permissions. */
 export function signedUrl(url: string | null): string | null {
   if (!url) return null;
   const parsed = parseStorageUrl(url);

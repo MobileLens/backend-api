@@ -70,7 +70,7 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
 - **Reporting content and blocking users:** `POST /api/reports`, `/api/account/blocks`: section 19.
 
 ## 5. Moderator (`moderator`+)
-- `POST|PATCH /api/brands`, `PATCH /api/smartphones/:id` (edit a phone; `PATCH` marks the phone as verified). A phone added by a moderator (`POST`) is verified at once, and only a moderator may set its `imageUrl`.
+- `POST|PATCH /api/brands`, `PATCH /api/smartphones/:id` (edit a phone; `PATCH` marks the phone as verified). A phone added by a moderator (`POST`) is verified at once, and only a moderator may set its `imageUrl` (max 512 characters, otherwise `400 INVALID_FIELD` + `field`).
 - `GET /api/cameras/pending` (each submission has `videoModes`, `samples`, `phone`), `DELETE /api/cameras/:id` (deletes the camera together with its photos and video modes → `{ok, deletedPhotos}`; `404 CAMERA_NOT_FOUND`).
 - `PATCH /api/cameras/:id`: edit the specification without changing the status; `PATCH /api/cameras/:id/review` `{status:"approved"|"rejected", reason?, ...corrections}`: handle a `pending` submission (otherwise `409 ALREADY_REVIEWED`). Sample photos are not required; `samples` is only information.
   Both return `{ok:true, camera: Camera & {videoModes: VideoMode[]}}`. Review also returns `mergedInto: string | null`; use the surviving camera ID after a merge.

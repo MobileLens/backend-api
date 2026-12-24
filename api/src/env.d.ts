@@ -8,7 +8,6 @@ declare namespace Cloudflare {
     IMAGES: ImagesBinding;
     /** Missing = e-mails only go to the log (local work and tests). */
     EMAIL?: SendEmail;
-    BACKUP: Workflow;
 
     LIMIT_API: RateLimit;
     LIMIT_SIGNED_MEDIA: RateLimit;

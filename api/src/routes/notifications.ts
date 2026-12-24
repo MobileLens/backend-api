@@ -1,8 +1,8 @@
 import { Hono } from "hono";
-import { inList } from "../db/helpers.js";
+import { count, inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { notification, review } from "../db/schema.js";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or } from "drizzle-orm";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { fail } from "../lib/errors.js";
 import { clampPage } from "../lib/requests.js";
@@ -69,9 +69,7 @@ notificationsRouter.get("/", async (c) => {
 
 notificationsRouter.get("/unread-count", async (c) => {
   const u = c.get("user");
-  const r = await db.select({ n: sql<number>`count(*)` }).from(notification)
-    .where(and(eq(notification.userId, u.id), isNull(notification.readAt)));
-  return c.json({ unread: r[0]?.n ?? 0 });
+  return c.json({ unread: await count(notification, and(eq(notification.userId, u.id), isNull(notification.readAt))) });
 });
 
 notificationsRouter.post("/read-all", async (c) => {

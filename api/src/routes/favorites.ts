@@ -4,9 +4,9 @@ import { db } from "../db/index.js";
 import { favorite, smartphone, brand } from "../db/schema.js";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/requireAuth.js";
-import { publicUrl, variantUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
 import { limitUser } from "../lib/rateLimit.js";
+import { listItem } from "../services/catalogue.js";
 import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
@@ -45,12 +45,7 @@ favoritesRouter.get("/", requireAuth, async (c) => {
     .where(eq(favorite.userId, user.id))
     .orderBy(desc(favorite.addedAt), desc(sql`${favorite}.rowid`));
 
-  return c.json(rows.map(({ verifiedBy, ...r }) => ({
-    ...r,
-    verified: verifiedBy !== null,
-    imageUrl: publicUrl(r.imageUrl),
-    imageThumbUrl: variantUrl(r.imageUrl, "w512", true), imageMediumUrl: variantUrl(r.imageUrl, "w1024", true),
-  })));
+  return c.json(rows.map(listItem));
 });
 
 function parseIds(body: unknown): string[] | null {

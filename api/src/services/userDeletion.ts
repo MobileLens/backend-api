@@ -18,7 +18,7 @@ const DELETED_NAME = "Deleted Account";
  *           reports are deleted; likes and catalogue entries stay.
  *
  * In both modes: sessions, sign-in accounts (password hash, tokens), verification tokens,
- * favourites and the lists of people and photo uploaders they blocked are deleted. Catalogue entries, photos/video and the role change log stay.
+ * favourites and the lists of people and photo uploaders they blocked are deleted. Catalogue entries, photos and the role change log stay.
  * Daily counters (daily_usage) hold no content and disappear by themselves after a week.
  *
  * Blocks others put on this account: in "self" mode they stay, because its reviews and comments stay too;

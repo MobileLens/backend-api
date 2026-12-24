@@ -21,6 +21,11 @@ export function inList(column: SQLWrapper, values: readonly string[]): SQL {
   return sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(values)}))`;
 }
 
+/** Number of rows in one table that meet `where` (all of them without it). */
+export async function count(table: SQLiteTable, where?: SQL): Promise<number> {
+  return (await db.select({ n: sql<number>`count(*)` }).from(table).where(where))[0]?.n ?? 0;
+}
+
 /** INSERT of many rows, split so that no query exceeds D1's parameter limit. */
 export function insertRows<T extends SQLiteTable>(table: T, rows: T["$inferInsert"][]): Statement[] {
   const columns = Math.max(1, ...rows.map((r) => Object.values(r).filter((v) => v !== undefined).length));

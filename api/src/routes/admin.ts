@@ -1,21 +1,21 @@
 import { Hono, type Context } from "hono";
 import { atomically } from "../db/atomically.js";
-import { inList } from "../db/helpers.js";
+import { count, inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import {
   user, session, roleChangeLog, photo, camera, smartphone, review, userBan, promotionOffer, visitLog,
 } from "../db/schema.js";
-import { eq, and, or, isNull, gt, gte, asc, desc, sql, type SQL } from "drizzle-orm";
+import { eq, and, or, gte, asc, desc, sql, type SQL } from "drizzle-orm";
 import { requireRole, hasRole } from "../middleware/requireAuth.js";
 import { mediaUrl, deleteStoredObject, fileExists, variantUrl } from "../lib/storage.js";
 import { notify, notifyGrouped } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
-import { getActiveBan } from "../lib/bans.js";
+import { activeBan, getActiveBan } from "../lib/bans.js";
 import { fail } from "../lib/errors.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { deleteUserAccount } from "../services/userDeletion.js";
 import { currentPhoneId } from "../services/phoneRedirects.js";
-import { parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
+import { invalidPage, parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
 import type { HonoVariables, Role } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -32,9 +32,6 @@ function isPositiveNumber(v: unknown): v is number {
 function isPositiveInt(v: unknown): v is number {
   return isPositiveNumber(v) && Number.isInteger(v);
 }
-
-const invalidPage = (c: Context<any, any, any>) =>
-  fail(c, 400, "INVALID_PAGE", "page must be >= 1 and limit between 1 and 100");
 
 const USER_QUERY_MAX = 100;
 
@@ -255,12 +252,6 @@ async function recentBans(limit: number) {
 
 // ── Management panel: content + statistics (fig. 2.37) ───────────────────────
 
-async function count(table: any, where?: any): Promise<number> {
-  const q = db.select({ n: sql<number>`count(*)` }).from(table);
-  const r = await (where ? q.where(where) : q);
-  return r[0]?.n ?? 0;
-}
-
 async function computeStats() {
   const now = Date.now();
   const day = new Date(now - 24 * 3600 * 1000);
@@ -275,7 +266,7 @@ async function computeStats() {
     visitsLastWeek:         await count(visitLog, gte(visitLog.visitedAt, week)),
     activeUsers,                                                   // users with a session in the last 30 days
     registrationsLast30Days: await count(user, and(gte(user.createdAt, month), eq(user.isDeletedUser, false))),
-    activeBans:             await count(userBan, and(isNull(userBan.revokedAt), or(isNull(userBan.expiresAt), gt(userBan.expiresAt, new Date())))),
+    activeBans:             await count(userBan, activeBan()),
     totalBans:              await count(userBan),
     publishedReviews:       await count(review, eq(review.status, "published")),
     pendingReviews:         await count(review, eq(review.status, "pending")),
@@ -321,7 +312,7 @@ adminRouter.get("/media/pending", async (c) => {
   const pending = eq(photo.status, "pending");
   const query = db.select().from(photo).where(pending).orderBy(asc(photo.uploadDate), asc(photo.id));
   const present = (rows: (typeof photo.$inferSelect)[]) => ({
-    // unverified files are private: the moderator gets signed links valid for an hour
+    // unverified files are private: the moderator gets signed links valid for 1-2 hours
     photos: rows.map((p) => ({
       ...p, url: mediaUrl(p.storageUrl, false), thumbUrl: variantUrl(p.storageUrl, "w480", false),
     })),

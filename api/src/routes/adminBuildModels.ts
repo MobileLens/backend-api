@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import { asc, desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
+import { count } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { smartphoneBuildModel, user } from "../db/schema.js";
 import { requireRole } from "../middleware/requireAuth.js";
@@ -30,7 +31,7 @@ adminBuildModelsRouter.get("/", requireRole("moderator"), async (c) => {
     .leftJoin(user, eq(smartphoneBuildModel.addedBy, user.id))
     .orderBy(desc(smartphoneBuildModel.createdAt), asc(smartphoneBuildModel.buildModelKey))
     .limit(limit).offset(offset);
-  const total = (await db.select({ n: sql<number>`count(*)` }).from(smartphoneBuildModel))[0]?.n ?? 0;
+  const total = await count(smartphoneBuildModel);
   const phones = await phoneSummaries(rows.map((r) => r.smartphoneId));
 
   return c.json({

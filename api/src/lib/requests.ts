@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import { fail } from "./errors.js";
 
 const REASON_MAX = 500;
 export const REASON_ERROR = `reason must be a string of at most ${REASON_MAX} characters`;
@@ -18,6 +19,10 @@ export function parsePage(c: Context<any, any, any>): { page: number; limit: num
   const ok = Number.isSafeInteger(page) && page >= 1 && Number.isInteger(limit) && limit >= 1 && limit <= 100;
   return ok ? { page, limit, offset: (page - 1) * limit } : null;
 }
+
+/** The answer when parsePage refuses. */
+export const invalidPage = (c: Context<any, any, any>) =>
+  fail(c, 400, "INVALID_PAGE", "page must be >= 1 and limit between 1 and 100");
 
 const MAX_PAGE = 1_000_000; // OFFSET must fit in an SQLite integer
 

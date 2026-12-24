@@ -1,15 +1,16 @@
 import { Hono, type Context } from "hono";
 import { etag } from "hono/etag";
 import { atomically } from "../db/atomically.js";
+import { count } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { smartphone, camera, brand, photo, smartphoneBuildModel } from "../db/schema.js";
 import { eq, and, sql, desc, asc, gte, type SQL, inArray } from "drizzle-orm";
 import { requireRole, requireAuth, hasRole, optionalUser } from "../middleware/requireAuth.js";
-import { publicUrl, variantUrl } from "../lib/storage.js";
+import { pictureUrls, publicUrl, variantUrl } from "../lib/storage.js";
 import { detachPhoneFromReviews } from "../services/reviewPhones.js";
 import { deleteCameraRows, deleteFiles } from "../services/cameraDeletion.js";
 import {
-  parseCatalogueQuery, parseCatalogueBody, searchCatalogue, catalogueFacets, catalogueNames, hasCameraFilters, FACINGS,
+  parseCatalogueQuery, parseCatalogueBody, searchCatalogue, catalogueFacets, catalogueNames, hasCameraFilters,
   type CatalogueQuery, type ParseError,
 } from "../services/catalogue.js";
 import {
@@ -22,6 +23,7 @@ import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
 import { photoNotBlockedBy } from "../services/photoBlocks.js";
 import { addView } from "../services/phoneViews.js";
 import { abandonedPicture } from "../services/pictures.js";
+import { FACINGS } from "../lib/cameraSpec.js";
 import { clientIp } from "../lib/clientIp.js";
 import { take } from "../lib/counter.js";
 import { fail } from "../lib/errors.js";
@@ -50,13 +52,14 @@ const parseFail = (c: Ctx, e: ParseError) =>
 /** A separate per-address limit for queries with camera filters (the most expensive); null = allowed. */
 const checkCameraFilters = async (c: Ctx, q: CatalogueQuery) => (hasCameraFilters(q) ? checkAddress(c, "cameraFilters") : null);
 
+const FACETS_CACHE = "public, max-age=300, stale-while-revalidate=3600";
+
 /**
  * Ranges of the search filters from values present in the catalogue (the pickers in the apps):
  * for each camera type the min/max of equivalent focal length, aperture, sensor, resolution
  * and the list of video mode fps, plus the highest fps for resolution thresholds (videoMaxFpsByWidth).
  * `types` - approved rear cameras by type, `front` - approved front cameras together. ?verified= as in GET /.
  */
-const FACETS_CACHE = "public, max-age=300, stale-while-revalidate=3600";
 smartphonesRouter.get("/facets", etag({ weak: true }), async (c) => {
   const v = c.req.query("verified") || undefined;
   if (v !== undefined && v !== "true" && v !== "false") {
@@ -267,6 +270,12 @@ smartphonesRouter.post("/:id/view", async (c) => {
 });
 
 
+const IMAGE_URL_MAX = 512;
+
+function imageUrlTooLong(c: Ctx): Response {
+  return fail(c, 400, "INVALID_FIELD", `imageUrl can be at most ${IMAGE_URL_MAX} characters`, { field: "imageUrl" });
+}
+
 /** Where the phone picture comes from, and the maximum length of each field. */
 const IMAGE_SOURCE_FIELDS = { imageSourceUrl: 512, imageAuthor: 256, imageLicence: 128 } as const;
 type ImageSource = Partial<Record<keyof typeof IMAGE_SOURCE_FIELDS, string | null>>;
@@ -349,6 +358,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
   const imageUrl = isStaff && typeof body.imageUrl === "string" && body.imageUrl ? body.imageUrl : null;
   let imageSource: ImageSource = {};
   if (imageUrl) {
+    if (imageUrl.length > IMAGE_URL_MAX) return imageUrlTooLong(c);
     const read = readImageSource(c, body);
     if (read instanceof Response) return read;
     const missing = missingImageSource(c, read);
@@ -360,7 +370,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
     id:          randomUUID(),
     brandId:     brandIdIn,
     addedBy:     user.id,
-    verifiedBy:  (isStaff ? user.id : null) as string | null,
+    verifiedBy:  isStaff ? user.id : null,
     modelName,
     imageUrl,
     imageSourceUrl: imageSource.imageSourceUrl ?? null,
@@ -396,8 +406,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
     // 4. limits
     if (!isStaff) {
       const since = new Date(Date.now() - 24 * 3600 * 1000);
-      const n = (await db.select({ n: sql<number>`count(*)` }).from(smartphone)
-        .where(and(eq(smartphone.addedBy, user.id), gte(smartphone.createdAt, since))))[0]?.n ?? 0;
+      const n = await count(smartphone, and(eq(smartphone.addedBy, user.id), gte(smartphone.createdAt, since)));
       if (n >= NEW_PHONES_PER_DAY) {
         logLimitOnce(`phone user:${user.id}`, 24 * 3600);
         return fail(c, 429, "PHONE_LIMIT_REACHED", `You can add at most ${NEW_PHONES_PER_DAY} new phones per day`);
@@ -439,8 +448,7 @@ smartphonesRouter.post("/", requireAuth, async (c) => {
   if (includeDetail) return c.json({ ...(await getSmartphoneDetail(newPhone.id)), existing: false }, 201);
   return c.json({
     ...newPhone,
-    imageUrl: publicUrl(newPhone.imageUrl),
-    imageThumbUrl: variantUrl(newPhone.imageUrl, "w512", true), imageMediumUrl: variantUrl(newPhone.imageUrl, "w1024", true),
+    ...pictureUrls(newPhone.imageUrl),
     verified: newPhone.verifiedBy !== null,
     buildModels,
     existing: false,
@@ -518,6 +526,7 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
     if (existing.imageUrl) Object.assign(updates, imageSource); // without a picture there is nothing to describe
     // the public address sent back is still the same picture
     if (imageUrl !== undefined && (imageUrl || null) !== existing.imageUrl && (imageUrl || null) !== publicUrl(existing.imageUrl)) {
+      if (imageUrl && imageUrl.length > IMAGE_URL_MAX) return imageUrlTooLong(c);
       const missing = imageUrl ? missingImageSource(c, imageSource) : null;
       if (missing) return missing;
       updates.imageUrl = imageUrl || null;

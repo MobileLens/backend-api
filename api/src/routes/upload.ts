@@ -7,6 +7,7 @@ import { requireAuth, requireRole } from "../middleware/requireAuth.js";
 import { storageUrl, publicUrl, mediaUrl, deleteStoredObject, BUCKETS, r2Key, variantUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
 import { tooMany } from "../lib/rateLimit.js";
+import { invalidPage } from "../lib/requests.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { parseMultipartUpload, UploadError } from "../lib/multipart.js";
 import type { Source } from "../lib/r2.js";
@@ -78,7 +79,7 @@ async function receive(c: Ctx, required: string[]) {
 }
 
 /** Digital zoom of a photo: a number 1-100; any other value (empty, not a number, out of range) = unknown (null). */
-export function optionalDigitalZoom(fields: Record<string, string>): number | null {
+function optionalDigitalZoom(fields: Record<string, string>): number | null {
   const z = optionalNumber(fields, "exifDigitalZoom");
   return z !== null && z >= 1 && z <= 100 ? z : null;
 }
@@ -202,7 +203,7 @@ uploadRouter.get("/photos/mine", requireAuth, async (c) => {
   const page = q["page"] === undefined ? 1 : Number(q["page"]);
   const limit = q["limit"] === undefined ? 30 : Number(q["limit"]);
   if (!Number.isInteger(page) || page < 1 || page > 1_000_000 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
-    return fail(c, 400, "INVALID_PAGE", "page must be >= 1 and limit between 1 and 100");
+    return invalidPage(c);
   }
   const conds: SQL[] = [eq(photo.uploaderId, user.id), ne(photo.status, "deleted")];
   if (q["status"] !== undefined) {

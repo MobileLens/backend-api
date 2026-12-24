@@ -6,7 +6,3 @@
 export function tidyNumber(n: number): number {
   return Number.isFinite(n) ? Number(n.toPrecision(6)) : n;
 }
-
-export function tidyNullable(n: number | null): number | null {
-  return n === null ? null : tidyNumber(n);
-}

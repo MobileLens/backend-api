@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
-import { inList } from "../db/helpers.js";
+import { count, inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { camera, photo, report, review, reviewComment, user } from "../db/schema.js";
 import { requireRole } from "../middleware/requireAuth.js";
@@ -84,7 +84,7 @@ adminReportsRouter.get("/", async (c) => {
     .orderBy(desc(reportCount), asc(sql`coalesce(${open.since}, ${report.createdAt})`),
       asc(report.targetType), asc(report.targetId), asc(report.createdAt), asc(report.id))
     .limit(limit).offset(offset);
-  const total = (await db.select({ n: sql<number>`count(*)` }).from(report).where(eq(report.status, status)))[0]?.n ?? 0;
+  const total = await count(report, eq(report.status, status));
 
   const targets = await targetsOf(rows.map((r) => r.report));
   const people = [...new Set(rows.flatMap((r) => [r.report.reporterId, r.report.resolvedBy]).filter((id) => id !== null))];

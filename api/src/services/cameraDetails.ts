@@ -4,7 +4,7 @@ import type { Writes } from "../db/atomically.js";
 import { inList, insertRows } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { camera, cameraEquivalence, cameraPhotoMode, sensor } from "../db/schema.js";
-import { cameraAliases, PHOTO_RES_MAX_COUNT, sensorDenominatorOf, validateCameraSpec, type Invalid } from "../lib/cameraSpec.js";
+import { ASPECT_RATIO_RE, cameraAliases, PHOTO_RES_MAX_COUNT, sensorDenominatorOf, validateCameraSpec, type Invalid } from "../lib/cameraSpec.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { parseAspectRatio } from "../lib/sensorApprox.js";
 
@@ -127,7 +127,7 @@ export function sensorEdit(current: Sensor, changes: Record<string, unknown>): I
     }
   }
   if (data.opticalFormat && !sensorDenominatorOf(data.opticalFormat)) return invalid("opticalFormat");
-  if (data.nativeAspectRatio && (!/^\d+(\.\d+)?:\d+(\.\d+)?$/.test(data.nativeAspectRatio) || !parseAspectRatio(data.nativeAspectRatio))) return invalid("nativeAspectRatio");
+  if (data.nativeAspectRatio && (!ASPECT_RATIO_RE.test(data.nativeAspectRatio) || !parseAspectRatio(data.nativeAspectRatio))) return invalid("nativeAspectRatio");
   for (const [w, h] of [["nativeWidthPx", "nativeHeightPx"], ["widthMm", "heightMm"]] as const) {
     const width = data[w], height = data[h];
     if ((width === null) !== (height === null) || (width !== null && height !== null && width < height)) return invalid(w);

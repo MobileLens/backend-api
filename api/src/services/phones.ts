@@ -5,7 +5,7 @@ import { db } from "../db/index.js";
 import {
   brand, camera, cameraVideoMode, favorite, notification, phoneViewDay, phoneViewPending, report, review, smartphone, smartphoneBuildModel,
 } from "../db/schema.js";
-import { publicUrl, variantUrl } from "../lib/storage.js";
+import { pictureUrls, publicUrl } from "../lib/storage.js";
 import { dropBrandIfAbandoned } from "./brands.js";
 import { deleteFiles } from "./cameraDeletion.js";
 import { cameraDetails, selectCameras } from "./cameraDetails.js";
@@ -148,8 +148,7 @@ export async function getSmartphoneDetails(ids: string[]) {
   const byId = new Map(rows.map(({ phone: { sortKey: _sortKey, ...phone }, ...r }) => [phone.id, {
     ...phone,
     verified:      phone.verifiedBy !== null,
-    imageUrl:      publicUrl(phone.imageUrl),
-    imageThumbUrl: variantUrl(phone.imageUrl, "w512", true), imageMediumUrl: variantUrl(phone.imageUrl, "w1024", true),
+    ...pictureUrls(phone.imageUrl),
     brandName:     r.brandName,
     brandLogoUrl:  publicUrl(r.brandLogoUrl),
     buildModels:   codes.get(phone.id) ?? [],
@@ -172,7 +171,7 @@ export async function phoneSummaries(ids: string[]) {
     id: smartphone.id, modelName: smartphone.modelName, brandName: brand.name, imageUrl: smartphone.imageUrl,
   }).from(smartphone).leftJoin(brand, eq(smartphone.brandId, brand.id)).where(inList(smartphone.id, unique));
   for (const r of rows) {
-    map.set(r.id, { ...r, imageUrl: publicUrl(r.imageUrl), imageThumbUrl: variantUrl(r.imageUrl, "w512", true), imageMediumUrl: variantUrl(r.imageUrl, "w1024", true) });
+    map.set(r.id, { ...r, ...pictureUrls(r.imageUrl) });
   }
   return map;
 }

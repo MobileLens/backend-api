@@ -477,6 +477,29 @@ test("picture source: saved with the picture, cleared with it, checked", async (
   }
 });
 
+test("a picture address has at most 512 characters", async () => {
+  const url = (length: number) => "https://example.com/".padEnd(length, "x");
+  const refused = [400, "INVALID_FIELD", "imageUrl"];
+  const long = await add(mod, { brandName: "Never pictured", modelName: "L1", imageUrl: url(513), ...SOURCE });
+  assert.deepEqual([long.status, long.body.code, long.body.field], refused);
+  assert.ok(!(await brandNames()).includes("Never pictured"));
+
+  const p = await add(mod, { brandName: "Pictured", modelName: "L2", imageUrl: url(512), ...SOURCE });
+  assert.deepEqual([p.status, (await row(p.body.id)).imageUrl], [201, url(512)]);
+  const patch = (body: unknown) => api.request("PATCH", `/api/smartphones/${p.body.id}`, { token: mod.token, body });
+  const r = await patch({ modelName: "Changed", imageUrl: url(513), ...SOURCE });
+  assert.deepEqual([r.status, r.body.code, r.body.field], refused);
+  assert.deepEqual([(await row(p.body.id)).modelName, (await row(p.body.id)).imageUrl], ["L2", url(512)], "nothing saved");
+
+  // an address saved before the limit doesn't block other changes
+  await db.update(schema.smartphone).set({ imageUrl: url(600) }).where(eq(schema.smartphone.id, p.body.id));
+  assert.equal((await patch({ modelName: "L3", imageUrl: url(600) })).status, 200);
+
+  const u = await api.createUser();
+  const byUser = await add(u, { brandName: "Samsung", modelName: "Long by user", imageUrl: url(513) });
+  assert.deepEqual([byUser.status, byUser.body.imageUrl], [201, null], "a regular user's picture is ignored");
+});
+
 test("picture source of a regular user is ignored together with the picture", async () => {
   const u = await api.createUser();
   const p = await add(u, { brandName: "Samsung", modelName: "By user", imageUrl: "https://example.com/1.jpg", ...SOURCE });

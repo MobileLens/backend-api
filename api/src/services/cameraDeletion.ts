@@ -1,6 +1,5 @@
-import { sql } from "drizzle-orm";
 import { atomically, type Writes } from "../db/atomically.js";
-import { inList } from "../db/helpers.js";
+import { count, inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { camera, photo } from "../db/schema.js";
 import { deleteStoredObject } from "../lib/storage.js";
@@ -21,7 +20,7 @@ export async function deleteCamerasWithMedia(cameraIds: string[]) {
 export async function deleteCameraRows(w: Writes, cameraIds: string[]) {
   if (cameraIds.length === 0) return { cameras: 0, photos: 0, files: [] as string[] };
   const photos = await db.select({ storageUrl: photo.storageUrl }).from(photo).where(inList(photo.cameraId, cameraIds));
-  const cameras = (await db.select({ n: sql<number>`count(*)` }).from(camera).where(inList(camera.id, cameraIds)))[0]?.n ?? 0;
+  const cameras = await count(camera, inList(camera.id, cameraIds));
   w.add(
     db.delete(photo).where(inList(photo.cameraId, cameraIds)),
     db.delete(camera).where(inList(camera.id, cameraIds)),

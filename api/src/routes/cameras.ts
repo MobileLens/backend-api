@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { atomically } from "../db/atomically.js";
-import { insertRows } from "../db/helpers.js";
+import { count, insertRows } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { camera, cameraSubmission, cameraVideoMode, sensor, smartphone } from "../db/schema.js";
 import { eq, and, desc, asc, sql } from "drizzle-orm";
@@ -8,8 +8,8 @@ import { requireAuth, requireRole, hasRole } from "../middleware/requireAuth.js"
 import { fail } from "../lib/errors.js";
 import { notify } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
-import { parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
-import { normalizeCameraFields, validateVideoModes, sampleCoverage, sampleCoverageMany } from "../lib/cameraSpec.js";
+import { invalidPage, parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
+import { normalizeCameraFields, validateVideoModes, sampleCoverage, sampleCoverageMany, type VideoModeInput } from "../lib/cameraSpec.js";
 import { cameraDetails, cameraInput, linkSensor, replacePhotoModes, selectCameras, sensorEdit, type CameraRead, type PhotoMode } from "../services/cameraDetails.js";
 import { phoneSummaries, videoModesOf } from "../services/phones.js";
 import { deleteCamerasWithMedia } from "../services/cameraDeletion.js";
@@ -60,14 +60,12 @@ async function decorateList(rows: CameraRead[]) {
   }));
 }
 
-type VideoModeRow = { widthPx: number; heightPx: number; fpsMax: number; note: string | null };
-
 /**
  * `videoModes` from the PATCH body: no field = no change (null), otherwise the full target list ([] removes everything).
  * The same mode (resolution regardless of orientation + fpsMax) twice -> error.
  */
 function parseVideoModesPatch(body: Record<string, unknown>):
-  { ok: true; data: VideoModeRow[] | null } | { ok: false; field: string; message: string } {
+  { ok: true; data: VideoModeInput[] | null } | { ok: false; field: string; message: string } {
   if (!("videoModes" in body)) return { ok: true, data: null };
   if (!Array.isArray(body["videoModes"])) {
     return { ok: false, field: "videoModes", message: "videoModes must be an array (use [] to remove all modes)" };
@@ -139,9 +137,9 @@ camerasRouter.get("/pending", requireRole("moderator"), async (c) => {
   if (!wantsPage(c)) return c.json(await decorateList(await query));
 
   const p = parsePage(c);
-  if (!p) return fail(c, 400, "INVALID_PAGE", "page must be >= 1 and limit between 1 and 100");
+  if (!p) return invalidPage(c);
   const rows = await query.limit(p.limit).offset(p.offset);
-  const total = (await db.select({ n: sql<number>`count(*)` }).from(camera).where(pending))[0]?.n ?? 0;
+  const total = await count(camera, pending);
   return c.json({ data: await decorateList(rows), page: p.page, limit: p.limit, total });
 });
 
@@ -286,7 +284,7 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes")
     }
     const updates: Partial<typeof camera.$inferInsert> = { status, reviewedBy: user.id, reviewedAt: new Date() };
     // Video modes corrected during approval; on rejection the field is ignored.
-    let newModes: VideoModeRow[] | null = null;
+    let newModes: VideoModeInput[] | null = null;
     let photoModes: PhotoMode[] | null = null;
     if (status === "approved") {
       const changes = specChanges(body);
@@ -306,7 +304,7 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes")
       // doesn't create a second entry but updates the existing one, also when one value differs
       // (e.g. resolution or aperture). The submission then disappears and its photos move to the lens.
       const merged = { ...existing, ...updates };
-      const lensId = await approvedSameLens(merged as Parameters<typeof approvedTwin>[0], id);
+      const lensId = await approvedSameLens(merged, id);
       if (lensId) {
         const invalid = await mergeSubmissionIntoLens(w, id, lensId, merged, newModes, photoModes);
         if (invalid) return fail(c, 400, "INVALID_FIELD", invalid.message, { field: invalid.field });

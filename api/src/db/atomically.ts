@@ -46,7 +46,7 @@ const guard = (before: string) => db.insert(writeGuard).select(sql`
   )`);
 
 /**
- * Reads and writes that must concern the same state of the database (formerly db.transaction).
+ * Reads and writes that must concern the same state of the database.
  *
  *   await atomically(["catalogue"], async (w) => {
  *     const row = await db.select()…;           // ordinary reads, only from tables of the listed groups

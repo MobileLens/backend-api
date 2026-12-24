@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { atomically } from "../db/atomically.js";
 import { db } from "../db/index.js";
 import {
@@ -37,8 +37,8 @@ accountRouter.get("/promotion", requireAuth, async (c) => {
   return c.json(offer ?? null);
 });
 
-async function answerOffer(c: any, decision: "accepted" | "rejected") {
-  const current = c.get("user") as { id: string; role?: string };
+async function answerOffer(c: Context<{ Variables: HonoVariables }>, decision: "accepted" | "rejected") {
+  const current = c.get("user");
   const id = c.req.param("id") as string;
 
   const offer = await atomically(["accounts"], async (w) => {

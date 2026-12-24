@@ -2,15 +2,12 @@ import { and, asc, desc, eq, exists, gte, inArray, lte, or, sql, type SQL, type 
 import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { brand, camera, cameraEquivalence, cameraVideoMode, smartphone, smartphoneBuildModel } from "../db/schema.js";
-import { MAX_VIDEO_FPS, MAX_VIDEO_SIDE, SENSOR_MODEL_MAX } from "../lib/cameraSpec.js";
-import { publicUrl, variantUrl } from "../lib/storage.js";
+import { CAMERA_TYPES, FACINGS, MAX_VIDEO_FPS, MAX_VIDEO_SIDE, OIS_TYPES, SENSOR_MODEL_MAX } from "../lib/cameraSpec.js";
+import { pictureUrls } from "../lib/storage.js";
 import { cachedFixed, cachedSearch } from "./catalogueCache.js";
 import { recentViews } from "./phoneViews.js";
 
-export const CAMERA_TYPES = ["wide", "ultrawide", "tele", "macro", "other"] as const;
-export const FACINGS      = ["back", "front", "other"] as const;
-export const OIS_TYPES    = ["none", "optical", "sensor_shift"] as const;
-export const SORTS        = ["name", "brand", "trending", "new"] as const;
+export const SORTS = ["name", "brand", "trending", "new"] as const;
 const DATE_RE = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 
 const MAX_BRANDS  = 20;
@@ -76,6 +73,9 @@ function isOneOf<T extends string>(v: unknown, allowed: readonly T[]): v is T {
   return typeof v === "string" && (allowed as readonly string[]).includes(v);
 }
 
+/** A number or text with a number; NaN for anything else. */
+const toNumber = (v: unknown) => (typeof v === "number" || typeof v === "string" ? Number(v) : NaN);
+
 // ── validation of a single camera filter (shared by GET and POST /search) ─────────────────────────
 const NUM_KEYS = [
   "eqFocalMin", "eqFocalMax", "eqApertureMin", "eqApertureMax",
@@ -113,7 +113,7 @@ function parseCameraFilter(raw: Record<string, unknown>, fieldPrefix: string): P
   for (const k of NUM_KEYS) {
     const v = raw[k];
     if (v === undefined || v === null || v === "") continue;
-    const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+    const n = toNumber(v);
     if (!Number.isFinite(n)) return bad("INVALID_FILTER", `${k} must be a number`, `${fieldPrefix}${k}`);
     f[k] = n;
   }
@@ -133,7 +133,7 @@ function parseCameraFilter(raw: Record<string, unknown>, fieldPrefix: string): P
 /** Optional number from a range; null/missing/"" = no condition (undefined). */
 function rangeValue(raw: unknown, min: number, max: number, integer: boolean, field: string): Parsed<number | undefined> {
   if (raw === undefined || raw === null || raw === "") return { ok: true, value: undefined };
-  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  const n = toNumber(raw);
   if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) {
     return bad("INVALID_FILTER", `${field} must be ${integer ? "an integer" : "a number"} between ${min} and ${max}`, field);
   }
@@ -154,9 +154,7 @@ function parseVideoReq(widthRaw: unknown, fpsRaw: unknown, widthField: string, f
 const hasConditions = (f: CameraFilter) => Object.keys(f).length > 0;
 
 function parsePaging(pageRaw: unknown, limitRaw: unknown): { page: number; limit: number } {
-  // only a number or text
-  const num = (v: unknown) => (typeof v === "number" || typeof v === "string" ? Number(v) : NaN);
-  const p = num(pageRaw ?? 1), l = num(limitRaw ?? 20);
+  const p = toNumber(pageRaw ?? 1), l = toNumber(limitRaw ?? 20);
   return {
     page:  Number.isFinite(p) ? Math.min(MAX_PAGE, Math.max(1, Math.floor(p))) : 1,
     limit: Number.isFinite(l) ? Math.min(MAX_LIMIT, Math.max(1, Math.floor(l))) : 20,
@@ -397,8 +395,7 @@ export function listItem<T extends { imageUrl: string | null; verifiedBy?: strin
   return {
     ...rest,
     verified: verifiedBy !== null && verifiedBy !== undefined,
-    imageUrl: publicUrl(r.imageUrl),
-    imageThumbUrl: variantUrl(r.imageUrl, "w512", true), imageMediumUrl: variantUrl(r.imageUrl, "w1024", true),
+    ...pictureUrls(r.imageUrl),
   };
 }
 

@@ -4,8 +4,6 @@ import { fail } from "../lib/errors.js";
 import { banDetails, getActiveBan } from "../lib/bans.js";
 import type { HonoVariables, Role } from "../types/honoTypes.js";
 
-export type { Role };
-
 type Ctx = Context<{ Variables: HonoVariables }>;
 
 const ROLE_RANK: Record<Role, number> = {
@@ -43,8 +41,7 @@ export function requireRole(minRole: Role) {
   return async (c: Ctx, next: Next) => {
     const denied = await authenticate(c);
     if (denied) return denied;
-    const userRole = (c.get("user") as Record<string, unknown>)["role"] as string | undefined;
-    if (!hasRole(userRole, minRole)) return fail(c, 403, "FORBIDDEN", "Forbidden");
+    if (!hasRole(c.get("user").role, minRole)) return fail(c, 403, "FORBIDDEN", "Forbidden");
     await next();
   };
 }

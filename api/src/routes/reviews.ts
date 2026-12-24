@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { etag } from "hono/etag";
 import { atomically, type Writes } from "../db/atomically.js";
-import { inList, insertRows } from "../db/helpers.js";
+import { count, inList, insertRows } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { review, reviewMedia, reviewComment, reviewLike, reviewUpload, user } from "../db/schema.js";
 import { eq, and, desc, asc, inArray, sql, type SQL } from "drizzle-orm";
@@ -16,7 +16,7 @@ import {
 import { fail } from "../lib/errors.js";
 import { notify, notifyGrouped } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
-import { clampPage } from "../lib/requests.js";
+import { clampPage, parseReason, REASON_ERROR } from "../lib/requests.js";
 import { limitDaily } from "../services/dailyUsage.js";
 import { hasBlocked, notBlockedBy } from "../services/blocks.js";
 import { deleteFiles } from "../services/cameraDeletion.js";
@@ -32,13 +32,12 @@ type ReviewStatus = (typeof REVIEW_STATUSES)[number];
 const COMMENT_MAX = 2000;
 const TITLE_MAX = 256;
 const CONTENT_MAX = 200_000;
-const REASON_MAX = 500;
 
 type ReviewRow = typeof review.$inferSelect;
 type Viewer = { id: string; role?: string } | null;
 
 /** Review text without Markdown marks, shortened to about 200 characters (preview in a list). */
-export function markdownExcerpt(md: string, max = 200): string {
+function markdownExcerpt(md: string, max = 200): string {
   const text = md
     .slice(0, max * 10)                            // the rest won't fit anyway
     .replace(/```[\s\S]*?```/g, " ")              // code blocks
@@ -56,10 +55,10 @@ export function markdownExcerpt(md: string, max = 200): string {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
-/** withBlocked: the comment count also includes authors blocked by the viewer (moderation queues, one's own reviews). */
 /** Whether only moderation can publish this review. "hidden" alone is enough: it may have been hidden before the column existed. */
 const needsApproval = (r: ReviewRow) => r.approvalRequired || r.status === "hidden";
 
+/** withBlocked: the comment count also includes authors blocked by the viewer (moderation queues, one's own reviews). */
 type DecorateOpts = { summary?: boolean; withBlocked?: boolean };
 
 /**
@@ -153,7 +152,7 @@ async function reviewList(c: Ctx, where: SQL, order: SQL[], viewer: Viewer, opts
   const rows = await q;
   const data = await decorate(rows, viewer, { ...opts, summary });
   if (!paged) return c.json(data);
-  const total = (await db.select({ n: sql<number>`count(*)` }).from(review).where(where))[0]?.n ?? 0;
+  const total = await count(review, where);
   return c.json({ data, page, limit, total });
 }
 
@@ -264,8 +263,7 @@ async function commentPage(reviewId: string, page: number, limit: number, viewer
     .where(where)
     .orderBy(asc(reviewComment.createdAt), asc(reviewComment.id))
     .limit(limit).offset((page - 1) * limit);
-  const total = (await db.select({ n: sql<number>`count(*)` }).from(reviewComment)
-    .where(where))[0]?.n ?? 0;
+  const total = await count(reviewComment, where);
   return { data: rows, page, limit, total };
 }
 
@@ -304,8 +302,7 @@ reviewsRouter.post("/:id/comments", requireAuth, limitUser("comments"), limitDai
 // ── Likes ────────────────────────────────────────────────────────────────────
 
 async function likeCount(reviewId: string): Promise<number> {
-  const r = await db.select({ n: sql<number>`count(*)` }).from(reviewLike).where(eq(reviewLike.reviewId, reviewId));
-  return r[0]?.n ?? 0;
+  return count(reviewLike, eq(reviewLike.reviewId, reviewId));
 }
 
 reviewsRouter.post("/:id/like", requireAuth, limitUser("writes"), async (c) => {
@@ -577,13 +574,8 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   const tooLong = lengthError(c, title, body.contentMarkdown);
   if (tooLong) return tooLong;
 
-  let reason: string | null = null;
-  if (!isOwner && body.reason !== undefined && body.reason !== null) {
-    if (typeof body.reason !== "string" || body.reason.trim().length > REASON_MAX) {
-      return fail(c, 400, "INVALID_FIELD", `reason must be a string of at most ${REASON_MAX} characters`, { field: "reason" });
-    }
-    reason = body.reason.trim() || null;
-  }
+  const reason = isOwner ? null : parseReason(body.reason);
+  if (reason === undefined) return fail(c, 400, "INVALID_FIELD", REASON_ERROR, { field: "reason" });
 
   const phonesGiven = body.smartphoneId !== undefined || body.smartphoneIds !== undefined;
   const mediaGiven = body.mediaItems !== undefined;
@@ -640,7 +632,7 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
     updates.status = body.status;
   }
 
-  const finalStatus = (updates.status ?? current.status) as ReviewStatus;
+  const finalStatus = updates.status ?? current.status;
   const statusChanged = finalStatus !== current.status;
   if (statusChanged) updates.approvalRequired = finalStatus !== "published" && needsApproval(current);
   if (statusChanged && finalStatus === "published") updates.statusReason = null;

@@ -17,10 +17,7 @@ import { randomUUID } from "node:crypto";
 // lenses of the same type (e.g. 3x and 5x tele) always differ in focal length by tens of percent,
 // while aperture and resolution may differ between readings of the same lens.
 
-type Spec = {
-  smartphoneId: string; type: string; facing: string;
-  focalLengthMm: number; aperture: number; resolutionMp: number | null;
-};
+type Spec = Pick<typeof camera.$inferSelect, "smartphoneId" | "type" | "facing" | "focalLengthMm" | "aperture" | "resolutionMp">;
 
 const same = (a: number, b: number) => Math.abs(a - b) < 0.005;
 
@@ -32,15 +29,15 @@ function approvedOfSameKind(spec: Spec, excludeId?: string) {
   return db.select({
     id: camera.id, focalLengthMm: camera.focalLengthMm, aperture: camera.aperture, resolutionMp: camera.resolutionMp,
   }).from(camera).where(and(
-    eq(camera.smartphoneId, spec.smartphoneId), eq(camera.type, spec.type as never),
-    eq(camera.facing, spec.facing as never), eq(camera.status, "approved"),
+    eq(camera.smartphoneId, spec.smartphoneId), eq(camera.type, spec.type),
+    eq(camera.facing, spec.facing), eq(camera.status, "approved"),
     ...(excludeId ? [ne(camera.id, excludeId)] : []),
   ));
 }
 
-/** An approved camera with the same specification (except `excludeId`); null when there is none. */
-export async function approvedTwin(spec: Spec, excludeId?: string): Promise<string | null> {
-  const twin = (await approvedOfSameKind(spec, excludeId)).find((r) => same(r.focalLengthMm, spec.focalLengthMm)
+/** An approved camera with the same specification; null when there is none. */
+export async function approvedTwin(spec: Spec): Promise<string | null> {
+  const twin = (await approvedOfSameKind(spec)).find((r) => same(r.focalLengthMm, spec.focalLengthMm)
     && same(r.aperture, spec.aperture)
     && (spec.resolutionMp === null || (r.resolutionMp !== null && same(r.resolutionMp, spec.resolutionMp))));
   return twin?.id ?? null;
