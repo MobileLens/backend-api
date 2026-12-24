@@ -222,7 +222,7 @@ export async function mergeSmartphones(targetId: string, sourceId: string, userI
       // old notifications should open the target phone
       rawStatement(sql`UPDATE ${notification} SET payload = json_set(payload, '$.smartphoneId', ${targetId})
         WHERE type IN ('camera_reviewed', 'photo_reviewed') AND json_extract(payload, '$.smartphoneId') = ${sourceId}`),
-      // reports: someone who reported both phones is left with one open report (index idx_report_open)
+      // reports: someone who reported both phones is left with one open report (indexes idx_report_open and idx_report_open_camera)
       rawStatement(sql`UPDATE OR IGNORE ${report} SET target_id = ${targetId} WHERE target_type = 'phone' AND target_id = ${sourceId}`),
       db.delete(report).where(and(eq(report.targetType, "phone"), eq(report.targetId, sourceId))),
       // views: saved and still waiting (services/phoneViews.ts); added up in the database, because they don't change the version number

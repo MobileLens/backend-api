@@ -2,8 +2,9 @@ import { Hono } from "hono";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { count, inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { camera, photo, report, review, reviewComment, user } from "../db/schema.js";
+import { camera, photo, report, review, reviewComment, user, userBan } from "../db/schema.js";
 import { requireRole } from "../middleware/requireAuth.js";
+import { activeBan } from "../lib/bans.js";
 import { fail } from "../lib/errors.js";
 import { clampPage } from "../lib/requests.js";
 import { limitUser } from "../lib/rateLimit.js";
@@ -23,7 +24,7 @@ const targetKey = (r: { targetType: string; targetId: string }) => `${r.targetTy
 
 /**
  * Reported content: a map `type:id` -> a description sufficient to judge and open it. One query per type, not per row.
- * Content that no longer exists (deleted review, comment, photo, phone) is not in the map.
+ * Content that no longer exists (deleted review, comment, photo, phone, account) is not in the map.
  */
 async function targetsOf(rows: ReportRow[]) {
   const ids = (type: ReportRow["targetType"]) => [...new Set(rows.filter((r) => r.targetType === type).map((r) => r.targetId))];
@@ -52,6 +53,12 @@ async function targetsOf(rows: ReportRow[]) {
     });
   }
 
+  const users = await db.select({ ...author, role: user.role }).from(user)
+    .where(and(inList(user.id, ids("user")), eq(user.isDeletedUser, false)));
+  const banned = new Set((await db.select({ id: userBan.userId }).from(userBan)
+    .where(and(inList(userBan.userId, users.map((u) => u.id)), activeBan()))).map((b) => b.id));
+  for (const u of users) map.set(`user:${u.id}`, { ...u, banned: banned.has(u.id) });
+
   // phone merged after the report: show the one it went to
   const phoneIds = ids("phone");
   const current = await currentPhoneIds(phoneIds);
@@ -61,6 +68,15 @@ async function targetsOf(rows: ReportRow[]) {
     if (phone) map.set(`phone:${id}`, phone);
   }
   return map;
+}
+
+/** The lenses that phone reports are about, a map id -> description. A deleted lens is not in the map. */
+async function lensesOf(rows: ReportRow[]) {
+  const ids = [...new Set(rows.map((r) => r.cameraId).filter((id) => id !== null))];
+  return new Map((await db.select({
+    id: camera.id, type: camera.type, facing: camera.facing, focalLengthMm: camera.focalLengthMm,
+    equivalentFocalLengthMm: camera.equivalentFocalLengthMm, aperture: camera.aperture, resolutionMp: camera.resolutionMp,
+  }).from(camera).where(inList(camera.id, ids))).map((l) => [l.id, l]));
 }
 
 // ?status=open (default) | resolved | dismissed, ?page=, ?limit= (default 20, max 100).
@@ -87,6 +103,7 @@ adminReportsRouter.get("/", async (c) => {
   const total = await count(report, eq(report.status, status));
 
   const targets = await targetsOf(rows.map((r) => r.report));
+  const lenses = await lensesOf(rows.map((r) => r.report));
   const people = [...new Set(rows.flatMap((r) => [r.report.reporterId, r.report.resolvedBy]).filter((id) => id !== null))];
   const names = new Map((await db.select({ id: user.id, name: user.name }).from(user).where(inList(user.id, people))).map((u) => [u.id, u]));
 
@@ -97,6 +114,7 @@ adminReportsRouter.get("/", async (c) => {
       reporter:    names.get(reporterId) ?? null,
       resolvedBy:  resolvedBy ? names.get(resolvedBy) ?? null : null,
       target:      targets.get(targetKey(r)) ?? null,
+      camera:      r.cameraId ? lenses.get(r.cameraId) ?? null : null,
     })),
     page, limit, total,
   });

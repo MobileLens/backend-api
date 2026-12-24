@@ -235,7 +235,7 @@ test("reporting: what is missing or not public answers 404 like something that d
     assert.equal(r.status, 404, `${type} ${id}`);
     assert.equal(r.body.code, code);
   }
-  for (const [field, over] of [["targetType", { targetType: "user" }], ["targetId", { targetId: 7 }], ["reason", { reason: "boring" }],
+  for (const [field, over] of [["targetType", { targetType: "brand" }], ["targetId", { targetId: 7 }], ["reason", { reason: "boring" }],
     ["details", { details: "d".repeat(1001) }], ["details", { details: 5 }]] as const) {
     const r = await send(u, "phone", phone.id, over);
     assert.equal(r.status, 400);
@@ -305,6 +305,88 @@ test("a phone merged after it was reported: the report shows the phone it became
   await db.delete(schema.smartphone).where(eq(schema.smartphone.id, source.id));
   const item = (await get("/api/admin/reports?limit=100", moderator.token)).body.data.find((r: Item) => r.id === id);
   assert.equal(item.target.id, phone.id);
+});
+
+test("reporting a phone's lens: once per lens, and only an approved lens of that phone", async () => {
+  await db.delete(schema.report);
+  const [u, p, other] = [await api.createUser(), await api.createPhone(admin.id), await api.createPhone(admin.id)];
+  const wide = await api.createCamera(p.id, admin.id);
+  const tele = await api.createCamera(p.id, admin.id, { type: "tele", focalLengthMm: 18.6, equivalentFocalLengthMm: 120, equivalentFocalLengthSource: "manufacturer", aperture: 2.8, resolutionMp: 12, activeResolutionMp: 12 });
+  const foreign = await api.createCamera(other.id, admin.id);
+  const pending = await api.createCamera(p.id, admin.id, { status: "pending" });
+
+  for (const over of [{ cameraId: wide }, { cameraId: tele }, {}]) {
+    assert.equal((await send(u, "phone", p.id, over)).status, 201);
+    assert.equal((await send(u, "phone", p.id, over)).body.code, "ALREADY_REPORTED");
+  }
+  assert.equal((await send(u, "phone", p.id, { cameraId: null })).body.code, "ALREADY_REPORTED"); // null = no lens
+  const v = await api.createUser();
+  const both = await Promise.all([1, 2, 3].map(() => send(v, "phone", p.id, { cameraId: wide })));
+  assert.deepEqual(both.map((r) => r.status).sort(), [201, 409, 409]);
+
+  for (const cameraId of [foreign, pending, "nope"]) {
+    const r = await send(u, "phone", p.id, { cameraId });
+    assert.equal(r.status, 404);
+    assert.equal(r.body.code, "CAMERA_NOT_FOUND");
+  }
+  const reviewId = await insertReview(admin.id);
+  for (const r of [await send(u, "phone", p.id, { cameraId: 5 }), await send(u, "phone", p.id, { cameraId: "" }),
+    await send(u, "phone", p.id, { cameraId: "x".repeat(65) }), await send(u, "review", reviewId, { cameraId: wide })]) {
+    assert.equal(r.status, 400);
+    assert.equal(r.body.code, "INVALID_FIELD");
+    assert.equal(r.body.field, "cameraId");
+  }
+
+  const list = async () => (await get("/api/admin/reports", moderator.token)).body.data;
+  const before = await list();
+  assert.deepEqual(before.map((x: any) => x.reportCount), [4, 4, 4, 4]); // counted per phone
+  assert.deepEqual(before.find((x: any) => x.cameraId === tele).camera,
+    { id: tele, type: "tele", facing: "back", focalLengthMm: 18.6, equivalentFocalLengthMm: 120, aperture: 2.8, resolutionMp: 12 });
+  assert.equal(before.find((x: any) => x.cameraId === null).camera, null);
+
+  const exported = (await get("/api/account/export", u.token)).body.reports;
+  assert.deepEqual(exported.map((x: any) => x.cameraId).sort(), [null, tele, wide].sort());
+
+  // a deleted lens: the report stays, without its description
+  await db.delete(schema.camera).where(eq(schema.camera.id, tele));
+  const gone = (await list()).find((x: any) => x.cameraId === tele);
+  assert.equal(gone.camera, null);
+  assert.equal(gone.target.id, p.id);
+});
+
+test("reporting a user: only someone whose name is public, not yourself, not a deleted account", async () => {
+  await db.delete(schema.report);
+  const [u, author, commenter, quiet, uploader, hidden, leaving] = await Promise.all(
+    ["U", "Author", "Commenter", "Quiet", "Uploader", "Hidden", "Leaving"].map((name) => api.createUser({ name })));
+  const reviewId = await insertReview(author!.id);
+  await comment(commenter!, reviewId);
+  await insertPhoto(uploader!.id, "verified"); // who uploaded a photo is not public, so the answer must not confirm it
+  await insertReview(hidden!.id, { status: "hidden" });
+  await insertReview(leaving!.id);
+  assert.equal((await request("DELETE", "/api/account", { token: leaving!.token })).status, 200);
+
+  for (const target of [author!, commenter!]) {
+    assert.equal((await send(u!, "user", target.id, { reason: "offensive" })).status, 201);
+    assert.equal((await send(u!, "user", target.id)).body.code, "ALREADY_REPORTED");
+  }
+  for (const id of [quiet!.id, uploader!.id, hidden!.id, leaving!.id, "nope"]) {
+    const r = await send(u!, "user", id);
+    assert.equal(r.status, 404);
+    assert.equal(r.body.code, "USER_NOT_FOUND");
+  }
+  const self = await send(author!, "user", author!.id);
+  assert.equal(self.status, 400);
+  assert.equal(self.body.code, "INVALID_FIELD");
+  assert.equal(self.body.field, "targetId");
+
+  const target = async () => (await get("/api/admin/reports", moderator.token)).body.data.find((r: any) => r.targetId === author!.id).target;
+  assert.deepEqual(await target(), { id: author!.id, name: "Author", role: "user", banned: false });
+  const ban = await request("POST", `/api/admin/users/${author!.id}/ban`, { token: admin.token, body: { reason: "Insults" } });
+  assert.ok(ban.status < 300, ban.text);
+  assert.equal((await target()).banned, true);
+  // the account is deleted: the report stays, without a description
+  assert.equal((await request("DELETE", `/api/admin/users/${author!.id}`, { token: admin.token })).status, 200);
+  assert.equal(await target(), null);
 });
 
 test("closing a report: once, and the same thing can be reported again afterwards", async () => {

@@ -384,6 +384,19 @@ test("merge moves reports; one person's open reports on both phones become one",
   assert.equal((await db.select().from(schema.report).where(eq(schema.report.targetId, source.id))).length, 1);
 });
 
+test("merge keeps one person's open reports about different lenses", async () => {
+  const u = await api.createUser();
+  const [target, source] = [await api.createPhone(mod.id), await api.createPhone(mod.id)];
+  const [onTarget, onSource] = [await api.createCamera(target.id, mod.id), await api.createCamera(source.id, mod.id, { type: "tele", focalLengthMm: 18 })];
+  for (const [targetId, cameraId] of [[target.id, onTarget], [target.id, null], [source.id, onSource], [source.id, null]] as const) {
+    await db.insert(schema.report).values({ id: randomUUID(), reporterId: u.id, targetType: "phone", targetId, cameraId, reason: "wrong_data" });
+  }
+  assert.equal((await merge(target.id, source.id)).status, 200);
+  const left = await db.select().from(schema.report).where(eq(schema.report.reporterId, u.id));
+  assert.ok(left.every((r) => r.targetId === target.id));
+  assert.deepEqual(left.map((r) => r.cameraId).sort(), [null, onTarget, onSource].sort());
+});
+
 test("merge: roles, unknown phones, and two opposite merges at once", async () => {
   const u = await api.createUser();
   const [a, b] = [await api.createPhone(mod.id), await api.createPhone(mod.id)];
