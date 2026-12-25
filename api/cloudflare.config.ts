@@ -36,8 +36,7 @@ export default defineConfig(({ mode }) => {
       compatibilityFlags: ["nodejs_compat"],
       ...(live ? { domains: [host] } : {}),
       workersDev: false,
-      // One request makes several database queries, and the database is in the EU: the Worker should run next to it.
-      placement: { region: "aws:eu-central-1" },
+      // No `placement`: in a Worker that runs away from where the request arrives, the per-minute limits below never refuse.
       triggers: [triggers.scheduled({ schedule: "*/5 * * * *" }), triggers.scheduled({ schedule: "17 3 * * *" })],
       exports: {
         DatabaseBackup: exports.workflow({

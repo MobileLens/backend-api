@@ -16,7 +16,7 @@ import { applyMigrations } from "./miniflare.js";
 const API = join(import.meta.dirname, "..");
 execFileSync(process.execPath, [join(API, "node_modules/cf/bin/cf"), "build", "--mode", "development"], { cwd: API, stdio: ["ignore", "ignore", "inherit"] });
 const OUT = join(API, ".cloudflare/output/v1/workers/default");
-const { env, triggers, name, compatibilityDate, compatibilityFlags } = JSON.parse(readFileSync(join(OUT, "worker.config.json"), "utf8"));
+const { env, triggers, name, compatibilityDate, compatibilityFlags, placement } = JSON.parse(readFileSync(join(OUT, "worker.config.json"), "utf8"));
 
 let log = "";
 const mf = new Miniflare({
@@ -61,6 +61,13 @@ test("/health answers and a page outside the API goes to the website", async () 
   assert.deepEqual([res.status, ((await res.json()) as any).status], [200, "ok"]);
   const page = await fetch(`${base}/account`, { redirect: "manual" });
   assert.ok(page.headers.get("location")?.startsWith("https://mobilens.tech/"), String(page.headers.get("location")));
+});
+
+// Found on staging: in a Worker that Cloudflare runs away from where the request arrives, limit() always answers "success".
+// The local runtime doesn't do that, so only the setting can be checked here.
+test("the Worker has no placement, because the per-minute limits don't work with it", () => {
+  assert.ok(Object.values(env as Record<string, { type: string }>).some((b) => b.type === "rate-limit"));
+  assert.equal(placement, undefined);
 });
 
 test("accounts: a session works, and so does a password stored by the old Node server", async () => {
