@@ -1,7 +1,7 @@
 # Mobilens API: guide for the frontend (for AI/developers)
 
 Base URL: `https://api.mobilens.tech` · all endpoints under `/api/...` · JSON (except uploads) · `GET /health` → `{status:"ok"}`.
-Website (web frontend): `https://mobilens.tech`. Document version: 2026-12-23. Section 20 covers Cloudflare; [section 21](#21-camera-geometry-and-modes) covers the camera model.
+Website (web frontend): `https://mobilens.tech`. Document version: 2026-12-23. Section 20 covers Cloudflare; [section 21](#21-camera-geometry-and-modes) covers the camera model, [section 22](#22-bug-and-wrong-specs-reports) bug reports.
 
 Mobile implementation guides: [iOS (Swift)](IOS_CAMERA_MODEL.md) · [Android (Kotlin)](ANDROID_CAMERA_MODEL.md).
 
@@ -68,6 +68,7 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
 - **Likes/comments (published reviews only):** `POST|DELETE /api/reviews/:id/like`, `POST /api/reviews/:id/comments` `{content}`, `DELETE /api/reviews/comments/:commentId` (author or moderator+). Reviews return `likeCount`, `commentCount`, `likedByMe`, `authorName`.
 - **Notifications:** `GET /api/notifications?unread=1&page=&limit=`, `GET /api/notifications/unread-count`, `POST /api/notifications/read-all`, `PATCH /api/notifications/:id/read`. Types and payload: section 10. Each also has `phone` and `review`, to show the name.
 - **Reporting content and blocking users:** `POST /api/reports`, `/api/account/blocks`: section 19.
+- **Reporting a bug or wrong specs of this phone** (also without an account): `POST /api/bug-reports`: section 22.
 
 ## 5. Moderator (`moderator`+)
 - `POST|PATCH /api/brands`, `PATCH /api/smartphones/:id` (edit a phone; `PATCH` marks the phone as verified). A phone added by a moderator (`POST`) is verified at once, and only a moderator may set its `imageUrl` (max 512 characters, otherwise `400 INVALID_FIELD` + `field`).
@@ -83,7 +84,7 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
 - Cleaning up `sensorFormat` (values once computed by the app): `GET /api/cameras/sensor-format-review`, `POST /api/cameras/:id/sensor-format-review`: section 16.
 - `GET /api/reviews/pending`; approving reviews: `PATCH /api/reviews/:id` `{status:"published"|"draft", reason?}` (only from `pending`).
 - Media: `GET /api/admin/media/pending`, `PATCH /api/admin/media/photos/:id` `{status:"verified"|"deleted", reason?}`, `PATCH …/:id/metadata`.
-- Reports from users: `GET /api/admin/reports`, `PATCH /api/admin/reports/:id`; model codes: `GET /api/admin/build-models`, `DELETE /api/admin/build-models/:key`: section 19.
+- Reports from users: `GET /api/admin/reports`, `PATCH /api/admin/reports/:id`; model codes: `GET /api/admin/build-models`, `DELETE /api/admin/build-models/:key`: section 19. Bug reports: section 22.
 - Statistics: `GET /api/admin/stats`, `GET /api/admin/dashboard`.
 
 ## 6. Admin (`admin`)
@@ -259,7 +260,7 @@ type Stats = { visitsLast24h: number; visitsLastWeek: number; activeUsers: numbe
   databaseSubmissions: number; pendingSubmissions: number; phonesInDatabase: number };
 // GET /admin/stats -> Stats ; GET /admin/dashboard -> {reviewSubmissions: Review-like[]; recentBans: Ban[]; hiddenReviews: Review-like[]; stats: Stats}
 // GET /admin/role-log -> {id,targetId,previousRole,newRole,changedAt,changedBy}[]
-// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, reports, blocks, photoBlocks}
+// GET /api/account/export -> {exportedAt, profile, favorites, reviews, cameraSubmissions, comments, likes, notifications, photos, reports, bugReports, blocks, photoBlocks}
 // simple confirmations: {ok:true}   (DELETEs, PATCH /smartphones/:id, PATCH /brands/:id)
 // POST /brands -> 201 Brand ; POST /smartphones -> 201|200 {id,brandId,addedBy,verifiedBy,modelName,imageUrl,imageThumbUrl,imageMediumUrl,imageSourceUrl,imageAuthor,imageLicence,buildModels,releaseDate,viewCount,createdAt,verified:boolean,existing:boolean}
 ```
@@ -571,6 +572,7 @@ Old fields and response shapes work as before, apart from the removed video endp
 | Search with camera filters | 60 per minute |
 | Counting views and visits | 60 per minute |
 | New accounts | 20 per hour |
+| Bug reports without an account | 5 per hour |
 | Everything under `/api` together (without signed file links) | 600 per minute |
 | Public files under `/media` (files the app or browser has in its cache don't count) | 3000 per minute |
 
@@ -582,6 +584,7 @@ Old fields and response shapes work as before, apart from the removed video endp
 | Camera submissions | 30 per day |
 | New model codes on existing phones | 5 per day (further ones are skipped, without an error) |
 | Likes, edits, content reports and blocks together | 60 per minute |
+| Bug reports | 20 per day |
 | Favourites (adding and removing) | 300 per minute |
 
 - The 10× larger limits for moderators and admins concern only the second table.
@@ -738,3 +741,52 @@ type Sensor = {
 - Photo uploads and moderator metadata accept `exifFocalLength35mm`, separate from physical `exifFocalLength`.
   This is a frame value, never automatically promoted to a lens specification. Do not multiply it again.
   If absent, estimate only when `exifFocalLength`, `equivalenceMultiplier` and `exifDigitalZoom` are all known.
+
+## 22. Bug and wrong-specs reports
+
+Reports about Mobilens itself (2026-12-25). They are separate from content reports (section 19): when **another** phone's page is wrong,
+use `POST /api/reports` with `wrong_data`; when an app reads **this** phone's cameras wrongly, use `kind: "wrong_specs"` here.
+
+**Sending, with or without an account**
+- First the text: `POST /api/bug-reports` → `201 {id, uploadToken}`:
+  ```ts
+  { source: "web" | "android" | "ios";
+    description: string;            // 10-2000 characters
+    kind?: "bug" | "wrong_specs";   // default "bug"; "wrong_specs" only from the apps
+    contactEmail?: string | null;   // only from guests; ignored for a signed-in user
+    appVersion?: string | null;     // max 100
+    system?: string | null;         // operating system or browser, max 300
+    device?: string | null;         // max 200
+    page?: string | null;           // where it happened, max 300
+    crash?: string | null;          // max 20,000: shorten it before sending
+    phoneId?: string | null;        // wrong specs: the catalogue phone the app matched
+    lens?: string | null }          // wrong specs: the lens as the app shows it, max 200
+  ```
+  Errors: `400 INVALID_FIELD` + `field`, `429 RATE_LIMITED`. An expired session or a banned account counts as a guest.
+  The API removes the parameters of addresses from `page` and `crash`, but don't send them in the first place.
+- Then the files, one request each (multipart, one field `file`), with the header `X-Upload-Token: <uploadToken>`; no session is needed:
+  - `POST /api/upload/bug-reports/:id/screenshots/:position`: `position` 1–3, JPEG, PNG or WebP, max 10 MB. All metadata except the orientation is removed.
+  - `POST /api/upload/bug-reports/:id/camera-report`: UTF-8 text, max 2 MB.
+  - `201 {ok: true}`, or `200 {ok: true}` when this place already has a file, which stays. So a request without an answer can be repeated.
+  - Errors: `403 INVALID_UPLOAD_TOKEN` (the token works for an hour and one report), `404 REPORT_NOT_FOUND`, `400 UNSUPPORTED_MEDIA_TYPE` / `INVALID_IMAGE`, `413 FILE_TOO_LARGE`.
+- When a file fails, the report is already saved: offer to send the file again, not the whole report.
+
+**Moderator**
+- `GET /api/admin/bug-reports?status=open|resolved|dismissed&kind=bug|wrong_specs&page=&limit=` (default `open`, both kinds, limit 20, max 100) → `Paged<BugReport> & {total}`, oldest first.
+  ```ts
+  type BugReport = { id: string; kind: "bug" | "wrong_specs"; source: "web" | "android" | "ios"; description: string;
+    appVersion; system; device; page; crash; phoneId; lens; contactEmail: string | null;   // each may be null
+    status: "open" | "resolved" | "dismissed"; issueUrl: string | null; createdAt: string; resolvedAt: string | null;
+    reporter: { id: string; name: string; email: string | null } | null;  // null = guest; email null = deleted account
+    resolvedBy: { id: string; name: string } | null;
+    phone: PhoneSummary | null;                                           // null = none given, or no longer exists
+    screenshots: { position: number; url: string }[]; cameraReportUrl: string | null };  // signed links, valid 1-2 h
+  ```
+- `PATCH /api/admin/bug-reports/:id {status: "resolved" | "dismissed"}` → `{ok, status}`; `404 REPORT_NOT_FOUND`, `409 REPORT_ALREADY_CLOSED`.
+
+**Admin**
+- `POST /api/admin/bug-reports/:id/issue {repo: "backend-api" | "frontend-web" | "android-app" | "ios-app", title, body?}` → `201 {issueUrl}`. Creates a GitHub issue
+  with exactly this title (max 256) and body (max 30,000). **`backend-api` and `frontend-web` are public**, so never put the reporter's words, address or files in it by default.
+  Errors: `400 INVALID_FIELD`, `404 REPORT_NOT_FOUND`, `409 ISSUE_EXISTS` + `issueUrl`, `502 GITHUB_FAILED`, `503 GITHUB_NOT_CONFIGURED`.
+
+Closed reports and their files are deleted after a year. The data export has the user's own reports in `bugReports`.

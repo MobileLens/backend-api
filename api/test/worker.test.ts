@@ -121,6 +121,31 @@ test("a photo of almost 60 MB goes through R2 in parts and is stored whole", asy
   assert.deepEqual((await media.list({ prefix: "tmp/" })).objects, []);
 });
 
+test("a bug report from a guest with a screenshot and a camera report, and staff can open both", async () => {
+  const sent = await post("/api/bug-reports", { source: "android", kind: "wrong_specs", description: "The main lens has a wrong aperture" });
+  const { id, uploadToken } = (await sent.json()) as { id: string; uploadToken: string };
+  assert.equal(sent.status, 201);
+  const attach = async (path: string, file: Uint8Array | string) => {
+    const form = new FormData();
+    form.append("file", new Blob([typeof file === "string" ? file : new Uint8Array(file)]), "file");
+    const res = await fetch(`${base}/api/upload/bug-reports/${id}/${path}`, { method: "POST", headers: { "X-Upload-Token": uploadToken }, body: form });
+    return [res.status, await res.text()];
+  };
+  const camera = "android.lens.info.availableApertures: 1.7 – zażółć\n".repeat(20_000); // about 1 MB
+  assert.deepEqual(await attach("screenshots/1", await jpeg(300, 600)), [201, '{"ok":true}']);
+  assert.deepEqual(await attach("camera-report", camera), [201, '{"ok":true}']);
+
+  // not a new account: more sign-ups in a row are refused
+  const role = (name: string) => db.prepare("UPDATE user SET role = ? WHERE id = ?").bind(name, me.user.id).run();
+  await role("moderator");
+  const list = await fetch(`${base}/api/admin/bug-reports`, { headers: { Authorization: `Bearer ${me.token}` } });
+  await role("user");
+  const [report] = ((await list.json()) as { data: any[] }).data;
+  const here = (link: string) => fetch(base + new URL(link).pathname + new URL(link).search);
+  assert.equal((await sharp(Buffer.from(await (await here(report.screenshots[0].url)).arrayBuffer())).metadata()).width, 300);
+  assert.equal(await (await here(report.cameraReportUrl)).text(), camera);
+});
+
 test("a too large upload is refused while the client is still sending, and the next request works", async () => {
   const status = await new Promise<number>((resolve, reject) => {
     const req = httpRequest(base + UPLOAD, {

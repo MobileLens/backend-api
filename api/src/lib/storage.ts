@@ -14,6 +14,7 @@ export const BUCKETS = {
   photos:        "photos",
   reviewMedia:   "review-media",
   deviceImages:  "device-images",
+  bugReports:    "bug-reports",
 } as const;
 
 export type BucketName = (typeof BUCKETS)[keyof typeof BUCKETS];

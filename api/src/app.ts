@@ -4,7 +4,7 @@ import { cors } from "hono/cors";
 import {
   authRouter, brandsRouter, smartphonesRouter, camerasRouter,
   uploadRouter, reviewsRouter, favoritesRouter, adminRouter, accountRouter,
-  notificationsRouter, statsRouter, mediaRouter, publicMediaRouter, reportsRouter, adminReportsRouter, adminBuildModelsRouter,
+  notificationsRouter, statsRouter, mediaRouter, publicMediaRouter, reportsRouter, adminReportsRouter, bugReportsRouter, adminBugReportsRouter, adminBuildModelsRouter,
 } from "./routes/index.js";
 import { fail } from "./lib/errors.js";
 import { MAX_BODY_BYTES } from "./lib/limits.js";
@@ -26,7 +26,7 @@ app.use("*", async (c, next) => {
 
 app.use("*", cors({
   origin: (origin) => (origin && allowedOrigins.includes(origin) ? origin : ""),
-  allowHeaders: ["Authorization", "Content-Type", "Accept-Language"],
+  allowHeaders: ["Authorization", "Content-Type", "Accept-Language", "X-Upload-Token"],
   allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
   exposeHeaders: ["Retry-After"],
   credentials: true,
@@ -82,6 +82,7 @@ app.route("/api/reviews",     reviewsRouter);
 app.route("/api/favorites",   favoritesRouter);
 // separate routers with their own role check; they must come before the general /api/admin
 app.route("/api/admin/reports",      adminReportsRouter);
+app.route("/api/admin/bug-reports",  adminBugReportsRouter);
 app.route("/api/admin/build-models", adminBuildModelsRouter);
 app.route("/api/admin",       adminRouter);
 app.route("/api/account",     accountRouter);
@@ -89,6 +90,7 @@ app.route("/api/notifications", notificationsRouter);
 app.route("/api/stats",       statsRouter);
 app.route("/api/media",       mediaRouter);
 app.route("/api/reports",     reportsRouter);
+app.route("/api/bug-reports", bugReportsRouter);
 app.route("/media",           publicMediaRouter);
 
 

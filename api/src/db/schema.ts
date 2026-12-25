@@ -449,6 +449,42 @@ export const report = sqliteTable("report", {
   index("idx_report_status_target").on(t.status, t.targetType, t.targetId),
 ]);
 
+export const BUG_REPORT_KINDS = ["bug", "wrong_specs"] as const;
+export const BUG_REPORT_SOURCES = ["web", "android", "ios"] as const;
+
+// Reports about Mobilens itself, also from people without an account (then reporter_id is null).
+export const bugReport = sqliteTable("bug_report", {
+  id: text("id").primaryKey(),
+  kind: text("kind", { enum: BUG_REPORT_KINDS }).notNull(),
+  reporterId: text("reporter_id").references(() => user.id, { onDelete: "set null" }),
+  contactEmail: text("contact_email", { length: 254 }), // only from guests
+  source: text("source", { enum: BUG_REPORT_SOURCES }).notNull(),
+  description: text("description", { length: 2000 }).notNull(),
+  appVersion: text("app_version", { length: 100 }),
+  system: text("system", { length: 300 }),   // operating system or browser
+  device: text("device", { length: 200 }),
+  page: text("page", { length: 300 }),       // where in the app or on the site
+  crash: text("crash", { length: 20_000 }),
+  phoneId: text("phone_id"),                 // the catalogue phone the app matched; no foreign key: the report stays after the phone is deleted
+  lens: text("lens", { length: 200 }),       // as the app showed it
+  status: text("status", { enum: ["open", "resolved", "dismissed"] }).notNull().default("open"),
+  issueUrl: text("issue_url"),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  resolvedBy: text("resolved_by").references(() => user.id, { onDelete: "set null" }),
+  resolvedAt: integer("resolved_at", { mode: "timestamp" }),
+}, (t) => [
+  index("idx_bug_report_status").on(t.status, t.createdAt),
+  index("idx_bug_report_reporter").on(t.reporterId),
+]);
+
+// The key gives each report a fixed number of places for files, also when two uploads run at once.
+export const bugReportFile = sqliteTable("bug_report_file", {
+  reportId: text("report_id").notNull().references(() => bugReport.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["screenshot", "camera_report"] }).notNull(),
+  position: integer("position").notNull(), // screenshots: 1-3; camera report: 1
+  storageUrl: text("storage_url").notNull(),
+}, (t) => [primaryKey({ columns: [t.reportId, t.kind, t.position] })]);
+
 // blocker_id does not see reviews and comments by blocked_id in lists.
 export const userBlock = sqliteTable("user_block", {
   blockerId: text("blocker_id").notNull().references(() => user.id, { onDelete: "cascade" }),

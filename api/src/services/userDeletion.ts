@@ -4,8 +4,9 @@ import { inList } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import {
   user, session, account, verification, favorite, review, reviewMedia, reviewComment, notification, promotionOffer,
-  photoBlock, report, userBlock,
+  photoBlock, report, userBlock, bugReport,
 } from "../db/schema.js";
+import { filesOfReports } from "./bugReports.js";
 import { deleteFiles } from "./cameraDeletion.js";
 
 const DELETED_NAME = "Deleted Account";
@@ -14,8 +15,8 @@ const DELETED_NAME = "Deleted Account";
  * "self"  - the user deletes their own account: the profile is anonymised, and their
  *           reviews, comments and likes stay assigned to the account "Deleted Account".
  * "admin" - an administrator deletes the account for breaking the rules: additionally,
- *           the user's reviews and comments (with the reviews' media) and their content
- *           reports are deleted; likes and catalogue entries stay.
+ *           the user's reviews and comments (with the reviews' media), their content
+ *           reports and bug reports (with files) are deleted; likes and catalogue entries stay.
  *
  * In both modes: sessions, sign-in accounts (password hash, tokens), verification tokens,
  * favourites and the lists of people and photo uploaders they blocked are deleted. Catalogue entries, photos and the role change log stay.
@@ -39,10 +40,13 @@ export async function deleteUserAccount(userId: string, mode: "self" | "admin"):
       const reviews = await db.select({ id: review.id }).from(review).where(eq(review.authorId, userId));
       media = (await db.select({ url: reviewMedia.storageUrl }).from(reviewMedia)
         .where(inList(reviewMedia.reviewId, reviews.map((r) => r.id)))).map((m) => m.url);
+      const bugReports = await db.select({ id: bugReport.id }).from(bugReport).where(eq(bugReport.reporterId, userId));
+      media.push(...(await filesOfReports(bugReports.map((r) => r.id))).map((f) => f.storageUrl));
       w.add(
         db.delete(review).where(eq(review.authorId, userId)), // review_media is deleted by cascade
         db.delete(reviewComment).where(eq(reviewComment.authorId, userId)),
         db.delete(report).where(eq(report.reporterId, userId)),
+        db.delete(bugReport).where(eq(bugReport.reporterId, userId)), // bug_report_file is deleted by cascade
         db.delete(userBlock).where(eq(userBlock.blockedId, userId)),
       );
     }

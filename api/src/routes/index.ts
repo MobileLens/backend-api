@@ -12,4 +12,6 @@ export { statsRouter } from "./stats.js";
 export { mediaRouter, publicMediaRouter } from "./media.js";
 export { reportsRouter } from "./reports.js";
 export { adminReportsRouter } from "./adminReports.js";
+export { bugReportsRouter } from "./bugReports.js";
+export { adminBugReportsRouter } from "./adminBugReports.js";
 export { adminBuildModelsRouter } from "./adminBuildModels.js";

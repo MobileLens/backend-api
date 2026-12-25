@@ -3,7 +3,7 @@ import type { Context, Next } from "hono";
 import { clientIp } from "./clientIp.js";
 import { take } from "./counter.js";
 import { fail } from "./errors.js";
-import { SIGN_UPS_PER_ADDRESS, STAFF_MULTIPLIER, type AddressLimit, type UserLimit } from "./limits.js";
+import { SIGN_UPS_PER_ADDRESS, STAFF_MULTIPLIER, type AddressLimit, type Rule, type UserLimit } from "./limits.js";
 
 // Per-minute limits are counted by Cloudflare (Rate Limiting): no database queries, but separately in each location and
 // approximately. It doesn't say how much of the window is left, so Retry-After is always a full minute.
@@ -55,12 +55,13 @@ export async function checkAddress(c: Context<any, any, any>, name: AddressLimit
   return tooMany(c, WINDOW_S);
 }
 
-async function checkSignUp(c: Context<any, any, any>): Promise<Response | null> {
+/** Like checkAddress, but exact and with any time window (counter in D1). */
+export async function checkAddressRule(c: Context<any, any, any>, name: string, rule: Rule): Promise<Response | null> {
   const ip = limitedIp(c);
   if (ip === null) return null;
-  const wait = await take(`signUp ip:${ip}`, SIGN_UPS_PER_ADDRESS);
+  const wait = await take(`${name} ip:${ip}`, rule);
   if (wait === null) return null;
-  logLimitOnce(`signUp ip:${ip}`, wait);
+  logLimitOnce(`${name} ip:${ip}`, wait);
   return tooMany(c, wait);
 }
 
@@ -102,7 +103,7 @@ export async function addressLimits(c: Context<any, any, any>, next: Next) {
 
 async function checkGroup(c: Context<any, any, any>, path: string, method: string): Promise<Response | null> {
   if (method === "POST") {
-    if (path === "/api/auth/sign-up/email") return checkSignUp(c);
+    if (path === "/api/auth/sign-up/email") return checkAddressRule(c, "signUp", SIGN_UPS_PER_ADDRESS);
     if (path === "/api/stats/visit" || /^\/api\/smartphones\/[^/]+\/view$/.test(path)) return checkAddress(c, "counters");
     if (path === "/api/smartphones/search") return checkAddress(c, "catalogue");
     return null;
