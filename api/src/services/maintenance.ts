@@ -6,6 +6,7 @@ import { deleteOldBugReports } from "./bugReports.js";
 import { deleteOldUsage } from "./dailyUsage.js";
 import { deleteOldViewDays } from "./phoneViews.js";
 import { removeAbandonedReviewImages } from "./reviewImageCleanup.js";
+import { deleteOldStaffActions } from "./staffActions.js";
 
 const DAY = 24 * 3600 * 1000;
 const BATCH = 1000; // one large deletion would block the database for other requests
@@ -59,6 +60,7 @@ export async function runDailyMaintenance(now = Date.now()): Promise<Record<stri
     roleChanges:   () => inBatches(() => db.delete(roleChangeLog).where(inArray(roleChangeLog.id,
       db.select({ id: roleChangeLog.id }).from(roleChangeLog).where(lt(roleChangeLog.changedAt, moderationCutoff))
         .limit(BATCH))).returning({ id: roleChangeLog.id })),
+    staffActions:  () => inBatches(() => deleteOldStaffActions(now, BATCH)),
     // the 24 h / week statistics don't need older visits
     visits:        async () => (await db.delete(visitLog).where(lt(visitLog.visitedAt, ago(90)))).meta.changes,
     dailyUsage:    () => deleteOldUsage(now),

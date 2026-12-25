@@ -86,6 +86,7 @@ The API filters by these values: `eq_focal_min`, `eq_focal_max`, `eq_aperture_ma
 - Media: `GET /api/admin/media/pending`, `PATCH /api/admin/media/photos/:id` `{status:"verified"|"deleted", reason?}`, `PATCH …/:id/metadata`.
 - Reports from users: `GET /api/admin/reports`, `PATCH /api/admin/reports/:id`; model codes: `GET /api/admin/build-models`, `DELETE /api/admin/build-models/:key`: section 19. Bug reports: section 22.
 - Statistics: `GET /api/admin/stats`, `GET /api/admin/dashboard`.
+- The panel's first page: `GET /api/admin/queues` (what is waiting), `GET /api/admin/actions` (recent decisions of the staff): section 23.
 
 ## 6. Admin (`admin`)
 - `GET /api/admin/users`, `PATCH /api/admin/users/:id/role` `{role}` (promotion to `reviewer` = an offer, `202 pending`; the user accepts it in `/api/account/promotion`), `GET|DELETE /api/admin/promotions…`, `DELETE /api/admin/users/:id`, `GET /api/admin/role-log`.
@@ -790,3 +791,34 @@ use `POST /api/reports` with `wrong_data`; when an app reads **this** phone's ca
   Errors: `400 INVALID_FIELD`, `404 REPORT_NOT_FOUND`, `409 ISSUE_EXISTS` + `issueUrl`, `502 GITHUB_FAILED`, `503 GITHUB_NOT_CONFIGURED`.
 
 Closed reports and their files are deleted after a year. The data export has the user's own reports in `bugReports`.
+
+## 23. The admin panel's first page
+
+For moderators and administrators.
+
+- `GET /api/admin/queues` → `{reports, bugReports, reviews, cameras, photos, phones}`, each `{count: number, oldestAt: string | null}`: how many things
+  wait for a decision and since when the longest (`null` when none). They count the same things as the lists of open reports and bug reports,
+  pending reviews, cameras and photos, and unverified phones (`GET /api/smartphones?verified=false`).
+- `GET /api/admin/actions?page=&limit=` (limit 20, max 100) → `Paged<StaffAction> & {total}`, newest first:
+
+```ts
+type StaffAction = {
+  id: number;
+  action: "report_resolved" | "report_dismissed" | "bug_resolved" | "bug_dismissed"
+    | "review_published" | "review_returned" | "review_hidden" | "review_deleted" | "comment_deleted"
+    | "photo_verified" | "photo_deleted" | "camera_approved" | "camera_rejected" | "camera_deleted"
+    | "phone_verified" | "phone_deleted" | "user_banned" | "user_unbanned" | "role_changed" | "account_deleted"; // more may come
+  createdAt: string;
+  actor: { id: string; name: string } | null;
+  target: {                         // null once it no longer exists
+    type: "report" | "bug" | "review" | "photo" | "camera" | "phone" | "user"; id: string;
+    label: string | null;           // review title, user name or phone name (also for a photo and a camera); null for reports
+    about?: string;                 // report: the reported type ("comment", ...); bug: its kind
+    reviewId?: string; smartphoneId?: string;
+  } | null;
+};
+```
+
+  - `user_banned`, `user_unbanned`, `role_changed` and `account_deleted` are only for administrators.
+  - `comment_deleted` points to the review and `camera_deleted` to the phone. `phone_verified` is only the first verification.
+  - What people do with their own reviews and comments is not here. Entries are recorded from the first version with this endpoint and deleted after 90 days.

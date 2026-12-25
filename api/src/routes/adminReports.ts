@@ -11,6 +11,7 @@ import { limitUser } from "../lib/rateLimit.js";
 import { mediaUrl, variantUrl } from "../lib/storage.js";
 import { currentPhoneIds } from "../services/phoneRedirects.js";
 import { phoneSummaries } from "../services/phones.js";
+import { logStaffAction } from "../services/staffActions.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
 const adminReportsRouter = new Hono<{ Variables: HonoVariables }>();
@@ -138,6 +139,7 @@ adminReportsRouter.patch("/:id", limitUser("writes"), async (c) => {
       ? fail(c, 409, "REPORT_ALREADY_CLOSED", "This report has already been closed")
       : fail(c, 404, "REPORT_NOT_FOUND", "Report not found");
   }
+  await logStaffAction(c.get("user").id, `report_${status}`, "report", id);
   return c.json({ ok: true, status });
 });
 

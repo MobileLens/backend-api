@@ -31,6 +31,7 @@ import { COUNTED_ONCE, NEW_PHONES_PER_DAY } from "../lib/limits.js";
 import { cleanName, RAW_NAME_MAX, naturalKey } from "../lib/names.js";
 import { checkAddress, limitUser, logLimitOnce } from "../lib/rateLimit.js";
 import { clampPage } from "../lib/requests.js";
+import { logStaffAction } from "../services/staffActions.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -507,9 +508,9 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
   const imageSource = readImageSource(c, body);
   if (imageSource instanceof Response) return imageSource;
 
-  // result: a refusal, or the files of the previous picture
-  const oldFiles = await atomically(["catalogue"], async (w): Promise<Response | string[]> => {
-    const existing = (await db.select({ brandId: smartphone.brandId, imageUrl: smartphone.imageUrl }).from(smartphone)
+  // result: a refusal, or the files of the previous picture and whether this was the phone's first check
+  const result = await atomically(["catalogue"], async (w): Promise<Response | { oldFiles: string[]; firstCheck: boolean }> => {
+    const existing = (await db.select({ brandId: smartphone.brandId, imageUrl: smartphone.imageUrl, verifiedBy: smartphone.verifiedBy }).from(smartphone)
       .where(eq(smartphone.id, id)))[0];
     if (!existing) return fail(c, 404, "NOT_FOUND", "Not found");
     if (brandId && !(await db.select({ id: brand.id }).from(brand).where(eq(brand.id, brandId)))[0]) {
@@ -539,10 +540,14 @@ smartphonesRouter.patch("/:id", requireRole("moderator"), limitUser("writes"), a
     w.add(db.update(smartphone).set(updates).where(eq(smartphone.id, id)));
     if (buildModels) replaceBuildModels(w, id, buildModels, user.id);
     if (brandId && brandId !== existing.brandId) dropBrandIfAbandoned(w, existing.brandId);
-    return updates.imageUrl === undefined ? [] : abandonedPicture(existing.imageUrl, id, updates.imageUrl);
+    return {
+      oldFiles: updates.imageUrl === undefined ? [] : await abandonedPicture(existing.imageUrl, id, updates.imageUrl),
+      firstCheck: existing.verifiedBy === null,
+    };
   });
-  if (oldFiles instanceof Response) return oldFiles;
-  await deleteFiles(oldFiles); // a cleanup error doesn't undo the change
+  if (result instanceof Response) return result;
+  await deleteFiles(result.oldFiles); // a cleanup error doesn't undo the change
+  if (result.firstCheck) await logStaffAction(user.id, "phone_verified", "phone", id);
 
   return c.json({ ok: true });
 });
@@ -566,6 +571,7 @@ smartphonesRouter.delete("/:id", requireRole("admin"), limitUser("writes"), asyn
   });
   if (!files) return fail(c, 404, "SMARTPHONE_NOT_FOUND", "Smartphone not found");
   await deleteFiles(files);
+  await logStaffAction(c.get("user").id, "phone_deleted", "phone", id);
   return c.json({ ok: true });
 });
 

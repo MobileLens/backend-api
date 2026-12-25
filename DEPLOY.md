@@ -123,6 +123,11 @@ The migration only adds two tables. The Worker needs the new secret `GITHUB_TOKE
 `npm run deploy:staging -- --secrets-file secrets.staging.json` with only that key in the file (then the same for production).
 Deploy it before publishing the website and apps that send reports.
 
+### Staff actions (0023)
+
+The migration only adds a table, which starts empty. Deploy it before the website: the new first page of the admin panel needs
+`/api/admin/queues` and `/api/admin/actions`.
+
 ## First administrator
 
 In a new database nobody has any permissions, and further roles can only be given from an administrator's account. Sign up, click the link

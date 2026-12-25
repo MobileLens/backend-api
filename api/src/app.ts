@@ -5,6 +5,7 @@ import {
   authRouter, brandsRouter, smartphonesRouter, camerasRouter,
   uploadRouter, reviewsRouter, favoritesRouter, adminRouter, accountRouter,
   notificationsRouter, statsRouter, mediaRouter, publicMediaRouter, reportsRouter, adminReportsRouter, bugReportsRouter, adminBugReportsRouter, adminBuildModelsRouter,
+  adminOverviewRouter,
 } from "./routes/index.js";
 import { fail } from "./lib/errors.js";
 import { MAX_BODY_BYTES } from "./lib/limits.js";
@@ -84,6 +85,7 @@ app.route("/api/favorites",   favoritesRouter);
 app.route("/api/admin/reports",      adminReportsRouter);
 app.route("/api/admin/bug-reports",  adminBugReportsRouter);
 app.route("/api/admin/build-models", adminBuildModelsRouter);
+app.route("/api/admin",       adminOverviewRouter);
 app.route("/api/admin",       adminRouter);
 app.route("/api/account",     accountRouter);
 app.route("/api/notifications", notificationsRouter);
