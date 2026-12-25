@@ -3,7 +3,7 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 import { PER_ADDRESS, PER_USER, STAFF_MULTIPLIER } from "./src/lib/limits.ts";
 
 // Modes: production, staging (--mode staging); no mode = local work (npm run dev), everything on this computer.
-// Secrets (BETTER_AUTH_SECRET, D1_REST_API_TOKEN, EXTRA_ORIGINS, SIGN_UP_EMAILS) are not in the repository: DEPLOY.md.
+// Secrets (BETTER_AUTH_SECRET, D1_REST_API_TOKEN, GITHUB_TOKEN, EXTRA_ORIGINS, SIGN_UP_EMAILS) are not in the repository: DEPLOY.md.
 
 /** From `cf auth whoami` and the answer to `cf d1 create`. These are not secrets. */
 const ACCOUNT_ID = "ed959b471f82bc5c8fbd5e75737f5ab9";
@@ -69,7 +69,8 @@ export default defineConfig(({ mode }) => {
         LIMIT_FAVORITES: perMinute(8, PER_USER.favorites * STAFF_MULTIPLIER),
 
         BETTER_AUTH_SECRET: bindings.secret(),
-        ...(live ? { D1_REST_API_TOKEN: bindings.secret() } : {}),
+        // GITHUB_TOKEN: turning bug reports into GitHub issues
+        ...(live ? { D1_REST_API_TOKEN: bindings.secret(), GITHUB_TOKEN: bindings.secret() } : {}),
         ACCOUNT_ID: bindings.text(ACCOUNT_ID),
         DATABASE_ID: bindings.text(live ? DATABASE_ID[live] : ""),
 

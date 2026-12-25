@@ -1,13 +1,15 @@
+import { env } from "cloudflare:workers";
 import { Hono, type Context, type Next } from "hono";
 import { eq, and, ne, desc, sql, type SQL } from "drizzle-orm";
 import { isForeignKeyError } from "../db/helpers.js";
 import { db } from "../db/index.js";
-import { photo, camera, reviewUpload } from "../db/schema.js";
+import { photo, camera, reviewUpload, bugReport, bugReportFile } from "../db/schema.js";
 import { requireAuth, requireRole } from "../middleware/requireAuth.js";
 import { storageUrl, publicUrl, mediaUrl, deleteStoredObject, BUCKETS, r2Key, variantUrl } from "../lib/storage.js";
 import { fail } from "../lib/errors.js";
 import { tooMany } from "../lib/rateLimit.js";
 import { invalidPage } from "../lib/requests.js";
+import { verifyUploadToken } from "../lib/uploadToken.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { parseMultipartUpload, UploadError } from "../lib/multipart.js";
 import type { Source } from "../lib/r2.js";
@@ -22,8 +24,13 @@ type Variables = HonoVariables & { onReceived?: (bytes: number) => void };
 const uploadRouter = new Hono<{ Variables: Variables }>();
 type Ctx = Context<{ Variables: Variables }>;
 
-const PHOTO_MAX = 60 * 1024 * 1024;           // just the file
-const PHOTO_BODY_MAX = PHOTO_MAX + 1024 * 1024; // the whole request: file, fields and headers of the multipart parts
+const MB = 1024 * 1024;
+const PHOTO_MAX = 60 * MB;                    // just the file
+const SCREENSHOT_MAX = 10 * MB;
+const CAMERA_REPORT_MAX = 2 * MB;             // read whole into memory
+/** The whole request: file, fields and headers of the multipart parts. */
+const bodyMax = (maxFileBytes: number) => maxFileBytes + MB;
+const PHOTO_BODY_MAX = bodyMax(PHOTO_MAX);
 
 /** Announced request size; null when the client didn't give it (Transfer-Encoding: chunked). */
 function declaredBytes(c: Ctx): number | null {
@@ -38,12 +45,13 @@ function declaredBytes(c: Ctx): number | null {
  * A request that is too large is refused at once and doesn't use the daily limit, because nothing was received.
  * A request without Content-Length is measured by the parser while being received.
  */
-async function photoLimit(c: Ctx, next: Next) {
-  if ((declaredBytes(c) ?? 0) > PHOTO_BODY_MAX) {
-    return fail(c, 413, "FILE_TOO_LARGE", "Photo file is too large (max 60 MB)");
+const sizeLimit = (maxFileBytes: number) => async (c: Ctx, next: Next) => {
+  if ((declaredBytes(c) ?? 0) > bodyMax(maxFileBytes)) {
+    return fail(c, 413, "FILE_TOO_LARGE", `File is too large (max ${maxFileBytes / MB} MB)`);
   }
   await next();
-}
+};
+const photoLimit = sizeLimit(PHOTO_MAX);
 
 /**
  * Daily limit of files and bytes per user. A failed upload counts too, because it used bandwidth and CPU.
@@ -64,10 +72,10 @@ async function dailyUploads(c: Ctx, next: Next) {
  * NOTE for clients: required fields (e.g. cameraId, widthPx, heightPx) must be
  * sent BEFORE the "file" field.
  */
-async function receive(c: Ctx, required: string[]) {
+async function receive(c: Ctx, required: string[], maxFileBytes = PHOTO_MAX) {
   try {
     const upload = await parseMultipartUpload(c.req.raw, {
-      maxFileBytes: PHOTO_MAX, maxBodyBytes: PHOTO_BODY_MAX, required, onReceived: c.get("onReceived"),
+      maxFileBytes, maxBodyBytes: bodyMax(maxFileBytes), required, onReceived: c.get("onReceived"),
     });
     return { upload } as const;
   } catch (err) {
@@ -311,6 +319,91 @@ uploadRouter.post("/device-image/upload", requireRole("moderator"), photoLimit, 
       objectKey, storageUrl: stored, url: publicUrl(stored),
       imageThumbUrl: variantUrl(stored, "w512", true), imageMediumUrl: variantUrl(stored, "w1024", true),
     }, 201);
+  } finally {
+    await upload.cleanup();
+  }
+});
+
+// ── Files of a bug report ────────────────────────────────────────────────────
+// No session: the X-Upload-Token from the answer to POST /api/bug-reports gives access, also to people without an account.
+// The number of reports is limited, and so are the places for files in each, so these don't use the daily upload limit.
+
+type BugFile = { kind: "screenshot" | "camera_report"; position: number };
+const SCREENSHOT_PLACES = 3;
+
+/** Whether this report can get a file here; null = yes. Everything is checked before the body is read. */
+async function refusal(c: Ctx, reportId: string, { kind, position }: BugFile): Promise<Response | null> {
+  if (!verifyUploadToken(reportId, c.req.header("x-upload-token") ?? "")) {
+    return fail(c, 403, "INVALID_UPLOAD_TOKEN", "The time to add files to this report has passed");
+  }
+  if (!Number.isInteger(position)) {
+    return fail(c, 400, "INVALID_FIELD", `position must be between 1 and ${SCREENSHOT_PLACES}`, { field: "position" });
+  }
+  const report = await db.select({ id: bugReport.id }).from(bugReport).where(eq(bugReport.id, reportId));
+  if (!report[0]) return fail(c, 404, "REPORT_NOT_FOUND", "Report not found");
+  const file = await db.select({ kind: bugReportFile.kind }).from(bugReportFile)
+    .where(and(eq(bugReportFile.reportId, reportId), eq(bugReportFile.kind, kind), eq(bugReportFile.position, position)));
+  // a retry after a lost answer: the file is already here
+  return file[0] ? c.json({ ok: true }) : null;
+}
+
+/** Adds the saved file to the report. When someone else has just filled this place, their file stays and this one goes. */
+async function attach(c: Ctx, reportId: string, { kind, position }: BugFile, stored: string): Promise<Response> {
+  try {
+    const added = await db.insert(bugReportFile).values({ reportId, kind, position, storageUrl: stored })
+      .onConflictDoNothing().returning({ position: bugReportFile.position });
+    if (added.length > 0) return c.json({ ok: true }, 201);
+    await removeOrphan(stored);
+    return c.json({ ok: true });
+  } catch (err) {
+    await removeOrphan(stored);
+    if (isForeignKeyError(err)) return fail(c, 404, "REPORT_NOT_FOUND", "Report not found"); // deleted in the meantime
+    throw err;
+  }
+}
+
+uploadRouter.post("/bug-reports/:id/screenshots/:position", sizeLimit(SCREENSHOT_MAX), async (c) => {
+  const id = c.req.param("id") as string, raw = c.req.param("position") as string;
+  const place: BugFile = { kind: "screenshot", position: /^[1-9]$/.test(raw) && Number(raw) <= SCREENSHOT_PLACES ? Number(raw) : NaN };
+  const denied = await refusal(c, id, place);
+  if (denied) return denied;
+  const r = await receive(c, [], SCREENSHOT_MAX);
+  if ("error" in r) return r.error;
+  const { upload } = r;
+  try {
+    // only types whose metadata can be removed and that every browser shows
+    const type = await sniffFile(upload.file);
+    if (!type || !["jpg", "png", "webp"].includes(type.ext)) return unsupported(c, "JPEG, PNG, WebP");
+    const key = `${id}/${randomUUID()}.${type.ext}`;
+    const refused = await store(c, upload.file, r2Key(BUCKETS.bugReports, key), type.ext, "orientation");
+    if (refused) return refused;
+    return await attach(c, id, place, storageUrl(BUCKETS.bugReports, key));
+  } finally {
+    await upload.cleanup();
+  }
+});
+
+/** The bytes as they are when they are UTF-8 text; null for anything else. */
+function textOnly(data: Buffer): Buffer | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data).includes("\0") ? null : data;
+  } catch { return null; }
+}
+
+uploadRouter.post("/bug-reports/:id/camera-report", sizeLimit(CAMERA_REPORT_MAX), async (c) => {
+  const id = c.req.param("id") as string;
+  const place: BugFile = { kind: "camera_report", position: 1 };
+  const denied = await refusal(c, id, place);
+  if (denied) return denied;
+  const r = await receive(c, [], CAMERA_REPORT_MAX);
+  if ("error" in r) return r.error;
+  const { upload } = r;
+  try {
+    const text = textOnly(await upload.file.read(0, upload.file.size));
+    if (!text) return unsupported(c, "plain text (UTF-8)");
+    const key = `${id}/${randomUUID()}.txt`;
+    await env.MEDIA.put(r2Key(BUCKETS.bugReports, key), text);
+    return await attach(c, id, place, storageUrl(BUCKETS.bugReports, key));
   } finally {
     await upload.cleanup();
   }

@@ -12,6 +12,7 @@ import { fail } from "../lib/errors.js";
 import { notify } from "../lib/notifications.js";
 import { limitUser } from "../lib/rateLimit.js";
 import { blockUser, blocksOf, isPublicAuthor, unblockUser } from "../services/blocks.js";
+import { bugReportsOf } from "../services/bugReports.js";
 import { blockUploader, galleryUploader, photoBlocksOf, removePhotoBlock } from "../services/photoBlocks.js";
 import { deleteUserAccount } from "../services/userDeletion.js";
 import type { HonoVariables } from "../types/honoTypes.js";
@@ -149,6 +150,7 @@ accountRouter.get("/export", requireAuth, async (c) => {
     likes,
     notifications,
     reports,
+    bugReports: await bugReportsOf(current.id),
     blocks: await blocksOf(current.id),
     photoBlocks: await photoBlocksOf(current.id),
     photos: photos.map(({ storageUrl, ...p }) => ({ ...p, url: p.status === "deleted" ? null : mediaUrl(storageUrl, p.status === "verified") })),

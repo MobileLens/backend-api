@@ -53,12 +53,15 @@ Don't turn on public access to the buckets. The API decides who can see a photo.
 **Secrets.** Create `api/secrets.production.json` (git ignores it) and a separate `secrets.staging.json`:
 
 ```json
-{ "BETTER_AUTH_SECRET": "…", "D1_REST_API_TOKEN": "…" }
+{ "BETTER_AUTH_SECRET": "…", "D1_REST_API_TOKEN": "…", "GITHUB_TOKEN": "…" }
 ```
 
 - `BETTER_AUTH_SECRET`: new, different for staging and production. Changing it later signs everyone out and breaks the sign-in key in the database:
   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 - `D1_REST_API_TOKEN`: an API token with the permission *D1: Edit* for this account only. Used for the nightly database backups.
+- `GITHUB_TOKEN`: turns bug reports into GitHub issues. A fine-grained token for the organization `MobileLens`, only the repositories
+  `backend-api`, `frontend-web`, `android-app` and `ios-app`, with the single permission *Issues: Read and write*. It expires: note the date.
+  Without a working token the panel answers `GITHUB_NOT_CONFIGURED` or `GITHUB_FAILED`; reports still arrive.
 - `EXTRA_ORIGINS`, **only in `secrets.staging.json`**: the address of the staging website, e.g. `https://name.account.workers.dev`,
   without a trailing `/`; several are separated by commas. This repository is public, so don't write the address in it.
 - `SIGN_UP_EMAILS`, **only in `secrets.staging.json`**: the e-mail addresses that may create an account on staging, separated by
@@ -113,6 +116,12 @@ Older Workers can read the schema but do not resolve the new equivalents. Keep e
 On staging, repeat the foreign-key and catalogue count checks above. Verify that a 6.86 mm lens with a
 24 mm EXIF equivalent still returns 24 mm after adding 9.6 × 7.2 mm active dimensions, including in an exact
 24 mm search. Enable [new mobile submissions](docs/IOS_LENS_EQUIVALENCE.md) only after the Worker is live.
+
+### Bug reports (0022)
+
+The migration only adds two tables. The Worker needs the new secret `GITHUB_TOKEN`, so the first deployment of this version is
+`npm run deploy:staging -- --secrets-file secrets.staging.json` with only that key in the file (then the same for production).
+Deploy it before publishing the website and apps that send reports.
 
 ## First administrator
 

@@ -20,6 +20,9 @@ export type AddressLimit = keyof typeof PER_ADDRESS;
 /** Sign-ups from one address, counter in D1. */
 export const SIGN_UPS_PER_ADDRESS: Rule = { max: 20, windowMs: HOUR };
 
+/** Bug reports from one address without an account, counter in D1. */
+export const GUEST_BUG_REPORTS_PER_ADDRESS: Rule = { max: 5, windowMs: HOUR };
+
 /** Per user and minute. Counted by Cloudflare as above. */
 export const PER_USER = {
   comments: 5,
@@ -40,6 +43,7 @@ export const PER_DAY = {
   camera:      { max: 30 },
   build_model: { max: 5 },                         // new model codes added to existing phones
   brand:       { max: 2 },
+  bug_report:  { max: 20 },
 } as const satisfies Record<string, { max: number; maxBytes?: number }>;
 
 /** New brands per day from all ordinary users together (a shared pool). */

@@ -2,6 +2,7 @@ import { and, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { deleteExpiredCounters } from "../lib/counter.js";
 import { notification, report, roleChangeLog, session, userBan, verification, visitLog } from "../db/schema.js";
+import { deleteOldBugReports } from "./bugReports.js";
 import { deleteOldUsage } from "./dailyUsage.js";
 import { deleteOldViewDays } from "./phoneViews.js";
 import { removeAbandonedReviewImages } from "./reviewImageCleanup.js";
@@ -9,7 +10,9 @@ import { removeAbandonedReviewImages } from "./reviewImageCleanup.js";
 const DAY = 24 * 3600 * 1000;
 const BATCH = 1000; // one large deletion would block the database for other requests
 
-const MODERATION_YEARS = 3; // promised in the privacy policy (frontend-web/src/legal)
+// promised in the privacy policy (frontend-web/src/legal)
+const MODERATION_YEARS = 3;
+const BUG_REPORT_YEARS = 1;
 
 /** The same date and time `years` earlier. 29 February becomes the 28th, so that nothing is deleted a day early. */
 function yearsBefore(now: number, years: number): Date {
@@ -61,6 +64,7 @@ export async function runDailyMaintenance(now = Date.now()): Promise<Record<stri
     dailyUsage:    () => deleteOldUsage(now),
     phoneViews:    () => deleteOldViewDays(now),
     counters:      () => deleteExpiredCounters(now),
+    bugReports:    () => deleteOldBugReports(yearsBefore(now, BUG_REPORT_YEARS)),
     reviewImages:  () => removeAbandonedReviewImages(now),
   };
   const removed: Record<string, number> = {};

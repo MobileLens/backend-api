@@ -8,6 +8,7 @@ import { BUCKETS, originalOf, r2Key, variantStem, verifySignature, type BucketNa
 
 const MIME: Record<string, string> = {
   jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", heic: "image/heic", avif: "image/avif",
+  txt: "text/plain; charset=utf-8", // camera reports; plain text, so that a browser never runs what a phone reported
 };
 
 /** Bucket and key from the path after `prefix`; null when the path is invalid. */
@@ -104,6 +105,7 @@ function pointsTo(column: typeof photo.storageUrl | typeof reviewMedia.storageUr
 /** A photo is public when a moderator has approved it; a review image when the review is published. */
 async function isPublic(bucket: BucketName, key: string): Promise<boolean> {
   if (bucket === BUCKETS.deviceImages) return true;
+  if (bucket === BUCKETS.bugReports) return false; // only signed links, for staff and the author's data export
   const rows = bucket === BUCKETS.photos
     ? await db.select({ id: photo.id }).from(photo).where(and(pointsTo(photo.storageUrl, bucket, key), eq(photo.status, "verified"))).limit(1)
     : await db.select({ id: review.id }).from(reviewMedia).innerJoin(review, eq(reviewMedia.reviewId, review.id))
@@ -120,7 +122,7 @@ publicMediaRouter.get("/*", async (c) => {
 });
 
 /**
- * Private files (unverified photos, images of unpublished reviews): only through a signed link issued
+ * Private files (unverified photos, images of unpublished reviews, files of bug reports): only through a signed link issued
  * to someone with permission (see mediaUrl() in lib/storage.ts).
  */
 export const mediaRouter = new Hono();
