@@ -11,6 +11,7 @@ declare namespace Cloudflare {
 
     LIMIT_API: RateLimit;
     LIMIT_SIGNED_MEDIA: RateLimit;
+    LIMIT_PUBLIC_MEDIA: RateLimit;
     LIMIT_CATALOGUE: RateLimit;
     LIMIT_CAMERA_FILTERS: RateLimit;
     LIMIT_COUNTERS: RateLimit;

@@ -16,7 +16,7 @@ import { applyMigrations } from "./miniflare.js";
 const API = join(import.meta.dirname, "..");
 execFileSync(process.execPath, [join(API, "node_modules/cf/bin/cf"), "build", "--mode", "development"], { cwd: API, stdio: ["ignore", "ignore", "inherit"] });
 const OUT = join(API, ".cloudflare/output/v1/workers/default");
-const { env, triggers, name, compatibilityDate, compatibilityFlags } = JSON.parse(readFileSync(join(OUT, "worker.config.json"), "utf8"));
+const { env, triggers, name, compatibilityDate, compatibilityFlags, placement } = JSON.parse(readFileSync(join(OUT, "worker.config.json"), "utf8"));
 
 let log = "";
 const mf = new Miniflare({
@@ -63,6 +63,13 @@ test("/health answers and a page outside the API goes to the website", async () 
   assert.ok(page.headers.get("location")?.startsWith("https://mobilens.tech/"), String(page.headers.get("location")));
 });
 
+// Found on staging: in a Worker that Cloudflare runs away from where the request arrives, limit() always answers "success".
+// The local runtime doesn't do that, so only the setting can be checked here.
+test("the Worker has no placement, because the per-minute limits don't work with it", () => {
+  assert.ok(Object.values(env as Record<string, { type: string }>).some((b) => b.type === "rate-limit"));
+  assert.equal(placement, undefined);
+});
+
 test("accounts: a session works, and so does a password stored by the old Node server", async () => {
   const session = await fetch(`${base}/api/auth/get-session`, { headers: { Authorization: `Bearer ${me.token}` } });
   assert.equal(((await session.json()) as any).user.id, me.user.id);
@@ -85,6 +92,20 @@ test("a photo gets thumbnails, and signed links serve it, also in parts", async 
   assert.equal((await sharp(Buffer.from(await thumb.arrayBuffer())).metadata()).width, 480);
   const part = await fetch(here(url), { headers: { Range: "bytes=0-1" } });
   assert.deepEqual([part.status, [...new Uint8Array(await part.arrayBuffer())]], [206, [0xff, 0xd8]]);
+});
+
+test("public files: whole, in parts, and a range outside the file, with an address that is counted", async () => {
+  await media.put("device-images/range.jpg", "0123456789");
+  const get = async (range?: string) => {
+    const res = await fetch(`${base}/media/device-images/range.jpg`, { headers: { "CF-Connecting-IP": "203.0.113.30", ...(range && { Range: range }) } });
+    return [res.status, await res.text(), res.headers.get("content-range")];
+  };
+  assert.deepEqual(await get(), [200, "0123456789", null]);
+  assert.deepEqual(await get("bytes=8-500"), [206, "89", "bytes 8-9/10"]);
+  assert.deepEqual(await get("bytes=-3"), [206, "789", "bytes 7-9/10"]);
+  assert.deepEqual(await get("bytes=10-"), [416, "", "bytes */10"]);
+  const head = await fetch(`${base}/media/device-images/range.jpg`, { method: "HEAD" });
+  assert.deepEqual([head.status, head.headers.get("content-length")], [200, "10"]);
 });
 
 test("a photo of almost 60 MB goes through R2 in parts and is stored whole", async () => {

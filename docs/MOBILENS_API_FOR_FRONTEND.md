@@ -572,6 +572,7 @@ Old fields and response shapes work as before, apart from the removed video endp
 | Counting views and visits | 60 per minute |
 | New accounts | 20 per hour |
 | Everything under `/api` together (without signed file links) | 600 per minute |
+| Public files under `/media` (files the app or browser has in its cache don't count) | 3000 per minute |
 
 | Per user (moderator and admin: 10× more) | Limit |
 |---|---|

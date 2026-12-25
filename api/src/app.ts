@@ -9,7 +9,7 @@ import {
 import { fail } from "./lib/errors.js";
 import { MAX_BODY_BYTES } from "./lib/limits.js";
 import { allowedOrigins } from "./lib/origins.js";
-import { addressLimits } from "./lib/rateLimit.js";
+import { addressLimits, publicMediaLimit } from "./lib/rateLimit.js";
 import { BusyError } from "./db/atomically.js";
 import { pingDatabase } from "./db/index.js";
 
@@ -46,6 +46,7 @@ app.use("/api/*", async (c, next) => {
 
 // Limits per address, before reading the body and the session (lib/limits.ts).
 app.use("/api/*", addressLimits);
+app.use("/media/*", publicMediaLimit);
 
 // The request body goes into memory whole, so outside uploads (streamed, with their own limit) it has to be small.
 const bodyTooLarge = (c: Context) => fail(c, 413, "BODY_TOO_LARGE", "Request body is too large (max 1 MB)");

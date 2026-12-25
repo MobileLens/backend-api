@@ -12,6 +12,7 @@ const WINDOW_S = 60;
 const byAddress: Record<AddressLimit, RateLimit> = {
   api: env.LIMIT_API,
   signedMedia: env.LIMIT_SIGNED_MEDIA,
+  publicMedia: env.LIMIT_PUBLIC_MEDIA,
   catalogue: env.LIMIT_CATALOGUE,
   cameraFilters: env.LIMIT_CAMERA_FILTERS,
   counters: env.LIMIT_COUNTERS,
@@ -77,6 +78,13 @@ export function limitUser(name: UserLimit) {
     }
     await next();
   };
+}
+
+/** Per-address limit for public files, checked before the database and R2. */
+export async function publicMediaLimit(c: Context<any, any, any>, next: Next) {
+  const denied = await checkAddress(c, "publicMedia");
+  if (denied) return denied;
+  await next();
 }
 
 /** Per-address limits for the whole /api, checked before the request body and the session. */

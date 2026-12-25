@@ -21,24 +21,51 @@ function target(c: Context, prefix: string): { bucket: BucketName; key: string }
 
 const notFound = (c: Context) => fail(c, 404, "NOT_FOUND", "Not found");
 
+type Range = { offset: number; length?: number } | { suffix: number };
+
+/** The part asked for by the Range header; undefined = the whole file (no header, or one we don't support). */
+function rangeOf(c: Context): Range | undefined {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(c.req.header("range") ?? "");
+  if (!m || (!m[1] && !m[2])) return undefined;
+  const bytes = (digits: string) => Math.min(parseInt(digits, 10), Number.MAX_SAFE_INTEGER);
+  if (!m[1]) return { suffix: bytes(m[2]!) };
+  const offset = bytes(m[1]);
+  // an end before the start gives length 0, which R2 refuses like a start after the end of the file
+  return m[2] ? { offset, length: Math.max(0, Math.min(bytes(m[2]) - offset + 1, Number.MAX_SAFE_INTEGER)) } : { offset };
+}
+
+const OUT_OF_RANGE = "out of range";
+
+/** The file with its body, in one R2 operation: they are billed, so no head() before get(). A HEAD request needs no body. */
+async function read(c: Context, key: string, range: Range | undefined): Promise<R2Object | R2ObjectBody | typeof OUT_OF_RANGE | null> {
+  if (c.req.method === "HEAD") return env.MEDIA.head(key);
+  try {
+    return await env.MEDIA.get(key, { range });
+  } catch (err) {
+    // InvalidRange; R2 gives the error's number only at the end of the message
+    if (range && err instanceof Error && err.message.endsWith("(10039)")) return OUT_OF_RANGE;
+    throw err;
+  }
+}
+
 /**
  * Sends a file. When the thumbnail doesn't exist (yet), sends the original with a short cache time, so that the
  * thumbnail replaces it soon.
  */
 async function send(c: Context, bucket: BucketName, key: string, cache: { full: string; fallback: string }): Promise<Response> {
   const stem = variantStem(key);
+  const range = rangeOf(c);
   let served = key, cacheControl = cache.full;
-  let head = await env.MEDIA.head(r2Key(bucket, key));
-  if (!head && stem) {
+  let object = await read(c, r2Key(bucket, key), range);
+  if (!object && stem) {
     const original = await originalOf(bucket, stem);
     if (!original) return notFound(c);
     served = original;
     cacheControl = cache.fallback;
-    head = await env.MEDIA.head(r2Key(bucket, original));
+    object = await read(c, r2Key(bucket, original), range);
   }
-  if (!head) return notFound(c);
+  if (!object) return notFound(c);
 
-  const size = head.size;
   const headers: Record<string, string> = {
     // the extension comes from the recognised content (routes/upload.ts)
     "Content-Type": MIME[served.split(".").pop()!.toLowerCase()] ?? "application/octet-stream",
@@ -47,21 +74,22 @@ async function send(c: Context, bucket: BucketName, key: string, cache: { full: 
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'",
   };
-  if (c.req.method === "HEAD") return new Response(null, { headers: { ...headers, "Content-Length": String(size) } });
+  if (object === OUT_OF_RANGE) {
+    const file = await env.MEDIA.head(r2Key(bucket, served)); // the error doesn't say how large the file is
+    if (!file) return notFound(c); // deleted a moment ago
+    return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${file.size}` } });
+  }
+  if (!("body" in object)) return new Response(null, { headers: { ...headers, "Content-Length": String(object.size) } });
 
   // The apps (Android and iOS) download only the first 128 KB of a photo to read its EXIF.
-  let start = 0, end = size - 1, partial = false;
-  const range = /^bytes=(\d*)-(\d*)$/.exec(c.req.header("range") ?? "");
-  if (range && (range[1] || range[2])) {
-    partial = true;
-    start = Math.max(0, range[1] ? parseInt(range[1], 10) : size - parseInt(range[2]!, 10));
-    end = Math.min(size - 1, range[1] && range[2] ? parseInt(range[2], 10) : size - 1);
-    if (start > end) return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
-    headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+  if (range) {
+    // R2 sends less when the range is longer than the file
+    const offset = "suffix" in range ? Math.max(0, object.size - range.suffix) : range.offset;
+    const length = Math.min(object.size - offset, "suffix" in range ? range.suffix : range.length ?? object.size);
+    headers["Content-Range"] = `bytes ${offset}-${offset + length - 1}/${object.size}`;
+    return new Response(object.body, { status: 206, headers: { ...headers, "Content-Length": String(length) } });
   }
-  const object = await env.MEDIA.get(r2Key(bucket, served), partial ? { range: { offset: start, length: end - start + 1 } } : undefined);
-  if (!object) return notFound(c); // deleted a moment ago
-  return new Response(object.body, { status: partial ? 206 : 200, headers: { ...headers, "Content-Length": String(end - start + 1) } });
+  return new Response(object.body, { headers: { ...headers, "Content-Length": String(object.size) } });
 }
 
 /** The row points to this file, or to the original of this thumbnail (old rows have minio://). */

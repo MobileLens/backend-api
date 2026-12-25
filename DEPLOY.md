@@ -176,6 +176,8 @@ The values are in `cloudflare.config.ts`, with descriptions. A change takes effe
 Cloudflare counts the per-minute limits (`api/src/lib/limits.ts`) separately in each location and approximately. Daily, sign-in and
 e-mail limits are in the database and are exact.
 
+Don't add `placement` to the Worker. Tested on 25 December 2026: with it, Cloudflare's per-minute limits let every request through.
+
 ## Backups and restoring
 
 | What | Where | How long |
