@@ -11,6 +11,7 @@ import { clampPage } from "../lib/requests.js";
 import { attachmentsOf } from "../services/bugReports.js";
 import { currentPhoneIds } from "../services/phoneRedirects.js";
 import { phoneSummaries } from "../services/phones.js";
+import { logStaffAction } from "../services/staffActions.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 
 const adminBugReportsRouter = new Hono<{ Variables: HonoVariables }>();
@@ -77,6 +78,7 @@ adminBugReportsRouter.patch("/:id", limitUser("writes"), async (c) => {
       ? fail(c, 409, "REPORT_ALREADY_CLOSED", "This report has already been closed")
       : fail(c, 404, "REPORT_NOT_FOUND", "Report not found");
   }
+  await logStaffAction(c.get("user").id, `bug_${status}`, "bug", id);
   return c.json({ ok: true, status });
 });
 

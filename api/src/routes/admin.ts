@@ -15,6 +15,7 @@ import { fail } from "../lib/errors.js";
 import { tidyNumber } from "../lib/numbers.js";
 import { deleteUserAccount } from "../services/userDeletion.js";
 import { currentPhoneId } from "../services/phoneRedirects.js";
+import { logStaffAction } from "../services/staffActions.js";
 import { invalidPage, parsePage, parseReason, REASON_ERROR, wantsPage } from "../lib/requests.js";
 import type { HonoVariables, Role } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
@@ -148,7 +149,10 @@ adminRouter.patch("/users/:id/role", limitUser("writes"), async (c) => {
     return c.json({ ok: true, status: "pending", offerId: offer.id }, 202);
   }
   const { previousRole } = result;
-  if (previousRole !== body.role) await notify(targetId, "role_changed", { previousRole, newRole: body.role });
+  if (previousRole !== body.role) {
+    await logStaffAction(actingUser.id, "role_changed", "user", targetId);
+    await notify(targetId, "role_changed", { previousRole, newRole: body.role });
+  }
   return c.json({ ok: true, previousRole, newRole: body.role });
 });
 
@@ -216,6 +220,7 @@ adminRouter.post("/users/:id/ban", requireRole("admin"), limitUser("writes"), as
     return null;
   });
   if (denied) return denied;
+  await logStaffAction(actingUser.id, "user_banned", "user", targetId);
   return c.json(ban, 201);
 });
 
@@ -225,6 +230,7 @@ adminRouter.delete("/users/:id/ban", requireRole("admin"), limitUser("writes"), 
   const ban = await getActiveBan(targetId);
   if (!ban) return fail(c, 404, "BAN_NOT_FOUND", "This user has no active ban");
   await db.update(userBan).set({ revokedAt: new Date(), revokedBy: actingUser.id }).where(eq(userBan.id, ban.id));
+  await logStaffAction(actingUser.id, "user_unbanned", "user", targetId);
   return c.json({ ok: true });
 });
 
@@ -302,8 +308,11 @@ adminRouter.get("/dashboard", async (c) => {
 // An administrator deletes an account: the profile is anonymised and the user's reviews are deleted.
 adminRouter.delete("/users/:id", requireRole("admin"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
+  // a deleted account keeps its row, so deleting it again succeeds without being a new decision
+  const before = (await db.select({ gone: user.isDeletedUser }).from(user).where(eq(user.id, id)))[0];
   const deleted = await deleteUserAccount(id, "admin");
   if (!deleted) return fail(c, 404, "USER_NOT_FOUND", "User not found");
+  if (before?.gone === false) await logStaffAction(c.get("user").id, "account_deleted", "user", id);
   return c.json({ ok: true });
 });
 
@@ -387,6 +396,7 @@ adminRouter.patch("/media/photos/:id", limitUser("writes"), async (c) => {
     }
   }
 
+  if (changed) await logStaffAction(actingUser.id, `photo_${status}`, "photo", id);
   if (changed && current.uploaderId !== actingUser.id) {
     await notifyGrouped(current.uploaderId, "photo_reviewed", {
       smartphoneId: await currentPhoneId(current.smartphoneId), status, ...(reason !== null && { reason }),

@@ -485,6 +485,24 @@ export const bugReportFile = sqliteTable("bug_report_file", {
   storageUrl: text("storage_url").notNull(),
 }, (t) => [primaryKey({ columns: [t.reportId, t.kind, t.position] })]);
 
+export const STAFF_ACTIONS = [
+  "report_resolved", "report_dismissed", "bug_resolved", "bug_dismissed",
+  "review_published", "review_returned", "review_hidden", "review_deleted", "comment_deleted",
+  "photo_verified", "photo_deleted", "camera_approved", "camera_rejected", "camera_deleted",
+  "phone_verified", "phone_deleted", "user_banned", "user_unbanned", "role_changed", "account_deleted",
+] as const;
+
+// Recent decisions of moderators and administrators, for the panel's first page (services/staffActions.ts). Only ids:
+// no content, names or reasons. target_id has no foreign key: the entry stays after the thing is deleted.
+export const staffAction = sqliteTable("staff_action", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  actorId: text("actor_id").references(() => user.id, { onDelete: "set null" }),
+  action: text("action", { enum: STAFF_ACTIONS }).notNull(),
+  targetType: text("target_type", { enum: ["report", "bug", "review", "photo", "camera", "phone", "user"] }).notNull(),
+  targetId: text("target_id").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+}, (t) => [index("idx_staff_action_created").on(t.createdAt)]);
+
 // blocker_id does not see reviews and comments by blocked_id in lists.
 export const userBlock = sqliteTable("user_block", {
   blockerId: text("blocker_id").notNull().references(() => user.id, { onDelete: "cascade" }),

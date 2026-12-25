@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { etag } from "hono/etag";
 import { atomically, type Writes } from "../db/atomically.js";
-import { count, inList, insertRows } from "../db/helpers.js";
+import { changed, count, inList, insertRows } from "../db/helpers.js";
 import { db } from "../db/index.js";
 import { review, reviewMedia, reviewComment, reviewLike, reviewUpload, user } from "../db/schema.js";
 import { eq, and, desc, asc, inArray, sql, type SQL } from "drizzle-orm";
@@ -21,6 +21,7 @@ import { limitDaily } from "../services/dailyUsage.js";
 import { hasBlocked, notBlockedBy } from "../services/blocks.js";
 import { deleteFiles } from "../services/cameraDeletion.js";
 import { currentPhoneId, currentPhoneIds } from "../services/phoneRedirects.js";
+import { logStaffAction } from "../services/staffActions.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -28,6 +29,7 @@ const reviewsRouter = new Hono<{ Variables: HonoVariables }>();
 
 const REVIEW_STATUSES = ["draft", "pending", "published", "hidden"] as const;
 type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+const DECISIONS = { published: "review_published", draft: "review_returned", hidden: "review_hidden", pending: null } as const;
 
 const COMMENT_MAX = 2000;
 const TITLE_MAX = 256;
@@ -213,7 +215,9 @@ reviewsRouter.delete("/comments/:commentId", requireAuth, limitUser("writes"), a
   const row = (await db.select().from(reviewComment).where(eq(reviewComment.id, commentId)))[0];
   if (!row) return fail(c, 404, "COMMENT_NOT_FOUND", "Comment not found");
   if (row.authorId !== u.id && !hasRole(u.role, "moderator")) return fail(c, 403, "FORBIDDEN", "Forbidden");
-  await db.delete(reviewComment).where(eq(reviewComment.id, commentId));
+  const deleted = await changed(db.delete(reviewComment).where(eq(reviewComment.id, commentId)).run());
+  // the comment is gone, so its review says more
+  if (deleted && row.authorId !== u.id) await logStaffAction(u.id, "comment_deleted", "review", row.reviewId);
   return c.json({ ok: true });
 });
 
@@ -667,6 +671,8 @@ reviewsRouter.patch("/:id", requireAuth, limitUser("writes"), async (c) => {
   await deleteFiles(removedFiles); // a cleanup error doesn't undo the change
 
   if (statusChanged && !isOwner) {
+    const decision = DECISIONS[finalStatus];
+    if (decision) await logStaffAction(u.id, decision, "review", id);
     await notify(current.authorId, "review_status", { reviewId: id, status: finalStatus, ...(reason ? { reason } : {}) });
   }
   const fresh = (await db.select().from(review).where(eq(review.id, id)))[0];
@@ -691,6 +697,7 @@ reviewsRouter.delete("/:id", requireAuth, limitUser("writes"), async (c) => {
     return media.map((m) => m.url);
   });
   await deleteFiles(files); // a cleanup error doesn't undo the deletion of the review
+  if (u.id !== rows[0].authorId) await logStaffAction(u.id, "review_deleted", "review", id);
 
   return c.json({ ok: true });
 });

@@ -17,6 +17,7 @@ import { approvedTwin, approvedSameLens, bringsNewData, mergeSubmissionIntoLens,
 import { sensorFormatCandidates } from "../services/sensorApproxService.js";
 import { limitDaily } from "../services/dailyUsage.js";
 import { currentPhoneId } from "../services/phoneRedirects.js";
+import { logStaffAction } from "../services/staffActions.js";
 import type { HonoVariables } from "../types/honoTypes.js";
 import { randomUUID } from "node:crypto";
 
@@ -320,6 +321,7 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes")
   if (outcome instanceof Response) return outcome;
   const { existing, mergedInto } = outcome;
   const resultId = mergedInto ?? id;
+  await logStaffAction(user.id, `camera_${status}`, "camera", resultId);
   if (existing.submitterId !== user.id) {
     await notify(existing.submitterId, "camera_reviewed", {
       cameraId: resultId, smartphoneId: existing.smartphoneId, status, ...(reason !== null && { reason }),
@@ -334,10 +336,12 @@ camerasRouter.patch("/:id/review", requireRole("moderator"), limitUser("writes")
  */
 camerasRouter.delete("/:id", requireRole("moderator"), limitUser("writes"), async (c) => {
   const id = c.req.param("id") as string;
-  const existing = (await db.select({ id: camera.id }).from(camera).where(eq(camera.id, id)))[0];
+  const existing = (await db.select({ smartphoneId: camera.smartphoneId }).from(camera).where(eq(camera.id, id)))[0];
   if (!existing) return fail(c, 404, "CAMERA_NOT_FOUND", "Camera not found");
 
   const removed = await deleteCamerasWithMedia([id]);
+  // the camera is gone, so its phone says more
+  if (removed.cameras > 0) await logStaffAction(c.get("user").id, "camera_deleted", "phone", existing.smartphoneId);
   return c.json({ ok: true, deletedPhotos: removed.photos });
 });
 
