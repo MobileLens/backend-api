@@ -61,6 +61,7 @@ export async function startApi(env: Record<string, string> = {}) {
   Object.assign(workerEnv, bindings, {
     LIMIT_API: limiter("api", PER_ADDRESS.api),
     LIMIT_SIGNED_MEDIA: limiter("signedMedia", PER_ADDRESS.signedMedia),
+    LIMIT_PUBLIC_MEDIA: limiter("publicMedia", PER_ADDRESS.publicMedia),
     LIMIT_CATALOGUE: limiter("catalogue", PER_ADDRESS.catalogue),
     LIMIT_CAMERA_FILTERS: limiter("cameraFilters", PER_ADDRESS.cameraFilters),
     LIMIT_COUNTERS: limiter("counters", PER_ADDRESS.counters),

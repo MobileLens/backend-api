@@ -87,6 +87,20 @@ test("a photo gets thumbnails, and signed links serve it, also in parts", async 
   assert.deepEqual([part.status, [...new Uint8Array(await part.arrayBuffer())]], [206, [0xff, 0xd8]]);
 });
 
+test("public files: whole, in parts, and a range outside the file, with an address that is counted", async () => {
+  await media.put("device-images/range.jpg", "0123456789");
+  const get = async (range?: string) => {
+    const res = await fetch(`${base}/media/device-images/range.jpg`, { headers: { "CF-Connecting-IP": "203.0.113.30", ...(range && { Range: range }) } });
+    return [res.status, await res.text(), res.headers.get("content-range")];
+  };
+  assert.deepEqual(await get(), [200, "0123456789", null]);
+  assert.deepEqual(await get("bytes=8-500"), [206, "89", "bytes 8-9/10"]);
+  assert.deepEqual(await get("bytes=-3"), [206, "789", "bytes 7-9/10"]);
+  assert.deepEqual(await get("bytes=10-"), [416, "", "bytes */10"]);
+  const head = await fetch(`${base}/media/device-images/range.jpg`, { method: "HEAD" });
+  assert.deepEqual([head.status, head.headers.get("content-length")], [200, "10"]);
+});
+
 test("a photo of almost 60 MB goes through R2 in parts and is stored whole", async () => {
   const small = await jpeg(64, 48);
   const file = Buffer.concat([small.subarray(0, -2), Buffer.alloc(59 * MB, 0x11), small.subarray(-2)]);

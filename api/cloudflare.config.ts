@@ -63,6 +63,7 @@ export default defineConfig(({ mode }) => {
         LIMIT_CATALOGUE: perMinute(3, PER_ADDRESS.catalogue),
         LIMIT_CAMERA_FILTERS: perMinute(4, PER_ADDRESS.cameraFilters),
         LIMIT_COUNTERS: perMinute(5, PER_ADDRESS.counters),
+        LIMIT_PUBLIC_MEDIA: perMinute(9, PER_ADDRESS.publicMedia),
         // an ordinary user spends STAFF_MULTIPLIER per request, a moderator 1 (lib/rateLimit.ts)
         LIMIT_COMMENTS: perMinute(6, PER_USER.comments * STAFF_MULTIPLIER),
         LIMIT_WRITES: perMinute(7, PER_USER.writes * STAFF_MULTIPLIER),

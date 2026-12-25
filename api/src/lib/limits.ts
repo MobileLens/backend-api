@@ -10,6 +10,7 @@ export type Rule = { max: number; windowMs: number };
 export const PER_ADDRESS = {
   api:           600,   // everything under /api together (without signed file links)
   signedMedia:   3000,  // /api/media/private: the moderator panel loads hundreds of thumbnails at once
+  publicMedia:   3000,  // /media: each request reads R2; many phones can share one address of a mobile network
   catalogue:     300,   // lists, search and phone pages; don't lower it: the iOS filter sheet downloads the whole catalogue in pages of 50
   cameraFilters: 60,    // search with camera filters (the most expensive queries)
   counters:      60,    // counting views and visits
