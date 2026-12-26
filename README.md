@@ -12,7 +12,7 @@ thumbnails from Cloudflare Images, e-mail from Email Service.
 | [iOS camera guide](docs/IOS_CAMERA_MODEL.md) | Swift, AVFoundation, Image I/O and migration checks |
 | [Android camera guide](docs/ANDROID_CAMERA_MODEL.md) | Kotlin, Camera2, ExifInterface and migration checks |
 | `DEPLOY.md` | deployment, switch day, backups, restoring |
-| `CLAUDE.md` | rules for AI agents working in this repository |
+| `AGENTS.md` | rules for AI agents working in this repository |
 
 ## Running locally
 
@@ -29,7 +29,7 @@ The text of e-mails appears in the log.
 
 ## Tests
 
-Write the test first, then the code: see "Tests first" in [CLAUDE.md](CLAUDE.md).
+Write the test first, then the code: see "Tests first" in [AGENTS.md](AGENTS.md).
 
 ```bash
 npm run typecheck
